@@ -35,11 +35,19 @@ from timbre.models import (
     Hecho,
     format_utc_timestamp,
 )
+from timbre.rules import (
+    RulesCheckResult,
+    RulesSyncResult,
+    check_project_rules,
+    load_rules_bundle,
+    sync_project_rules,
+)
 from timbre.state import SilenceStore, default_state_dir
 
 EXIT_OK = 0
 EXIT_DAEMON_OFFLINE = 2
 EXIT_CLI_CONTRACT_ERROR = 3
+EXIT_RULES_OUT_OF_SYNC = 4
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -233,6 +241,75 @@ def _build_parser() -> argparse.ArgumentParser:
             default=argparse.SUPPRESS,
             help="Emit JSON.",
         )
+
+    # --- rules ---
+    rules_parser = subparsers.add_parser(
+        "rules",
+        help="Show, check, or safely sync versioned Timbre rules with AO projects.",
+    )
+    rules_parser.add_argument(
+        "--rules-dir",
+        default=None,
+        help="Override directory containing orchestrator.md and worker.md.",
+    )
+    rules_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
+    rules_sub = rules_parser.add_subparsers(dest="rules_cmd", required=True)
+
+    rules_show = rules_sub.add_parser("show", help="Show the versioned orchestrator and worker rules.")
+    rules_show.add_argument(
+        "--rules-dir",
+        default=argparse.SUPPRESS,
+        help="Override directory containing orchestrator.md and worker.md.",
+    )
+    rules_show.add_argument(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+    )
+
+    rules_check = rules_sub.add_parser(
+        "check",
+        help="Check whether an AO project's rules match the versioned Timbre rules.",
+    )
+    rules_check.add_argument("project_id", help="AO project ID.")
+    rules_check.add_argument(
+        "--rules-dir",
+        default=argparse.SUPPRESS,
+        help="Override directory containing orchestrator.md and worker.md.",
+    )
+    rules_check.add_argument(
+        "--replace",
+        action="store_true",
+        default=False,
+        help="Compare against replacing the entire rules text instead of preserving project notes.",
+    )
+    rules_check.add_argument(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+    )
+
+    rules_sync = rules_sub.add_parser(
+        "sync",
+        help="Safely sync versioned Timbre rules into an AO project using field flags only.",
+    )
+    rules_sync.add_argument("project_id", help="AO project ID.")
+    rules_sync.add_argument(
+        "--rules-dir",
+        default=argparse.SUPPRESS,
+        help="Override directory containing orchestrator.md and worker.md.",
+    )
+    rules_sync.add_argument(
+        "--replace",
+        action="store_true",
+        default=False,
+        help="Replace the entire rules text instead of preserving project notes.",
+    )
+    rules_sync.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Preview the exact set-config argv without applying changes.",
+    )
+    rules_sync.add_argument(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+    )
 
     return parser
 
@@ -513,6 +590,127 @@ def _handle_autostart(
     return EXIT_OK if res.get("ok") else 1
 
 
+def _format_rules_check_human(result: RulesCheckResult) -> str:
+    return (
+        f"project={result.project_id} in_sync={str(result.in_sync).lower()} "
+        f"orchestrator={result.orchestrator_hash}->{result.expected_orchestrator_hash} "
+        f"({'ok' if result.orchestrator_in_sync else 'drift'}) "
+        f"agent={result.agent_hash}->{result.expected_agent_hash} "
+        f"({'ok' if result.agent_in_sync else 'drift'})"
+    )
+
+
+def _format_rules_sync_human(result: RulesSyncResult) -> str:
+    lines = [
+        (
+            f"project={result.project_id} changed={str(result.changed).lower()} "
+            f"dry_run={str(result.dry_run).lower()} "
+            f"orchestrator_updated={str(result.orchestrator_updated).lower()} "
+            f"agent_updated={str(result.agent_updated).lower()}"
+        )
+    ]
+    if result.argv:
+        lines.append(f"argv={subprocess.list2cmdline(list(result.argv))}")
+    return "\n".join(lines)
+
+
+def _handle_rules(
+    args: argparse.Namespace,
+    *,
+    runner: CommandRunner,
+    ao_bin: str | None,
+    out: TextIO,
+) -> int:
+    rules_dir = Path(args.rules_dir) if args.rules_dir is not None else None
+
+    if args.rules_cmd == "show":
+        try:
+            bundle = load_rules_bundle(rules_dir)
+        except (OSError, ValueError) as exc:
+            out.write(
+                json.dumps(
+                    {"status": "rules_error", "detail": str(exc)},
+                    ensure_ascii=False,
+                )
+            )
+            out.write("\n")
+            return 1
+
+        if args.as_json:
+            out.write(json.dumps(bundle.to_dict(), indent=2, ensure_ascii=False))
+            out.write("\n")
+        else:
+            out.write("=== ORCHESTRATOR RULES ===\n")
+            out.write(bundle.orchestrator_rules)
+            out.write("\n\n=== WORKER RULES ===\n")
+            out.write(bundle.agent_rules)
+            out.write("\n")
+        return EXIT_OK
+
+    if args.rules_cmd == "check":
+        try:
+            outcome = check_project_rules(
+                args.project_id,
+                rules_dir=rules_dir,
+                replace_all=args.replace,
+                runner=runner,
+                ao_bin=ao_bin,
+            )
+        except (OSError, ValueError) as exc:
+            out.write(
+                json.dumps(
+                    {"status": "rules_error", "detail": str(exc)},
+                    ensure_ascii=False,
+                )
+            )
+            out.write("\n")
+            return 1
+
+        if isinstance(outcome, (DaemonOffline, CliContractError)):
+            return _emit_read_error(outcome, out)
+
+        if args.as_json:
+            out.write(json.dumps(outcome.to_dict(), indent=2, ensure_ascii=False))
+            out.write("\n")
+        else:
+            out.write(_format_rules_check_human(outcome))
+            out.write("\n")
+        return EXIT_OK if outcome.in_sync else EXIT_RULES_OUT_OF_SYNC
+
+    if args.rules_cmd == "sync":
+        try:
+            outcome = sync_project_rules(
+                args.project_id,
+                rules_dir=rules_dir,
+                replace_all=args.replace,
+                dry_run=args.dry_run,
+                runner=runner,
+                ao_bin=ao_bin,
+            )
+        except (OSError, ValueError) as exc:
+            out.write(
+                json.dumps(
+                    {"status": "rules_error", "detail": str(exc)},
+                    ensure_ascii=False,
+                )
+            )
+            out.write("\n")
+            return 1
+
+        if isinstance(outcome, (DaemonOffline, CliContractError)):
+            return _emit_read_error(outcome, out)
+
+        if args.as_json:
+            out.write(json.dumps(outcome.to_dict(), indent=2, ensure_ascii=False))
+            out.write("\n")
+        else:
+            out.write(_format_rules_sync_human(outcome))
+            out.write("\n")
+        return EXIT_OK
+
+    return 1
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -640,5 +838,8 @@ def main(
 
     if args.command == "autostart":
         return _handle_autostart(args, runner=runner, out=out)
+
+    if args.command == "rules":
+        return _handle_rules(args, runner=runner, ao_bin=ao_bin, out=out)
 
     return 1

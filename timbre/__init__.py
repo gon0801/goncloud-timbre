@@ -54,6 +54,18 @@ from timbre.models import (
     SessionSnapshot,
     format_utc_timestamp,
 )
+from timbre.rules import (
+    BLOCK_BEGIN,
+    BLOCK_END,
+    RulesBundle,
+    RulesCheckResult,
+    RulesSyncResult,
+    check_project_rules,
+    default_rules_dir,
+    load_rules_bundle,
+    merge_managed_block,
+    sync_project_rules,
+)
 from timbre.state import (
     PidLock,
     SilenceStore,
@@ -66,6 +78,8 @@ from timbre.state import (
 )
 
 __all__ = [
+    "BLOCK_BEGIN",
+    "BLOCK_END",
     "SCHEMA_VERSION",
     "VALID_FACT_KINDS",
     "VALID_FACT_TARGETS",
@@ -91,6 +105,9 @@ __all__ = [
     "ReadOutcome",
     "ReviewSnapshot",
     "ReviewStatus",
+    "RulesBundle",
+    "RulesCheckResult",
+    "RulesSyncResult",
     "SessionRole",
     "SessionSnapshot",
     "SilenceStore",
@@ -99,6 +116,8 @@ __all__ = [
     "TimbreState",
     "append_jsonl",
     "atomic_write_json",
+    "check_project_rules",
+    "default_rules_dir",
     "default_state_dir",
     "detect",
     "fact_client_message_id",
@@ -106,7 +125,9 @@ __all__ = [
     "format_utc_timestamp",
     "install_autostart",
     "load_last_foto",
+    "load_rules_bundle",
     "make_ssh_telegram_notifier",
+    "merge_managed_block",
     "parse_github_repo",
     "parse_utc_timestamp",
     "read_foto",
@@ -119,5 +140,6 @@ __all__ = [
     "run_subprocess",
     "run_tick",
     "save_last_foto",
+    "sync_project_rules",
     "uninstall_autostart",
 ]
