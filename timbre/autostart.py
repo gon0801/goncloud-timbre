@@ -6,6 +6,7 @@ import ntpath
 import os
 from pathlib import Path
 import plistlib
+import posixpath
 import sys
 from typing import Any
 
@@ -27,7 +28,7 @@ def render_macos_plist(
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
 ) -> str:
     """Render a valid macOS LaunchAgent plist running `timbre tick` every interval_seconds."""
-    local_bin = home_dir / ".local" / "bin"
+    local_bin = posixpath.join(home_dir.as_posix(), ".local", "bin")
     env_path = f"/opt/homebrew/bin:{local_bin}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     plist_data: dict[str, Any] = {
         "Label": label,
