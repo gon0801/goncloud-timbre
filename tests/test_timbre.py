@@ -1013,12 +1013,15 @@ class TestStateAndCli(unittest.TestCase):
             self.assertIn(".local/bin", parsed["EnvironmentVariables"]["PATH"])
 
             win_args = render_windows_schtasks_args(
-                repo_dir=repo_dir,
-                state_dir=state_dir,
+                repo_dir=Path(r"C:\dev\goncloud-timbre"),
+                state_dir=Path(r"C:\Users\ehven\AppData\Local\timbre"),
             )
             self.assertEqual(win_args[0], "schtasks")
             self.assertIn("/RL", win_args)
             self.assertEqual(win_args[win_args.index("/RL") + 1], "LIMITED")
+            tr_val = win_args[win_args.index("/TR") + 1]
+            self.assertIn("run_tick.py", tr_val)
+            self.assertLess(len(tr_val), 261)
             self.assertEqual(render_windows_uninstall_args(), ["schtasks", "/Delete", "/F", "/TN", "GoncloudTimbre"])
 
             # CLI autostart render --platform darwin -> valid plist XML

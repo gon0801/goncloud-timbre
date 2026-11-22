@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
 from pathlib import Path
 import plistlib
@@ -14,11 +15,6 @@ from timbre.state import default_state_dir
 DEFAULT_MACOS_LABEL = "ai.goncloud.timbre"
 DEFAULT_WINDOWS_TASK = "GoncloudTimbre"
 DEFAULT_INTERVAL_SECONDS = 60
-
-
-def _py_single_quote(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
-    return f"'{escaped}'"
 
 
 def render_macos_plist(
@@ -64,15 +60,12 @@ def render_windows_schtasks_args(
     state_dir: Path | None = None,
     task_name: str = DEFAULT_WINDOWS_TASK,
 ) -> list[str]:
-    """Build zero-admin Windows schtasks /Create argv running `timbre tick` every minute."""
-    cli_args = ["'tick'"]
+    """Build zero-admin Windows schtasks /Create argv under the 261-char /TR limit."""
+    script_path = ntpath.join(str(repo_dir), "run_tick.py")
+    tr_parts = [f'"{pyw_bin}"', f'"{script_path}"']
     if state_dir is not None:
-        cli_args.extend(["'--state-dir'", _py_single_quote(str(state_dir))])
-    code = (
-        f"import sys; sys.path.insert(0, {_py_single_quote(str(repo_dir))}); "
-        f"from timbre.cli import main; raise SystemExit(main([{', '.join(cli_args)}]))"
-    )
-    tr_value = f'"{pyw_bin}" -c "{code}"'
+        tr_parts.extend(["--state-dir", f'"{state_dir}"'])
+    tr_value = " ".join(tr_parts)
     return [
         "schtasks",
         "/Create",
