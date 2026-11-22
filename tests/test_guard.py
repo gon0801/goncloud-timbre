@@ -12,6 +12,7 @@ import timbre
 import timbre.dispatch as dispatch_mod
 from timbre.guard import (
     VALID_COMMAND_SCOPES,
+    WINDOWS_GIT_SSH_PATH,
     CmdResult,
     CommandScope,
     LockViolationError,
@@ -19,6 +20,7 @@ from timbre.guard import (
     execute_guarded,
     format_cmdline,
     remote_telegram_command,
+    resolve_ssh_binary,
     run_guarded,
     run_subprocess,
     validate_command,
@@ -309,6 +311,7 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
                 "rules_sync",
             ),
             ("notify_ssh_telegram", build_ssh_telegram_argv("goncloud", 10.0), "notify"),
+            ("notify_ssh_telegram_win_git", build_ssh_telegram_argv("goncloud", 10.0, ssh_bin=WINDOWS_GIT_SSH_PATH), "notify"),
             ("autostart_launchctl_bootout", ["launchctl", "bootout", "gui/501/ai.goncloud.timbre"], "autostart"),
             (
                 "autostart_launchctl_bootstrap",
@@ -373,6 +376,20 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
         ]
         for argv in samples:
             self.assertEqual(format_cmdline(argv), subprocess.list2cmdline(argv))
+
+    def test_resolve_ssh_binary_prefers_git_ssh_on_windows(self) -> None:
+        self.assertEqual(
+            resolve_ssh_binary(platform="win32", exists=lambda p: p == WINDOWS_GIT_SSH_PATH),
+            WINDOWS_GIT_SSH_PATH,
+        )
+        self.assertEqual(
+            resolve_ssh_binary(platform="win32", exists=lambda _p: False),
+            "ssh",
+        )
+        self.assertEqual(
+            resolve_ssh_binary(platform="darwin", exists=lambda _p: True),
+            "ssh",
+        )
 
     def test_backward_compatible_reexports(self) -> None:
         self.assertIs(lector_mod.CmdResult, CmdResult)

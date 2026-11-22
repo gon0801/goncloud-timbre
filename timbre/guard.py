@@ -11,8 +11,10 @@ import base64
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import ntpath
+import os
 import re
 import subprocess
+import sys
 from typing import Literal
 
 CommandScope = Literal["read", "send", "notify", "rules_sync", "autostart"]
@@ -126,16 +128,32 @@ class CmdResult:
 CommandRunner = Callable[[list[str], float], CmdResult]
 
 
+WINDOWS_GIT_SSH_PATH = r"C:\Program Files\Git\usr\bin\ssh.exe"
+
+
+def resolve_ssh_binary(
+    *,
+    platform: str | None = None,
+    exists: Callable[[str], bool] | None = None,
+) -> str:
+    """Resolve ssh executable, preferring Git's ssh.exe on Windows to avoid Win32 OpenSSH pipe hangs."""
+    active_platform = sys.platform if platform is None else platform
+    active_exists = os.path.isfile if exists is None else exists
+    if active_platform.startswith("win") and active_exists(WINDOWS_GIT_SSH_PATH):
+        return WINDOWS_GIT_SSH_PATH
+    return "ssh"
+
+
 def remote_telegram_command() -> str:
     """Return the exact remote python3 command used to deliver Telegram alerts over SSH."""
     script_b64 = base64.b64encode(_REMOTE_TG_SCRIPT.encode("utf-8")).decode("ascii")
     return f"python3 -c \"import base64;exec(base64.b64decode('{script_b64}'))\""
 
 
-def build_ssh_telegram_argv(ssh_host: str, timeout: float) -> list[str]:
+def build_ssh_telegram_argv(ssh_host: str, timeout: float, *, ssh_bin: str | None = None) -> list[str]:
     """Build a shell-safe SSH argv that decodes and runs _REMOTE_TG_SCRIPT on the remote host."""
     return [
-        "ssh",
+        resolve_ssh_binary() if ssh_bin is None else ssh_bin,
         "-o",
         "BatchMode=yes",
         "-o",

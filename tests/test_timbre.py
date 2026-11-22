@@ -1092,7 +1092,7 @@ class TestStateAndCli(unittest.TestCase):
 
     def test_ssh_telegram_argv_is_single_line_shell_safe(self) -> None:
         argv = _build_ssh_telegram_argv("goncloud", 10.0)
-        self.assertEqual(argv[0], "ssh")
+        self.assertIn("ssh", argv[0].lower())
         self.assertIn("goncloud", argv)
         remote_cmd = argv[-1]
         self.assertNotIn("\n", remote_cmd)
