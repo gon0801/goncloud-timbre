@@ -1,0 +1,847 @@
+"""Behavior tests for timbre detector, Hecho serialization, 4 real stops, and detect CLI."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from timbre import (
+    SCHEMA_VERSION,
+    DetectorConfig,
+    Foto,
+    Hecho,
+    ProjectInfo,
+    PrSnapshot,
+    ReviewSnapshot,
+    SessionSnapshot,
+    detect,
+    parse_utc_timestamp,
+)
+from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
+from timbre.lector import CmdResult
+
+
+def _ts(raw: str) -> datetime:
+    return parse_utc_timestamp(raw)
+
+
+def _make_foto(
+    captured_at: datetime,
+    *,
+    projects: tuple[ProjectInfo, ...] = (),
+    sessions: tuple[SessionSnapshot, ...] = (),
+    reviews: tuple[ReviewSnapshot, ...] = (),
+    open_prs: tuple[PrSnapshot, ...] = (),
+    machine: str = "macbook-pro",
+    ao_version: str = "0.15.3",
+) -> Foto:
+    return Foto(
+        schema_version=SCHEMA_VERSION,
+        machine=machine,
+        ao_version=ao_version,
+        captured_at=captured_at,
+        projects=projects,
+        sessions=sessions,
+        reviews=reviews,
+        open_prs=open_prs,
+    )
+
+
+def _session(
+    session_id: str,
+    project_id: str,
+    *,
+    role: str = "worker",
+    status: str = "idle",
+    activity: str = "idle",
+    is_terminated: bool = False,
+    last_activity_at: datetime,
+    updated_at: datetime | None = None,
+    pr_numbers: tuple[int, ...] = (),
+) -> SessionSnapshot:
+    return SessionSnapshot(
+        id=session_id,
+        project_id=project_id,
+        role=role,  # type: ignore[arg-type]
+        status=status,
+        activity=activity,  # type: ignore[arg-type]
+        is_terminated=is_terminated,
+        last_activity_at=last_activity_at,
+        updated_at=last_activity_at if updated_at is None else updated_at,
+        pr_numbers=pr_numbers,
+    )
+
+
+class TestFourRealStops(unittest.TestCase):
+    """Replay the 4 measured production stops from TEMPORADA 01."""
+
+    def test_real_stop_1_2026_11_22_094221z_merged_worker_idle(self) -> None:
+        # 01:42 PST = 09:42:21Z: orbit-temporada-01-11 (status=merged, activity=idle)
+        # vs orchestrator orbit-temporada-01-8 last active at 07:32:40Z.
+        worker_ts = _ts("2026-11-22T09:42:21Z")
+        orch_ts = _ts("2026-11-22T07:32:40Z")
+        project = ProjectInfo(id="orbit-temporada-01", github_repo="gon0801/goncloud-Orbit")
+
+        def build_foto(captured_at: datetime, *, current_orch_ts: datetime = orch_ts) -> Foto:
+            return _make_foto(
+                captured_at,
+                projects=(project,),
+                sessions=(
+                    _session(
+                        "orbit-temporada-01-8",
+                        "orbit-temporada-01",
+                        role="orchestrator",
+                        status="idle",
+                        activity="idle",
+                        last_activity_at=current_orch_ts,
+                    ),
+                    _session(
+                        "orbit-temporada-01-11",
+                        "orbit-temporada-01",
+                        role="worker",
+                        status="merged",
+                        activity="idle",
+                        last_activity_at=worker_ts,
+                    ),
+                ),
+            )
+
+        # At +119s -> 0 hechos
+        hechos_119 = detect(None, build_foto(worker_ts + timedelta(seconds=119)))
+        self.assertEqual(hechos_119, ())
+
+        # At +120s -> 1 F1_worker_idle
+        hechos_120 = detect(None, build_foto(worker_ts + timedelta(seconds=120)))
+        self.assertEqual(len(hechos_120), 1)
+        fact = hechos_120[0]
+        self.assertEqual(fact.kind, "F1_worker_idle")
+        self.assertEqual(fact.project_id, "orbit-temporada-01")
+        self.assertEqual(fact.target, "orchestrator")
+        self.assertEqual(fact.orchestrator_id, "orbit-temporada-01-8")
+        self.assertEqual(
+            fact.fact_key,
+            "f1:orbit-temporada-01:orbit-temporada-01-11:2026-11-22T09:42:21Z",
+        )
+
+        # Simulate worst-case 60s tick alignment (+59s, +119s, +179s): detects by <= 179s
+        tick_59 = detect(None, build_foto(worker_ts + timedelta(seconds=59)))
+        tick_119 = detect(None, build_foto(worker_ts + timedelta(seconds=119)))
+        tick_179 = detect(None, build_foto(worker_ts + timedelta(seconds=179)))
+        tick_239 = detect(None, build_foto(worker_ts + timedelta(seconds=239)))
+        self.assertEqual(tick_59, ())
+        self.assertEqual(tick_119, ())
+        self.assertEqual(len(tick_179), 1)
+        self.assertEqual(len(tick_239), 1)
+        # Identical fact_key across repeated ticks
+        self.assertEqual(tick_179[0].fact_key, fact.fact_key)
+        self.assertEqual(tick_239[0].fact_key, fact.fact_key)
+
+        # Once orchestrator moves past 09:42:21Z -> 0 hechos
+        after_orch_moves = detect(
+            None,
+            build_foto(
+                worker_ts + timedelta(seconds=300),
+                current_orch_ts=worker_ts + timedelta(seconds=1),
+            ),
+        )
+        self.assertEqual(after_orch_moves, ())
+
+    def test_real_stop_2_2026_11_22_175544z_worker_idle_before_161s_manual(self) -> None:
+        worker_ts = _ts("2026-11-22T17:55:44Z")
+        orch_ts = _ts("2026-11-22T17:54:19Z")
+        foto_119 = _make_foto(
+            worker_ts + timedelta(seconds=119),
+            projects=(ProjectInfo(id="orbit-temporada-01", github_repo="gon0801/goncloud-Orbit"),),
+            sessions=(
+                _session(
+                    "orbit-temporada-01-8",
+                    "orbit-temporada-01",
+                    role="orchestrator",
+                    last_activity_at=orch_ts,
+                ),
+                _session(
+                    "orbit-temporada-01-12",
+                    "orbit-temporada-01",
+                    role="worker",
+                    status="idle",
+                    activity="idle",
+                    last_activity_at=worker_ts,
+                ),
+            ),
+        )
+        self.assertEqual(detect(None, foto_119), ())
+
+        foto_120 = _make_foto(
+            worker_ts + timedelta(seconds=120),
+            projects=foto_119.projects,
+            sessions=foto_119.sessions,
+        )
+        hechos = detect(None, foto_120)
+        self.assertEqual(len(hechos), 1)
+        self.assertEqual(hechos[0].kind, "F1_worker_idle")
+        self.assertEqual(hechos[0].target, "orchestrator")
+        self.assertEqual(hechos[0].orchestrator_id, "orbit-temporada-01-8")
+        self.assertEqual(
+            hechos[0].fact_key,
+            "f1:orbit-temporada-01:orbit-temporada-01-12:2026-11-22T17:55:44Z",
+        )
+
+    def test_real_stop_3_2026_11_22_182459z_worker_idle(self) -> None:
+        worker_ts = _ts("2026-11-22T18:24:59Z")
+        orch_ts = _ts("2026-11-22T17:58:25Z")
+        sessions = (
+            _session(
+                "orbit-temporada-01-8",
+                "orbit-temporada-01",
+                role="orchestrator",
+                last_activity_at=orch_ts,
+            ),
+            _session(
+                "orbit-temporada-01-12",
+                "orbit-temporada-01",
+                role="worker",
+                status="idle",
+                activity="idle",
+                last_activity_at=worker_ts,
+            ),
+        )
+        projects = (ProjectInfo(id="orbit-temporada-01", github_repo="gon0801/goncloud-Orbit"),)
+
+        self.assertEqual(
+            detect(None, _make_foto(worker_ts + timedelta(seconds=119), projects=projects, sessions=sessions)),
+            (),
+        )
+        hechos = detect(
+            None,
+            _make_foto(worker_ts + timedelta(seconds=120), projects=projects, sessions=sessions),
+        )
+        self.assertEqual(len(hechos), 1)
+        self.assertEqual(hechos[0].kind, "F1_worker_idle")
+        self.assertEqual(
+            hechos[0].fact_key,
+            "f1:orbit-temporada-01:orbit-temporada-01-12:2026-11-22T18:24:59Z",
+        )
+
+    def test_real_stop_4_2026_11_22_062649z_pr712_approved_immediately(self) -> None:
+        # 22:26 PST = 06:26:49Z: PR #712 approved on head 2a68493476da444b43054da2e8d7a50125c0eb61
+        # with ci_state="passing", worker last_activity_at 05:26:39Z <= orch 06:23:32Z.
+        head_sha = "2a68493476da444b43054da2e8d7a50125c0eb61"
+        approved_ts = _ts("2026-11-22T06:26:49Z")
+        orch_ts = _ts("2026-11-22T06:23:32Z")
+        worker_ts = _ts("2026-11-22T05:26:39Z")
+
+        projects = (ProjectInfo(id="orbit-temporada-01", github_repo="gon0801/goncloud-Orbit"),)
+        sessions = (
+            _session(
+                "orbit-temporada-01-8",
+                "orbit-temporada-01",
+                role="orchestrator",
+                last_activity_at=orch_ts,
+            ),
+            _session(
+                "orbit-temporada-01-10",
+                "orbit-temporada-01",
+                role="worker",
+                status="pr_open",
+                activity="idle",
+                last_activity_at=worker_ts,
+                pr_numbers=(712,),
+            ),
+        )
+        review = ReviewSnapshot(
+            session_id="orbit-temporada-01-10",
+            project_id="orbit-temporada-01",
+            pr_number=712,
+            target_sha=head_sha,
+            run_id="run-712-approved",
+            status="complete",
+            verdict="approved",
+            created_at=approved_ts,
+        )
+        pr = PrSnapshot(
+            project_id="orbit-temporada-01",
+            number=712,
+            state="OPEN",
+            head_sha=head_sha,
+            ci_state="passing",
+            updated_at=approved_ts,
+        )
+
+        # Emits ONLY 1 F2_pr_approved immediately (0s) and NO F1_worker_idle
+        hechos = detect(
+            None,
+            _make_foto(
+                approved_ts,
+                projects=projects,
+                sessions=sessions,
+                reviews=(review,),
+                open_prs=(pr,),
+            ),
+        )
+        self.assertEqual(len(hechos), 1)
+        self.assertEqual(hechos[0].kind, "F2_pr_approved")
+        self.assertEqual(hechos[0].target, "orchestrator")
+        self.assertEqual(hechos[0].orchestrator_id, "orbit-temporada-01-8")
+        self.assertEqual(hechos[0].fact_key, f"f2a:orbit-temporada-01:pr712:{head_sha}")
+
+        # ci_state="none" also qualifies for F2_pr_approved
+        pr_none_ci = PrSnapshot(
+            project_id="orbit-temporada-01",
+            number=712,
+            state="OPEN",
+            head_sha=head_sha,
+            ci_state="none",
+            updated_at=approved_ts,
+        )
+        hechos_none = detect(
+            None,
+            _make_foto(
+                approved_ts,
+                projects=projects,
+                sessions=sessions,
+                reviews=(review,),
+                open_prs=(pr_none_ci,),
+            ),
+        )
+        self.assertEqual([h.kind for h in hechos_none], ["F2_pr_approved"])
+
+        # Mismatched SHA does NOT emit F2_pr_approved
+        stale_review = ReviewSnapshot(
+            session_id="orbit-temporada-01-10",
+            project_id="orbit-temporada-01",
+            pr_number=712,
+            target_sha="0000000000000000000000000000000000000000",
+            run_id="run-712-old",
+            status="complete",
+            verdict="approved",
+            created_at=approved_ts,
+        )
+        self.assertEqual(
+            detect(
+                None,
+                _make_foto(
+                    approved_ts,
+                    projects=projects,
+                    sessions=sessions,
+                    reviews=(stale_review,),
+                    open_prs=(pr,),
+                ),
+            ),
+            (),
+        )
+
+        # Failing or pending CI does NOT emit F2_pr_approved
+        for bad_ci in ("failing", "pending"):
+            pr_bad_ci = PrSnapshot(
+                project_id="orbit-temporada-01",
+                number=712,
+                state="OPEN",
+                head_sha=head_sha,
+                ci_state=bad_ci,  # type: ignore[arg-type]
+                updated_at=approved_ts,
+            )
+            self.assertEqual(
+                detect(
+                    None,
+                    _make_foto(
+                        approved_ts,
+                        projects=projects,
+                        sessions=sessions,
+                        reviews=(review,),
+                        open_prs=(pr_bad_ci,),
+                    ),
+                ),
+                (),
+            )
+
+
+class TestDetectorNegativesAndBoundaries(unittest.TestCase):
+    def test_active_worker_emits_zero_hechos_even_after_10_min(self) -> None:
+        orch_ts = _ts("2026-11-22T10:00:00Z")
+        worker_ts = _ts("2026-11-22T10:05:00Z")
+        foto = _make_foto(
+            worker_ts + timedelta(minutes=10),
+            projects=(ProjectInfo(id="proj-a", github_repo="gon0801/repo"),),
+            sessions=(
+                _session("proj-a-1", "proj-a", role="orchestrator", last_activity_at=orch_ts),
+                _session(
+                    "proj-a-2",
+                    "proj-a",
+                    role="worker",
+                    status="working",
+                    activity="active",
+                    last_activity_at=worker_ts,
+                ),
+            ),
+        )
+        self.assertEqual(detect(None, foto), ())
+
+    def test_finished_project_workers_older_than_orchestrator_emits_zero(self) -> None:
+        orch_ts = _ts("2026-11-22T12:00:00Z")
+        workers = tuple(
+            _session(
+                f"goncloud-orbit-{i}",
+                "goncloud-orbit",
+                role="worker",
+                status="merged",
+                activity="idle",
+                last_activity_at=_ts(f"2026-11-22T11:{i}:00Z"),
+            )
+            for i in range(27, 32)
+        )
+        foto = _make_foto(
+            _ts("2026-11-22T18:00:00Z"),
+            projects=(ProjectInfo(id="goncloud-orbit", github_repo="gon0801/goncloud-Orbit"),),
+            sessions=(
+                _session(
+                    "goncloud-orbit-1",
+                    "goncloud-orbit",
+                    role="orchestrator",
+                    status="idle",
+                    activity="idle",
+                    last_activity_at=orch_ts,
+                ),
+                *workers,
+            ),
+        )
+        self.assertEqual(detect(None, foto), ())
+
+    def test_project_without_orchestrator_is_skipped(self) -> None:
+        worker_ts = _ts("2026-11-22T10:00:00Z")
+        foto = _make_foto(
+            _ts("2026-11-22T15:00:00Z"),
+            projects=(ProjectInfo(id="prueba-pacman-otsi-0e9", github_repo=None),),
+            sessions=(
+                _session(
+                    "prueba-pacman-otsi-0e9-1",
+                    "prueba-pacman-otsi-0e9",
+                    role="worker",
+                    status="idle",
+                    activity="idle",
+                    last_activity_at=worker_ts,
+                ),
+            ),
+        )
+        self.assertEqual(detect(None, foto), ())
+
+    def test_f2_ci_done_transitions_and_non_transitions(self) -> None:
+        t0 = _ts("2026-11-22T12:00:00Z")
+        t1 = _ts("2026-11-22T12:01:00Z")
+        sha = "abcdef1234567890"
+        projects = (ProjectInfo(id="proj-ci", github_repo="gon0801/repo"),)
+        sessions = (
+            _session("proj-ci-1", "proj-ci", role="orchestrator", last_activity_at=t1),
+        )
+
+        prev_pending = _make_foto(
+            t0,
+            projects=projects,
+            sessions=sessions,
+            open_prs=(
+                PrSnapshot("proj-ci", 10, "OPEN", sha, "pending", t0),
+                PrSnapshot("proj-ci", 11, "OPEN", sha, "pending", t0),
+                PrSnapshot("proj-ci", 12, "OPEN", sha, "passing", t0),
+            ),
+        )
+        curr = _make_foto(
+            t1,
+            projects=projects,
+            sessions=sessions,
+            open_prs=(
+                PrSnapshot("proj-ci", 10, "OPEN", sha, "passing", t1),
+                PrSnapshot("proj-ci", 11, "OPEN", sha, "failing", t1),
+                PrSnapshot("proj-ci", 12, "OPEN", sha, "passing", t1),
+            ),
+        )
+
+        # Without prev_foto -> no F2_ci_done
+        self.assertEqual(detect(None, curr), ())
+
+        # With prev_foto -> pending->passing and pending->failing emit, passing->passing does not
+        hechos = detect(prev_pending, curr)
+        self.assertEqual(len(hechos), 2)
+        self.assertEqual([h.kind for h in hechos], ["F2_ci_done", "F2_ci_done"])
+        self.assertEqual(
+            [h.fact_key for h in hechos],
+            [
+                f"f2b:proj-ci:pr10:{sha}:passing",
+                f"f2b:proj-ci:pr11:{sha}:failing",
+            ],
+        )
+        self.assertTrue(all(h.target == "orchestrator" for h in hechos))
+
+    def test_f3_review_cancelled_and_failed_open_vs_closed_pr(self) -> None:
+        now = _ts("2026-11-22T12:10:00Z")
+        projects = (ProjectInfo(id="proj-r", github_repo="gon0801/repo"),)
+        sessions = (_session("proj-r-1", "proj-r", role="orchestrator", last_activity_at=now),)
+        open_prs = (
+            PrSnapshot("proj-r", 20, "OPEN", "sha20", "passing", now),
+            PrSnapshot("proj-r", 21, "OPEN", "sha21", "passing", now),
+            PrSnapshot("proj-r", 22, "MERGED", "sha22", "passing", now),
+        )
+        reviews = (
+            ReviewSnapshot("proj-r-2", "proj-r", 20, "sha20", "run-cancel", "cancelled", "", now),
+            ReviewSnapshot("proj-r-2", "proj-r", 21, "sha21", "run-fail", "failed", "", now),
+            ReviewSnapshot("proj-r-2", "proj-r", 22, "sha22", "run-merged", "cancelled", "", now),
+            ReviewSnapshot("proj-r-2", "proj-r", 23, "sha23", "run-closed", "failed", "", now),
+        )
+        hechos = detect(
+            None,
+            _make_foto(now, projects=projects, sessions=sessions, reviews=reviews, open_prs=open_prs),
+        )
+        self.assertEqual(len(hechos), 2)
+        self.assertEqual([h.kind for h in hechos], ["F3_review_cancelled", "F3_review_cancelled"])
+        self.assertEqual(
+            [h.fact_key for h in hechos],
+            [
+                "f3a:proj-r:pr20:run-cancel",
+                "f3a:proj-r:pr21:run-fail",
+            ],
+        )
+
+    def test_f3_review_stalled_boundary_2699_vs_2700(self) -> None:
+        created = _ts("2026-11-22T12:00:00Z")
+        projects = (ProjectInfo(id="proj-s", github_repo="gon0801/repo"),)
+
+        def run_at(delta_sec: int, status: str) -> tuple[Hecho, ...]:
+            now = created + timedelta(seconds=delta_sec)
+            return detect(
+                None,
+                _make_foto(
+                    now,
+                    projects=projects,
+                    sessions=(
+                        _session("proj-s-1", "proj-s", role="orchestrator", last_activity_at=now),
+                    ),
+                    reviews=(
+                        ReviewSnapshot(
+                            "proj-s-2",
+                            "proj-s",
+                            30,
+                            "sha30",
+                            f"run-{status}",
+                            status,  # type: ignore[arg-type]
+                            "",
+                            created,
+                        ),
+                    ),
+                    open_prs=(PrSnapshot("proj-s", 30, "OPEN", "sha30", "passing", now),),
+                ),
+            )
+
+        for status in ("running", "pending"):
+            self.assertEqual(run_at(2699, status), ())
+            hechos = run_at(2700, status)
+            self.assertEqual(len(hechos), 1)
+            self.assertEqual(hechos[0].kind, "F3_review_stalled")
+            self.assertEqual(hechos[0].target, "orchestrator")
+            self.assertEqual(hechos[0].fact_key, f"f3b:proj-s:pr30:run-{status}")
+
+    def test_f4_orch_terminated_cases(self) -> None:
+        now = _ts("2026-11-22T14:00:00Z")
+        term_ts = _ts("2026-11-22T13:50:00Z")
+        projects = (ProjectInfo(id="proj-f4", github_repo="gon0801/repo"),)
+        dead_orch = _session(
+            "proj-f4-1",
+            "proj-f4",
+            role="orchestrator",
+            status="terminated",
+            activity="exited",
+            is_terminated=True,
+            last_activity_at=term_ts,
+            updated_at=term_ts,
+        )
+
+        # Case 1: terminated orchestrator + open PR -> F4_orch_terminated for david
+        hechos_pr = detect(
+            None,
+            _make_foto(
+                now,
+                projects=projects,
+                sessions=(dead_orch,),
+                open_prs=(PrSnapshot("proj-f4", 40, "OPEN", "sha40", "passing", term_ts),),
+            ),
+        )
+        self.assertEqual(len(hechos_pr), 1)
+        self.assertEqual(hechos_pr[0].kind, "F4_orch_terminated")
+        self.assertEqual(hechos_pr[0].target, "david")
+        self.assertEqual(hechos_pr[0].orchestrator_id, "proj-f4-1")
+        self.assertEqual(
+            hechos_pr[0].fact_key,
+            "f4:proj-f4:proj-f4-1:2026-11-22T13:50:00Z",
+        )
+
+        # Case 2: terminated orchestrator + live non-merged worker -> F4_orch_terminated
+        hechos_worker = detect(
+            None,
+            _make_foto(
+                now,
+                projects=projects,
+                sessions=(
+                    dead_orch,
+                    _session(
+                        "proj-f4-2",
+                        "proj-f4",
+                        role="worker",
+                        status="working",
+                        activity="active",
+                        is_terminated=False,
+                        last_activity_at=now,
+                    ),
+                ),
+            ),
+        )
+        self.assertEqual([h.kind for h in hechos_worker], ["F4_orch_terminated"])
+
+        # Case 3: all work done (no open PR, worker is merged or terminated) -> 0 hechos
+        hechos_done = detect(
+            None,
+            _make_foto(
+                now,
+                projects=projects,
+                sessions=(
+                    dead_orch,
+                    _session(
+                        "proj-f4-2",
+                        "proj-f4",
+                        role="worker",
+                        status="merged",
+                        activity="idle",
+                        is_terminated=False,
+                        last_activity_at=now,
+                    ),
+                    _session(
+                        "proj-f4-3",
+                        "proj-f4",
+                        role="worker",
+                        status="working",
+                        activity="exited",
+                        is_terminated=True,
+                        last_activity_at=now,
+                    ),
+                ),
+            ),
+        )
+        self.assertEqual(hechos_done, ())
+
+        # Case 4: newer live orchestrator exists -> NO F4_orch_terminated
+        live_orch = _session(
+            "proj-f4-8",
+            "proj-f4",
+            role="orchestrator",
+            status="idle",
+            activity="idle",
+            is_terminated=False,
+            last_activity_at=now,
+            updated_at=now,
+        )
+        hechos_live = detect(
+            None,
+            _make_foto(
+                now,
+                projects=projects,
+                sessions=(dead_orch, live_orch),
+                open_prs=(PrSnapshot("proj-f4", 40, "OPEN", "sha40", "passing", now),),
+            ),
+        )
+        self.assertEqual(hechos_live, ())
+
+    def test_f5_stalled_2h_boundary_and_pending_work(self) -> None:
+        orch_ts = _ts("2026-11-22T10:00:00Z")
+        pr_ts = _ts("2026-11-22T10:30:00Z")  # latest move is PR updated_at
+        projects = (ProjectInfo(id="proj-f5", github_repo="gon0801/repo"),)
+        sessions = (
+            _session("proj-f5-1", "proj-f5", role="orchestrator", last_activity_at=orch_ts),
+        )
+        open_prs = (PrSnapshot("proj-f5", 50, "OPEN", "sha50", "passing", pr_ts),)
+
+        # At last_move + 7199s -> 0 hechos
+        self.assertEqual(
+            detect(
+                None,
+                _make_foto(
+                    pr_ts + timedelta(seconds=7199),
+                    projects=projects,
+                    sessions=sessions,
+                    open_prs=open_prs,
+                ),
+            ),
+            (),
+        )
+
+        # At last_move + 7200s -> 1 F5_stalled_2h for david
+        hechos = detect(
+            None,
+            _make_foto(
+                pr_ts + timedelta(seconds=7200),
+                projects=projects,
+                sessions=sessions,
+                open_prs=open_prs,
+            ),
+        )
+        self.assertEqual(len(hechos), 1)
+        self.assertEqual(hechos[0].kind, "F5_stalled_2h")
+        self.assertEqual(hechos[0].target, "david")
+        self.assertEqual(hechos[0].orchestrator_id, "proj-f5-1")
+        self.assertEqual(hechos[0].fact_key, "f5:proj-f5:2026-11-22T10:30:00Z")
+
+        # Without pending work -> 0 hechos even after 5 hours
+        self.assertEqual(
+            detect(
+                None,
+                _make_foto(
+                    orch_ts + timedelta(hours=5),
+                    projects=projects,
+                    sessions=sessions,
+                    open_prs=(),
+                ),
+            ),
+            (),
+        )
+
+
+class TestHechoSerializationAndDetectCli(unittest.TestCase):
+    def test_hecho_round_trip_and_validation(self) -> None:
+        hecho = Hecho(
+            kind="F1_worker_idle",
+            project_id="orbit-temporada-01",
+            target="orchestrator",
+            orchestrator_id="orbit-temporada-01-8",
+            fact_key="f1:orbit-temporada-01:orbit-temporada-01-11:2026-11-22T09:42:21Z",
+            detected_at=_ts("2026-11-22T09:44:21Z"),
+            summary="worker orbit-temporada-01-11 idle for 120s",
+        )
+        raw = hecho.to_dict()
+        self.assertTrue(raw["detected_at"].endswith("Z"))
+        self.assertEqual(Hecho.from_dict(raw), hecho)
+
+        bad_kind = dict(raw, kind="F9_unknown")
+        with self.assertRaises(ValueError):
+            Hecho.from_dict(bad_kind)
+
+        bad_target = dict(raw, target="nobody")
+        with self.assertRaises(ValueError):
+            Hecho.from_dict(bad_target)
+
+    def test_cli_detect_from_foto_and_prev_foto_json_and_human(self) -> None:
+        t0 = _ts("2026-11-22T12:00:00Z")
+        t1 = _ts("2026-11-22T12:03:00Z")
+        sha = "2a68493476da444b43054da2e8d7a50125c0eb61"
+        projects = (ProjectInfo(id="orbit-temporada-01", github_repo="gon0801/goncloud-Orbit"),)
+        prev_foto = _make_foto(
+            t0,
+            projects=projects,
+            sessions=(
+                _session("orbit-temporada-01-8", "orbit-temporada-01", role="orchestrator", last_activity_at=t0),
+            ),
+            open_prs=(PrSnapshot("orbit-temporada-01", 712, "OPEN", sha, "pending", t0),),
+        )
+        curr_foto = _make_foto(
+            t1,
+            projects=projects,
+            sessions=(
+                _session("orbit-temporada-01-8", "orbit-temporada-01", role="orchestrator", last_activity_at=t0),
+                _session(
+                    "orbit-temporada-01-11",
+                    "orbit-temporada-01",
+                    role="worker",
+                    status="merged",
+                    activity="idle",
+                    last_activity_at=_ts("2026-11-22T12:00:30Z"),
+                ),
+            ),
+            open_prs=(PrSnapshot("orbit-temporada-01", 712, "OPEN", sha, "passing", t1),),
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_path = Path(tmpdir) / "prev.json"
+            curr_path = Path(tmpdir) / "curr.json"
+            prev_path.write_text(json.dumps(prev_foto.to_dict()), encoding="utf-8")
+            curr_path.write_text(json.dumps(curr_foto.to_dict()), encoding="utf-8")
+
+            buf_json = io.StringIO()
+            rc = main(
+                [
+                    "detect",
+                    "--json",
+                    "--foto",
+                    str(curr_path),
+                    "--prev-foto",
+                    str(prev_path),
+                    "--idle-seconds",
+                    "120",
+                ],
+                stdout=buf_json,
+            )
+            self.assertEqual(rc, EXIT_OK)
+            payload = json.loads(buf_json.getvalue())
+            self.assertEqual(payload["captured_at"], "2026-11-22T12:03:00Z")
+            self.assertEqual(payload["machine"], "macbook-pro")
+            self.assertEqual(payload["ao_version"], "0.15.3")
+            kinds = [h["kind"] for h in payload["hechos"]]
+            self.assertEqual(kinds, ["F1_worker_idle", "F2_ci_done"])
+            # Every serialized hecho round-trips cleanly
+            for item in payload["hechos"]:
+                self.assertEqual(Hecho.from_dict(item).to_dict(), item)
+
+            # Higher idle threshold filters out F1_worker_idle
+            buf_high = io.StringIO()
+            rc_high = main(
+                [
+                    "detect",
+                    "--json",
+                    "--foto",
+                    str(curr_path),
+                    "--idle-seconds",
+                    "200",
+                ],
+                stdout=buf_high,
+            )
+            self.assertEqual(rc_high, EXIT_OK)
+            self.assertEqual(json.loads(buf_high.getvalue())["hechos"], [])
+
+            # Human output
+            buf_human = io.StringIO()
+            rc_human = main(
+                ["detect", "--foto", str(curr_path), "--prev-foto", str(prev_path)],
+                stdout=buf_human,
+            )
+            self.assertEqual(rc_human, EXIT_OK)
+            out_text = buf_human.getvalue()
+            self.assertIn("hechos=2", out_text)
+            self.assertIn("F1_worker_idle", out_text)
+            self.assertIn("F2_ci_done", out_text)
+
+    def test_cli_detect_live_propagates_daemon_offline_and_contract_error(self) -> None:
+        def offline_runner(cmd: list[str], timeout: float) -> CmdResult:
+            return CmdResult(returncode=1, stdout="", stderr="connection refused")
+
+        buf_off = io.StringIO()
+        rc_off = main(["detect", "--json"], runner=offline_runner, ao_bin="/bin/ao", stdout=buf_off)
+        self.assertEqual(rc_off, EXIT_DAEMON_OFFLINE)
+        self.assertEqual(json.loads(buf_off.getvalue())["status"], "daemon_offline")
+
+        def bad_contract_runner(cmd: list[str], timeout: float) -> CmdResult:
+            if cmd[1] == "status":
+                return CmdResult(returncode=0, stdout='{"state": "ready"}', stderr="")
+            if cmd[1] == "--version":
+                return CmdResult(returncode=0, stdout="ao version 0.15.3", stderr="")
+            return CmdResult(returncode=0, stdout='{"wrong": []}', stderr="")
+
+        buf_err = io.StringIO()
+        rc_err = main(
+            ["detect", "--json"],
+            runner=bad_contract_runner,
+            ao_bin="/bin/ao",
+            stdout=buf_err,
+        )
+        self.assertEqual(rc_err, EXIT_CLI_CONTRACT_ERROR)
+        self.assertEqual(json.loads(buf_err.getvalue())["status"], "cli_contract_error")
+
+
+if __name__ == "__main__":
+    unittest.main()
