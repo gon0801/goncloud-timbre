@@ -4,12 +4,27 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+import subprocess
 import sys
-from typing import TextIO
+from typing import Any, TextIO
 
+from timbre.autostart import (
+    install_autostart,
+    render_macos_plist,
+    render_windows_schtasks_args,
+    uninstall_autostart,
+)
 from timbre.detector import detect
+from timbre.dispatch import (
+    Notifier,
+    TickConfig,
+    TickReport,
+    make_ssh_telegram_notifier,
+    run_tick,
+)
 from timbre.lector import CommandRunner, read_foto, run_subprocess
 from timbre.models import (
     CliContractError,
@@ -20,6 +35,7 @@ from timbre.models import (
     Hecho,
     format_utc_timestamp,
 )
+from timbre.state import SilenceStore, default_state_dir
 
 EXIT_OK = 0
 EXIT_DAEMON_OFFLINE = 2
@@ -29,10 +45,11 @@ EXIT_CLI_CONTRACT_ERROR = 3
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="timbre",
-        description="Read-only observer and fact detector for Agent Orchestrator and GitHub PR state.",
+        description="Observer, F1-F5 detector, and guarded dispatcher for Agent Orchestrator.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    # --- read ---
     read_parser = subparsers.add_parser(
         "read",
         help="Capture a read-only Foto snapshot from Agent Orchestrator and GitHub.",
@@ -54,6 +71,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional path to atomic JSON cache for project_id -> github_repo.",
     )
 
+    # --- detect ---
     detect_parser = subparsers.add_parser(
         "detect",
         help="Run the pure F1-F5 detector on a live Foto or saved Foto JSON file(s).",
@@ -90,6 +108,132 @@ def _build_parser() -> argparse.ArgumentParser:
         default=120,
         help="Threshold in seconds before an idle worker emits F1_worker_idle (default: 120).",
     )
+
+    # --- tick ---
+    tick_parser = subparsers.add_parser(
+        "tick",
+        help="Run one guarded Timbre tick (read, detect, dispatch, persist).",
+    )
+    tick_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit the TickReport payload as JSON.",
+    )
+    tick_parser.add_argument(
+        "--state-dir",
+        default=None,
+        help="Directory for timbre.lock, state.json, silence.json, last_foto.json, events.jsonl.",
+    )
+    tick_parser.add_argument(
+        "--machine",
+        default=None,
+        help="Override machine name.",
+    )
+    tick_parser.add_argument(
+        "--only-project",
+        action="append",
+        dest="only_projects",
+        default=None,
+        help="Restrict dispatch to specified project ID (repeatable).",
+    )
+    tick_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Evaluate detections and guard checks without sending or mutating state.",
+    )
+    tick_parser.add_argument(
+        "--idle-seconds",
+        type=int,
+        default=120,
+        help="Threshold in seconds before an idle worker emits F1_worker_idle (default: 120).",
+    )
+    tick_parser.add_argument(
+        "--ssh-host",
+        default="goncloud",
+        help="SSH host alias used for Telegram delivery (default: goncloud).",
+    )
+
+    # --- silence ---
+    silence_parser = subparsers.add_parser(
+        "silence",
+        help="Manage silenced projects in silence.json.",
+    )
+    silence_parser.add_argument("--state-dir", default=None, help="Override state directory.")
+    silence_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
+    silence_sub = silence_parser.add_subparsers(dest="silence_cmd", required=True)
+
+    silence_ls = silence_sub.add_parser("ls", help="List silenced projects.")
+    silence_ls.add_argument("--state-dir", default=argparse.SUPPRESS, help="Override state directory.")
+    silence_ls.add_argument(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+    )
+
+    silence_add = silence_sub.add_parser("add", help="Silence a project.")
+    silence_add.add_argument("project_id", help="Project ID to silence.")
+    silence_add.add_argument("--reason", default="manual", help="Silence reason (default: manual).")
+    silence_add.add_argument("--state-dir", default=argparse.SUPPRESS, help="Override state directory.")
+    silence_add.add_argument(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+    )
+
+    silence_rm = silence_sub.add_parser("rm", help="Unsilence a project.")
+    silence_rm.add_argument("project_id", help="Project ID to unsilence.")
+    silence_rm.add_argument("--state-dir", default=argparse.SUPPRESS, help="Override state directory.")
+    silence_rm.add_argument(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+    )
+
+    # --- autostart ---
+    autostart_parser = subparsers.add_parser(
+        "autostart",
+        help="Render, install, or uninstall zero-admin autostart definitions.",
+    )
+    autostart_parser.add_argument(
+        "--platform",
+        choices=("darwin", "win32"),
+        default=None,
+        help="Target platform (default: current platform).",
+    )
+    autostart_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Preview changes without writing files or invoking system schedulers.",
+    )
+    autostart_parser.add_argument("--state-dir", default=None, help="Override state directory.")
+    autostart_parser.add_argument("--repo-dir", default=None, help="Override repository directory.")
+    autostart_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
+    autostart_sub = autostart_parser.add_subparsers(dest="autostart_cmd", required=True)
+
+    for action_name, help_text in (
+        ("render", "Render the LaunchAgent plist or Windows schtasks command."),
+        ("install", "Install the LaunchAgent or Windows scheduled task."),
+        ("uninstall", "Remove the LaunchAgent or Windows scheduled task."),
+    ):
+        sp = autostart_sub.add_parser(action_name, help=help_text)
+        sp.add_argument(
+            "--platform",
+            choices=("darwin", "win32"),
+            default=argparse.SUPPRESS,
+            help="Target platform (default: current platform).",
+        )
+        sp.add_argument(
+            "--dry-run",
+            action="store_true",
+            default=argparse.SUPPRESS,
+            help="Preview without modifying the host.",
+        )
+        sp.add_argument("--state-dir", default=argparse.SUPPRESS, help="Override state directory.")
+        sp.add_argument("--repo-dir", default=argparse.SUPPRESS, help="Override repository directory.")
+        sp.add_argument(
+            "--json",
+            action="store_true",
+            dest="as_json",
+            default=argparse.SUPPRESS,
+            help="Emit JSON.",
+        )
+
     return parser
 
 
@@ -170,6 +314,22 @@ def _format_detect_human(foto: Foto, hechos: tuple[Hecho, ...]) -> str:
     return "\n".join(lines)
 
 
+def _format_tick_human(report: TickReport) -> str:
+    lines = [
+        (
+            f"status={report.status} machine={report.machine} "
+            f"ao={report.ao_version or '-'} hechos={report.hechos_count} "
+            f"actions={len(report.actions)}"
+        )
+    ]
+    for action in report.actions:
+        event = action.get("event", "unknown")
+        pid = action.get("project_id") or "-"
+        fk = action.get("fact_key") or "-"
+        lines.append(f"  [{event}] project={pid} key={fk}")
+    return "\n".join(lines)
+
+
 def _load_foto_file(path_str: str) -> Foto:
     raw = Path(path_str).read_text(encoding="utf-8")
     payload = json.loads(raw.lstrip("\ufeff"))
@@ -202,10 +362,162 @@ def _emit_read_error(outcome: DaemonOffline | CliContractError, out: TextIO) -> 
     return EXIT_CLI_CONTRACT_ERROR
 
 
+def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
+    state_dir = Path(args.state_dir) if args.state_dir is not None else default_state_dir()
+    silence_path = state_dir / "silence.json"
+    store = SilenceStore.load(silence_path)
+
+    if args.silence_cmd == "ls":
+        entries = store.list_entries()
+        if args.as_json:
+            out.write(json.dumps({"entries": entries}, indent=2, ensure_ascii=False))
+            out.write("\n")
+        elif not entries:
+            out.write("(none)\n")
+        else:
+            for pid, info in entries.items():
+                out.write(f"{pid}  since={info.get('since', '')}  reason={info.get('reason', '')}\n")
+        return EXIT_OK
+
+    if args.silence_cmd == "add":
+        now_dt = datetime.now(timezone.utc)
+        store.add(args.project_id, args.reason, now_dt)
+        store.save(silence_path)
+        entry = store.entries[args.project_id]
+        if args.as_json:
+            out.write(
+                json.dumps(
+                    {"action": "added", "project_id": args.project_id, "entry": entry},
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            out.write("\n")
+        else:
+            out.write(
+                f"silenced {args.project_id} (reason={entry['reason']}, since={entry['since']})\n"
+            )
+        return EXIT_OK
+
+    if args.silence_cmd == "rm":
+        removed = store.remove(args.project_id)
+        if removed:
+            store.save(silence_path)
+        if args.as_json:
+            out.write(
+                json.dumps(
+                    {"action": "removed" if removed else "not_found", "project_id": args.project_id},
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            out.write("\n")
+        else:
+            if removed:
+                out.write(f"unsilenced {args.project_id}\n")
+            else:
+                out.write(f"not silenced: {args.project_id}\n")
+        return EXIT_OK if removed else 1
+
+    return 1
+
+
+def _handle_autostart(
+    args: argparse.Namespace,
+    *,
+    runner: CommandRunner,
+    out: TextIO,
+) -> int:
+    target_platform = args.platform or ("darwin" if sys.platform == "darwin" else "win32")
+    repo_dir = (
+        Path(args.repo_dir).resolve()
+        if args.repo_dir is not None
+        else Path(__file__).resolve().parent.parent
+    )
+    home_dir = Path.home()
+    state_dir = (
+        Path(args.state_dir)
+        if args.state_dir is not None
+        else default_state_dir(platform=target_platform, home=home_dir)
+    )
+
+    if args.autostart_cmd == "render":
+        if target_platform == "darwin":
+            plist_xml = render_macos_plist(
+                repo_dir=repo_dir,
+                python_bin=sys.executable,
+                state_dir=state_dir,
+                home_dir=home_dir,
+            )
+            if args.as_json:
+                out.write(
+                    json.dumps(
+                        {"platform": "darwin", "plist": plist_xml},
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+                out.write("\n")
+            else:
+                out.write(plist_xml)
+                if not plist_xml.endswith("\n"):
+                    out.write("\n")
+            return EXIT_OK
+
+        argv = render_windows_schtasks_args(
+            repo_dir=repo_dir,
+            state_dir=state_dir,
+        )
+        if args.as_json:
+            out.write(
+                json.dumps(
+                    {"platform": "win32", "args": argv, "command": subprocess.list2cmdline(argv)},
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            out.write("\n")
+        else:
+            out.write(subprocess.list2cmdline(argv) + "\n")
+        return EXIT_OK
+
+    if args.autostart_cmd == "install":
+        res: dict[str, Any] = install_autostart(
+            platform=target_platform,
+            repo_dir=repo_dir,
+            state_dir=state_dir,
+            home_dir=home_dir,
+            dry_run=args.dry_run,
+            runner=runner,
+        )
+    elif args.autostart_cmd == "uninstall":
+        res = uninstall_autostart(
+            platform=target_platform,
+            home_dir=home_dir,
+            dry_run=args.dry_run,
+            runner=runner,
+        )
+    else:
+        return 1
+
+    if args.as_json:
+        out.write(json.dumps(res, indent=2, ensure_ascii=False))
+        out.write("\n")
+    else:
+        if "plist" in res and res.get("dry_run"):
+            out.write(str(res["plist"]))
+            if not str(res["plist"]).endswith("\n"):
+                out.write("\n")
+        for cmd in res.get("commands", []):
+            out.write(subprocess.list2cmdline(cmd) + "\n")
+    return EXIT_OK if res.get("ok") else 1
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     runner: CommandRunner = run_subprocess,
+    notifier: Notifier | None = None,
     ao_bin: str | None = None,
     gh_bin: str | None = None,
     stdout: TextIO | None = None,
@@ -290,5 +602,43 @@ def main(
             out.write(_format_detect_human(curr_foto, hechos))
             out.write("\n")
         return EXIT_OK
+
+    if args.command == "tick":
+        state_dir = Path(args.state_dir) if args.state_dir is not None else default_state_dir()
+        only_projects = frozenset(args.only_projects) if args.only_projects else None
+        active_notifier = (
+            notifier
+            if notifier is not None
+            else make_ssh_telegram_notifier(ssh_host=args.ssh_host)
+        )
+        report = run_tick(
+            state_dir=state_dir,
+            machine=args.machine,
+            runner=runner,
+            notifier=active_notifier,
+            ao_bin=ao_bin,
+            gh_bin=gh_bin,
+            config=TickConfig(
+                idle_seconds=args.idle_seconds,
+                only_projects=only_projects,
+                dry_run=args.dry_run,
+            ),
+        )
+        if args.as_json:
+            out.write(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+            out.write("\n")
+        elif report.status != "daemon_offline":
+            out.write(_format_tick_human(report))
+            out.write("\n")
+
+        if report.status == "cli_contract_error":
+            return EXIT_CLI_CONTRACT_ERROR
+        return EXIT_OK
+
+    if args.command == "silence":
+        return _handle_silence(args, out)
+
+    if args.command == "autostart":
+        return _handle_autostart(args, runner=runner, out=out)
 
     return 1

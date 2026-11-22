@@ -1,6 +1,25 @@
-"""Read-only observer, Foto schema, and pure F1-F5 detector for Agent Orchestrator."""
+"""Observer, F1-F5 detector, guarded dispatcher, and autostart utilities for Agent Orchestrator."""
 
+from timbre.autostart import (
+    install_autostart,
+    render_macos_plist,
+    render_windows_schtasks_args,
+    render_windows_uninstall_args,
+    uninstall_autostart,
+)
 from timbre.detector import detect
+from timbre.dispatch import (
+    ActionGuard,
+    LockViolationError,
+    Notifier,
+    NotifyResult,
+    TickConfig,
+    TickReport,
+    fact_client_message_id,
+    format_timbre_message,
+    make_ssh_telegram_notifier,
+    run_tick,
+)
 from timbre.lector import (
     CmdResult,
     CommandRunner,
@@ -35,11 +54,22 @@ from timbre.models import (
     SessionSnapshot,
     format_utc_timestamp,
 )
+from timbre.state import (
+    PidLock,
+    SilenceStore,
+    TimbreState,
+    append_jsonl,
+    atomic_write_json,
+    default_state_dir,
+    load_last_foto,
+    save_last_foto,
+)
 
 __all__ = [
     "SCHEMA_VERSION",
     "VALID_FACT_KINDS",
     "VALID_FACT_TARGETS",
+    "ActionGuard",
     "ActivityState",
     "CiState",
     "CliContractError",
@@ -52,6 +82,10 @@ __all__ = [
     "Foto",
     "FotoOk",
     "Hecho",
+    "LockViolationError",
+    "Notifier",
+    "NotifyResult",
+    "PidLock",
     "PrSnapshot",
     "ProjectInfo",
     "ReadOutcome",
@@ -59,13 +93,31 @@ __all__ = [
     "ReviewStatus",
     "SessionRole",
     "SessionSnapshot",
+    "SilenceStore",
+    "TickConfig",
+    "TickReport",
+    "TimbreState",
+    "append_jsonl",
+    "atomic_write_json",
+    "default_state_dir",
     "detect",
+    "fact_client_message_id",
+    "format_timbre_message",
     "format_utc_timestamp",
+    "install_autostart",
+    "load_last_foto",
+    "make_ssh_telegram_notifier",
     "parse_github_repo",
     "parse_utc_timestamp",
     "read_foto",
     "reduce_ci_rollup",
+    "render_macos_plist",
+    "render_windows_schtasks_args",
+    "render_windows_uninstall_args",
     "resolve_ao_binary",
     "resolve_gh_binary",
     "run_subprocess",
+    "run_tick",
+    "save_last_foto",
+    "uninstall_autostart",
 ]
