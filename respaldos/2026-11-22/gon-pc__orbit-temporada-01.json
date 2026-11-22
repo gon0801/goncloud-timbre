@@ -1,0 +1,7 @@
+{
+  "machine": "gon-pc",
+  "project_id": "orbit-temporada-01",
+  "captured_at": "2026-11-22T23:47:08.102729Z",
+  "orchestratorRules": "CONTINUIDAD. Exige a los trabajadores reportes con --needs-input/--stuck en cada entrega y bloqueo. Verifica cada cierre con ejecuciones reales antes de darlo por bueno. Nunca crees automatizaciones, vigilantes ni crons de agente. Autorizado el encadenado de bloques y la sucesion por parte del trabajador.",
+  "agentRules": "REGLAS DE CONTINUIDAD (obligatorias). 1) Reporta con 'ao report --needs-input' al abrir un PR, al cerrar un bloque y al entregar cualquier cosa que el coordinador deba ver; usa 'ao report --stuck' si te bloqueas. No termines un turno con trabajo sin commitear ni sin uno de esos dos reportes. 2) Encadena el siguiente bloque del plan sin esperar orden del coordinador. 3) Si tu contexto esta por agotarse, crea tu sesion sucesora con 'ao spawn' y el brief del bloque siguiente, y detente reportandolo. 4) Prohibido crear 'ao automation', vigilantes, crons del agente o sesiones watchman/watcher/status. Los trabajos 'at' que pida el plan son parte del producto y si van. 5) Nunca mergees sin verdict approved del revisor sobre el head exacto."
+}
