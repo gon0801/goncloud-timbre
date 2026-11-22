@@ -1,0 +1,428 @@
+"""Versioned orchestrator/worker rules and safe AO project rule synchronization."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from timbre.lector import (
+    DEFAULT_AO_TIMEOUT,
+    CmdResult,
+    CommandRunner,
+    resolve_ao_binary,
+    run_subprocess,
+)
+from timbre.models import CliContractError, DaemonOffline
+
+BLOCK_BEGIN = "<!-- TIMBRE-RULES:BEGIN -->"
+BLOCK_END = "<!-- TIMBRE-RULES:END -->"
+
+_FORBIDDEN_SET_CONFIG_FLAGS: frozenset[str] = frozenset({"--config-json", "--clear"})
+
+_DAEMON_OFFLINE_PATTERNS: tuple[str, ...] = (
+    "connection refused",
+    "daemon is not running",
+    "daemon not running",
+    "no such file or directory",
+    "connectex",
+    "cannot connect",
+    "not reachable",
+    "unreachable",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RulesBundle:
+    orchestrator_rules: str
+    agent_rules: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "orchestrator_rules": self.orchestrator_rules,
+            "agent_rules": self.agent_rules,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RulesCheckResult:
+    project_id: str
+    in_sync: bool
+    orchestrator_in_sync: bool
+    agent_in_sync: bool
+    orchestrator_hash: str
+    expected_orchestrator_hash: str
+    agent_hash: str
+    expected_agent_hash: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_id": self.project_id,
+            "in_sync": self.in_sync,
+            "orchestrator_in_sync": self.orchestrator_in_sync,
+            "agent_in_sync": self.agent_in_sync,
+            "orchestrator_hash": self.orchestrator_hash,
+            "expected_orchestrator_hash": self.expected_orchestrator_hash,
+            "agent_hash": self.agent_hash,
+            "expected_agent_hash": self.expected_agent_hash,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RulesSyncResult:
+    project_id: str
+    changed: bool
+    dry_run: bool
+    orchestrator_updated: bool
+    agent_updated: bool
+    argv: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_id": self.project_id,
+            "changed": self.changed,
+            "dry_run": self.dry_run,
+            "orchestrator_updated": self.orchestrator_updated,
+            "agent_updated": self.agent_updated,
+            "argv": list(self.argv),
+        }
+
+
+def default_rules_dir() -> Path:
+    """Return the default `<repo_root>/rules` directory."""
+    return Path(__file__).resolve().parent.parent / "rules"
+
+
+def load_rules_bundle(rules_dir: Path | None = None) -> RulesBundle:
+    """Load `orchestrator.md` and `worker.md` from `rules_dir`."""
+    base = default_rules_dir() if rules_dir is None else Path(rules_dir)
+    orch_path = base / "orchestrator.md"
+    worker_path = base / "worker.md"
+
+    orch_text = orch_path.read_text(encoding="utf-8").strip()
+    worker_text = worker_path.read_text(encoding="utf-8").strip()
+
+    if not orch_text:
+        raise ValueError(f"Empty rules file: {orch_path}")
+    if not worker_text:
+        raise ValueError(f"Empty rules file: {worker_path}")
+
+    return RulesBundle(
+        orchestrator_rules=orch_text,
+        agent_rules=worker_text,
+    )
+
+
+def merge_managed_block(
+    existing: str,
+    managed_body: str,
+    *,
+    replace_all: bool = False,
+) -> str:
+    """Insert or replace the Timbre-managed block while preserving project instructions."""
+    body = managed_body.strip()
+    wrapped = f"{BLOCK_BEGIN}\n{body}\n{BLOCK_END}" if body else f"{BLOCK_BEGIN}\n{BLOCK_END}"
+
+    if replace_all:
+        return wrapped
+
+    begin_idx = existing.find(BLOCK_BEGIN)
+    if begin_idx != -1:
+        end_idx = existing.find(BLOCK_END, begin_idx + len(BLOCK_BEGIN))
+        if end_idx != -1:
+            end_pos = end_idx + len(BLOCK_END)
+            return existing[:begin_idx] + wrapped + existing[end_pos:]
+
+    if not existing.strip():
+        return wrapped
+
+    return f"{existing.rstrip()}\n\n{wrapped}"
+
+
+def _short_hash(text: str) -> str:
+    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:12]
+
+
+def _is_daemon_unreachable(result: CmdResult) -> bool:
+    combined = f"{result.stderr}\n{result.stdout}".lower()
+    return any(marker in combined for marker in _DAEMON_OFFLINE_PATTERNS)
+
+
+def _format_cmd_error(result: CmdResult) -> str:
+    detail = result.stderr.strip() or result.stdout.strip()
+    if detail:
+        return detail.splitlines()[0]
+    return f"exit code {result.returncode}"
+
+
+def _parse_json(raw: str) -> tuple[Any, str | None]:
+    try:
+        return json.loads(raw.lstrip("\ufeff")), None
+    except json.JSONDecodeError as exc:
+        return None, f"malformed JSON: {exc}"
+
+
+def _read_ao_version(ao_bin: str, runner: CommandRunner, timeout: float) -> str:
+    res = runner([ao_bin, "--version"], timeout)
+    if res.returncode != 0:
+        return "unknown"
+    text = (res.stdout or res.stderr).strip()
+    if not text:
+        return "unknown"
+    for token in text.split():
+        parts = token.split(".")
+        if len(parts) == 3 and all(p.isdigit() for p in parts[:2]):
+            return token
+    return text.splitlines()[0].strip()
+
+
+def _fetch_project_rules(
+    project_id: str,
+    *,
+    runner: CommandRunner,
+    ao_bin: str | None,
+    ao_timeout: float,
+) -> tuple[str, Callable[[], str], str, str] | DaemonOffline | CliContractError:
+    resolved_ao = ao_bin if ao_bin is not None else resolve_ao_binary()
+    if not resolved_ao:
+        return DaemonOffline(reason="ao binary not found")
+
+    ao_version_cache: str | None = None
+
+    def get_ao_version() -> str:
+        nonlocal ao_version_cache
+        if ao_version_cache is None:
+            ao_version_cache = _read_ao_version(resolved_ao, runner, ao_timeout)
+        return ao_version_cache
+
+    status_cmd = "ao status --json"
+    status_res = runner([resolved_ao, "status", "--json"], ao_timeout)
+    if status_res.returncode != 0:
+        return DaemonOffline(reason=_format_cmd_error(status_res))
+
+    status_payload, json_err = _parse_json(status_res.stdout)
+    if json_err is not None or not isinstance(status_payload, dict):
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=status_cmd,
+            detail=json_err or "status payload is not a JSON object",
+        )
+
+    daemon_state = status_payload.get("state")
+    if not isinstance(daemon_state, str) or not daemon_state:
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=status_cmd,
+            detail="missing or invalid required field 'state'",
+        )
+    if daemon_state != "ready":
+        return DaemonOffline(reason=f"daemon state is {daemon_state!r}")
+
+    proj_get_cmd = f"ao project get {project_id} --json"
+    proj_get_res = runner([resolved_ao, "project", "get", project_id, "--json"], ao_timeout)
+    if proj_get_res.returncode != 0:
+        if _is_daemon_unreachable(proj_get_res):
+            return DaemonOffline(reason=_format_cmd_error(proj_get_res))
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=proj_get_cmd,
+            detail=_format_cmd_error(proj_get_res),
+        )
+
+    proj_payload, json_err = _parse_json(proj_get_res.stdout)
+    if json_err is not None or not isinstance(proj_payload, dict):
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=proj_get_cmd,
+            detail=json_err or "project get payload is not a JSON object",
+        )
+
+    project_obj = proj_payload.get("project")
+    if not isinstance(project_obj, dict):
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=proj_get_cmd,
+            detail="missing or invalid required field 'project'",
+        )
+    if not isinstance(project_obj.get("id"), str) or not project_obj["id"]:
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=proj_get_cmd,
+            detail="project object missing string 'id'",
+        )
+
+    config_obj = project_obj.get("config")
+    if config_obj is None:
+        config_obj = {}
+    elif not isinstance(config_obj, dict):
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=proj_get_cmd,
+            detail="project object 'config' must be an object or null",
+        )
+
+    raw_orch = config_obj.get("orchestratorRules")
+    if raw_orch is not None and not isinstance(raw_orch, str):
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=proj_get_cmd,
+            detail="project config 'orchestratorRules' must be a string or null",
+        )
+
+    raw_agent = config_obj.get("agentRules")
+    if raw_agent is not None and not isinstance(raw_agent, str):
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=proj_get_cmd,
+            detail="project config 'agentRules' must be a string or null",
+        )
+
+    return resolved_ao, get_ao_version, raw_orch or "", raw_agent or ""
+
+
+def check_project_rules(
+    project_id: str,
+    *,
+    rules_dir: Path | None = None,
+    replace_all: bool = False,
+    runner: CommandRunner = run_subprocess,
+    ao_bin: str | None = None,
+    ao_timeout: float = DEFAULT_AO_TIMEOUT,
+) -> RulesCheckResult | DaemonOffline | CliContractError:
+    """Compare an AO project's live rules against the versioned Timbre rules bundle."""
+    bundle = load_rules_bundle(rules_dir)
+    fetched = _fetch_project_rules(
+        project_id,
+        runner=runner,
+        ao_bin=ao_bin,
+        ao_timeout=ao_timeout,
+    )
+    if isinstance(fetched, (DaemonOffline, CliContractError)):
+        return fetched
+
+    _resolved_ao, _get_ao_version, current_orch, current_agent = fetched
+    expected_orch = merge_managed_block(
+        current_orch,
+        bundle.orchestrator_rules,
+        replace_all=replace_all,
+    )
+    expected_agent = merge_managed_block(
+        current_agent,
+        bundle.agent_rules,
+        replace_all=replace_all,
+    )
+
+    orch_in_sync = current_orch.strip() == expected_orch.strip()
+    agent_in_sync = current_agent.strip() == expected_agent.strip()
+
+    return RulesCheckResult(
+        project_id=project_id,
+        in_sync=orch_in_sync and agent_in_sync,
+        orchestrator_in_sync=orch_in_sync,
+        agent_in_sync=agent_in_sync,
+        orchestrator_hash=_short_hash(current_orch),
+        expected_orchestrator_hash=_short_hash(expected_orch),
+        agent_hash=_short_hash(current_agent),
+        expected_agent_hash=_short_hash(expected_agent),
+    )
+
+
+def sync_project_rules(
+    project_id: str,
+    *,
+    rules_dir: Path | None = None,
+    replace_all: bool = False,
+    dry_run: bool = False,
+    runner: CommandRunner = run_subprocess,
+    ao_bin: str | None = None,
+    ao_timeout: float = DEFAULT_AO_TIMEOUT,
+) -> RulesSyncResult | DaemonOffline | CliContractError:
+    """Safely sync versioned Timbre rules into an AO project using field flags only."""
+    bundle = load_rules_bundle(rules_dir)
+    fetched = _fetch_project_rules(
+        project_id,
+        runner=runner,
+        ao_bin=ao_bin,
+        ao_timeout=ao_timeout,
+    )
+    if isinstance(fetched, (DaemonOffline, CliContractError)):
+        return fetched
+
+    resolved_ao, get_ao_version, current_orch, current_agent = fetched
+    expected_orch = merge_managed_block(
+        current_orch,
+        bundle.orchestrator_rules,
+        replace_all=replace_all,
+    )
+    expected_agent = merge_managed_block(
+        current_agent,
+        bundle.agent_rules,
+        replace_all=replace_all,
+    )
+
+    orch_needed = current_orch.strip() != expected_orch.strip()
+    agent_needed = current_agent.strip() != expected_agent.strip()
+
+    if not orch_needed and not agent_needed:
+        return RulesSyncResult(
+            project_id=project_id,
+            changed=False,
+            dry_run=dry_run,
+            orchestrator_updated=False,
+            agent_updated=False,
+            argv=(),
+        )
+
+    argv: list[str] = [resolved_ao, "project", "set-config", project_id]
+    if orch_needed:
+        argv.extend(["--orchestrator-rules", expected_orch])
+    if agent_needed:
+        argv.extend(["--agent-rules", expected_agent])
+    argv.append("--json")
+
+    for token in argv:
+        if token in _FORBIDDEN_SET_CONFIG_FLAGS or any(
+            token.startswith(f"{flag}=") for flag in _FORBIDDEN_SET_CONFIG_FLAGS
+        ):
+            raise AssertionError(f"Refusing to emit forbidden AO flag: {token!r}")
+
+    if dry_run:
+        return RulesSyncResult(
+            project_id=project_id,
+            changed=True,
+            dry_run=True,
+            orchestrator_updated=orch_needed,
+            agent_updated=agent_needed,
+            argv=tuple(argv),
+        )
+
+    set_cmd = f"ao project set-config {project_id} --json"
+    set_res = runner(argv, ao_timeout)
+    if set_res.returncode != 0:
+        if _is_daemon_unreachable(set_res):
+            return DaemonOffline(reason=_format_cmd_error(set_res))
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=set_cmd,
+            detail=_format_cmd_error(set_res),
+        )
+
+    set_payload, json_err = _parse_json(set_res.stdout)
+    if json_err is not None or not isinstance(set_payload, dict):
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=set_cmd,
+            detail=json_err or "project set-config payload is not a JSON object",
+        )
+
+    return RulesSyncResult(
+        project_id=project_id,
+        changed=True,
+        dry_run=False,
+        orchestrator_updated=orch_needed,
+        agent_updated=agent_needed,
+        argv=tuple(argv),
+    )
