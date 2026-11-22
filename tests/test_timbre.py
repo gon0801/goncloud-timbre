@@ -25,6 +25,7 @@ from timbre.dispatch import (
     LockViolationError,
     NotifyResult,
     TickConfig,
+    _build_ssh_telegram_argv,
     fact_client_message_id,
     format_timbre_message,
     run_tick,
@@ -1088,6 +1089,14 @@ class TestStateAndCli(unittest.TestCase):
             )
             self.assertTrue(res_win["ok"])
             self.assertEqual(called, [])
+
+    def test_ssh_telegram_argv_is_single_line_shell_safe(self) -> None:
+        argv = _build_ssh_telegram_argv("goncloud", 10.0)
+        self.assertEqual(argv[0], "ssh")
+        self.assertIn("goncloud", argv)
+        remote_cmd = argv[-1]
+        self.assertNotIn("\n", remote_cmd)
+        self.assertIn("base64.b64decode", remote_cmd)
 
 
 if __name__ == "__main__":

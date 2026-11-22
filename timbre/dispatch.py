@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -210,6 +211,21 @@ class NotifyResult:
 Notifier = Callable[[str], NotifyResult]
 
 
+def _build_ssh_telegram_argv(ssh_host: str, timeout: float) -> list[str]:
+    """Build a shell-safe SSH argv that decodes and runs _REMOTE_TG_SCRIPT on the remote host."""
+    script_b64 = base64.b64encode(_REMOTE_TG_SCRIPT.encode("utf-8")).decode("ascii")
+    remote_cmd = f"python3 -c \"import base64;exec(base64.b64decode('{script_b64}'))\""
+    return [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        f"ConnectTimeout={int(timeout)}",
+        ssh_host,
+        remote_cmd,
+    ]
+
+
 def make_ssh_telegram_notifier(
     ssh_host: str = "goncloud",
     timeout: float = 10.0,
@@ -217,17 +233,7 @@ def make_ssh_telegram_notifier(
     """Create a Notifier that delivers HTML-escaped Telegram alerts via SSH on goncloud."""
 
     def _notify(text: str) -> NotifyResult:
-        cmd = [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            f"ConnectTimeout={int(timeout)}",
-            ssh_host,
-            "python3",
-            "-c",
-            _REMOTE_TG_SCRIPT,
-        ]
+        cmd = _build_ssh_telegram_argv(ssh_host, timeout)
         try:
             completed = subprocess.run(
                 cmd,
