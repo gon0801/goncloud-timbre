@@ -406,12 +406,12 @@ class TestReadFoto(unittest.TestCase):
         self.assertEqual(foto.reviews[0].run_id, "run-712-a")
         self.assertEqual(foto.reviews[0].verdict, "approved")
 
-        # gh pr list called once (deduplicated) and mapped to both matching active projects
+        # gh pr list called once (deduplicated); PR #712 attributed only to its claiming project
         gh_calls = [c for c in runner.calls if c[0] == "/bin/gh"]
         self.assertEqual(len(gh_calls), 1)
-        self.assertEqual(len(foto.open_prs), 2)
-        self.assertEqual({p.project_id for p in foto.open_prs}, {"proj-openclaw", "proj-openclaw-mirror"})
-        self.assertTrue(all(p.ci_state == "pending" for p in foto.open_prs))
+        self.assertEqual(len(foto.open_prs), 1)
+        self.assertEqual(foto.open_prs[0].project_id, "proj-openclaw")
+        self.assertEqual(foto.open_prs[0].ci_state, "pending")
         self.assertEqual(foto.gh_errors, ())
 
         # Round-trip to_dict / from_dict preserves exact equality and Z suffix
@@ -635,6 +635,17 @@ class TestReadFoto(unittest.TestCase):
                 ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
                     {"data": []}
                 ),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/repo-a",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): _ok([]),
             }
 
             # Run 1: populates cache
@@ -642,6 +653,7 @@ class TestReadFoto(unittest.TestCase):
             out1 = read_foto(
                 runner=r1,
                 ao_bin="/bin/ao",
+                gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 cache_ttl_seconds=900,
                 now=lambda: t0,
@@ -660,6 +672,7 @@ class TestReadFoto(unittest.TestCase):
             out2 = read_foto(
                 runner=r2,
                 ao_bin="/bin/ao",
+                gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 cache_ttl_seconds=900,
                 now=lambda: t0 + timedelta(seconds=300),
@@ -686,10 +699,24 @@ class TestReadFoto(unittest.TestCase):
                     },
                 }
             )
+            r3_responses[
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/repo-b",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                )
+            ] = _ok([])
             r3 = FakeRunner(r3_responses)
             out3 = read_foto(
                 runner=r3,
                 ao_bin="/bin/ao",
+                gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 cache_ttl_seconds=900,
                 now=lambda: t0 + timedelta(seconds=400),
@@ -707,6 +734,7 @@ class TestReadFoto(unittest.TestCase):
             out4 = read_foto(
                 runner=r4,
                 ao_bin="/bin/ao",
+                gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 cache_ttl_seconds=900,
                 now=lambda: t0 + timedelta(seconds=901),
@@ -716,6 +744,70 @@ class TestReadFoto(unittest.TestCase):
                 sum(1 for c in r4.calls if len(c) > 2 and c[1] == "project" and c[2] == "get"),
                 1,
             )
+
+    def test_terminated_orchestrator_project_still_fetches_open_prs_for_f4(self) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {"projects": [{"id": "orbit-temporada-01"}]}
+                ),
+                ("/bin/ao", "project", "get", "orbit-temporada-01", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "orbit-temporada-01",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "orbit-temporada-01-1",
+                                "projectId": "orbit-temporada-01",
+                                "role": "orchestrator",
+                                "status": "terminated",
+                                "activity": "exited",
+                                "prs": [],
+                                "isTerminated": True,
+                                "lastActivityAt": "2026-11-22T02:51:24Z",
+                                "updatedAt": "2026-11-22T02:51:24Z",
+                            }
+                        ]
+                    }
+                ),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/goncloud-Orbit",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): _ok(
+                    [
+                        {
+                            "number": 735,
+                            "state": "OPEN",
+                            "headRefOid": "abc12345",
+                            "updatedAt": "2026-11-22T02:50:00Z",
+                            "statusCheckRollup": [],
+                        }
+                    ]
+                ),
+            }
+        )
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(len(outcome.foto.open_prs), 1)
+        self.assertEqual(outcome.foto.open_prs[0].number, 735)
+        self.assertEqual(outcome.foto.open_prs[0].project_id, "orbit-temporada-01")
 
 
 class TestCliExitCodes(unittest.TestCase):

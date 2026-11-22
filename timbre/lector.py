@@ -510,10 +510,38 @@ def _parse_review_list(
     return snapshots
 
 
-def _parse_gh_prs(payload: Any, project_ids: list[str]) -> list[PrSnapshot] | str:
+def _attribute_pr_projects(
+    pr_number: int,
+    candidate_project_ids: list[str],
+    pr_owners: Mapping[int, set[str]],
+    live_project_ids: set[str],
+) -> list[str]:
+    """Attribute an open PR to the right AO project(s) when multiple projects share a repo."""
+    if len(candidate_project_ids) <= 1:
+        return candidate_project_ids
+    owners = pr_owners.get(pr_number)
+    if owners:
+        matched = [pid for pid in candidate_project_ids if pid in owners]
+        if matched:
+            return matched
+    live = [pid for pid in candidate_project_ids if pid in live_project_ids]
+    if live:
+        return live
+    return candidate_project_ids
+
+
+def _parse_gh_prs(
+    payload: Any,
+    project_ids: list[str],
+    *,
+    pr_owners: Mapping[int, set[str]] | None = None,
+    live_project_ids: set[str] | None = None,
+) -> list[PrSnapshot] | str:
     if not isinstance(payload, list):
         return "gh pr list output is not a JSON array"
 
+    owners_map = pr_owners or {}
+    live_set = live_project_ids or set()
     snapshots: list[PrSnapshot] = []
     for item in payload:
         if not isinstance(item, dict):
@@ -540,7 +568,8 @@ def _parse_gh_prs(payload: Any, project_ids: list[str]) -> list[PrSnapshot] | st
             return "gh pr item 'statusCheckRollup' must be a list or null"
         ci_state = reduce_ci_rollup(rollup)
 
-        for project_id in project_ids:
+        attributed = _attribute_pr_projects(number, project_ids, owners_map, live_set)
+        for project_id in attributed:
             snapshots.append(
                 PrSnapshot(
                     project_id=project_id,
@@ -809,11 +838,19 @@ def read_foto(
             )
         reviews.extend(parsed_reviews)
 
-    # 5. Query open PRs from GitHub for active projects with a GitHub repo (deduplicated)
+    # 5. Query open PRs from GitHub for registered projects with a GitHub repo (deduplicated).
+    # Include projects whose orchestrator was recently terminated so F4 can still see open PRs.
     live_project_ids = {s.project_id for s in sessions if not s.is_terminated}
+    pr_owners: dict[int, set[str]] = {}
+    for session in sessions:
+        for pr_num in session.pr_numbers:
+            pr_owners.setdefault(pr_num, set()).add(session.project_id)
+    for review in reviews:
+        pr_owners.setdefault(review.pr_number, set()).add(review.project_id)
+
     repo_to_project_ids: dict[str, list[str]] = {}
     for project in projects:
-        if project.github_repo and project.id in live_project_ids:
+        if project.github_repo:
             repo_to_project_ids.setdefault(project.github_repo, []).append(project.id)
 
     open_prs: list[PrSnapshot] = []
@@ -848,7 +885,12 @@ def read_foto(
                 if json_err is not None:
                     gh_errors.append(f"gh pr list invalid JSON for {repo}: {json_err}")
                     continue
-                parsed_prs = _parse_gh_prs(gh_payload, project_ids)
+                parsed_prs = _parse_gh_prs(
+                    gh_payload,
+                    project_ids,
+                    pr_owners=pr_owners,
+                    live_project_ids=live_project_ids,
+                )
                 if isinstance(parsed_prs, str):
                     gh_errors.append(f"gh pr list contract error for {repo}: {parsed_prs}")
                     continue
