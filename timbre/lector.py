@@ -1,0 +1,869 @@
+"""Read-only collector for Agent Orchestrator and GitHub PR state."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import ntpath
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from typing import Any
+
+from timbre.models import (
+    SCHEMA_VERSION,
+    VALID_ACTIVITY_STATES,
+    VALID_REVIEW_STATUSES,
+    VALID_SESSION_ROLES,
+    CiState,
+    CliContractError,
+    DaemonOffline,
+    Foto,
+    FotoOk,
+    ProjectInfo,
+    PrSnapshot,
+    ReadOutcome,
+    ReviewSnapshot,
+    SessionSnapshot,
+    format_utc_timestamp,
+    parse_utc_timestamp,
+)
+
+MACOS_AO_FALLBACK = "/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao"
+WINDOWS_GH_FALLBACK = r"C:\Program Files\GitHub CLI\gh.exe"
+REPO_CACHE_VERSION = 1
+DEFAULT_CACHE_TTL_SECONDS = 900.0
+DEFAULT_AO_TIMEOUT = 10.0
+DEFAULT_GH_TIMEOUT = 15.0
+
+_SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b")
+_GITHUB_SSH_RE = re.compile(
+    r"^(?:ssh://)?git@github\.com[:/](?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+_GITHUB_HTTPS_RE = re.compile(
+    r"^https?://(?:[^/@]+@)?github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+
+_FAILING_CONCLUSIONS: frozenset[str] = frozenset(
+    {"failure", "error", "timed_out", "cancelled", "action_required", "startup_failure"}
+)
+_PENDING_STATUSES: frozenset[str] = frozenset(
+    {"pending", "in_progress", "queued", "expected", "waiting", "requested"}
+)
+_PASSING_CONCLUSIONS: frozenset[str] = frozenset({"success", "neutral", "skipped"})
+
+_DAEMON_OFFLINE_PATTERNS: tuple[str, ...] = (
+    "connection refused",
+    "daemon is not running",
+    "daemon not running",
+    "no such file or directory",
+    "connectex",
+    "cannot connect",
+    "not reachable",
+    "unreachable",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CmdResult:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+CommandRunner = Callable[[list[str], float], CmdResult]
+
+
+def run_subprocess(cmd: list[str], timeout: float) -> CmdResult:
+    """Execute a command without a shell and normalize OS/timeout failures."""
+    try:
+        completed = subprocess.run(
+            cmd,
+            shell=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        return CmdResult(
+            returncode=completed.returncode,
+            stdout=completed.stdout,
+            stderr=completed.stderr,
+        )
+    except FileNotFoundError as exc:
+        return CmdResult(
+            returncode=127,
+            stdout="",
+            stderr=f"executable not found: {cmd[0]} ({exc})",
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout if isinstance(exc.stdout, str) else ""
+        return CmdResult(
+            returncode=124,
+            stdout=stdout,
+            stderr=f"command timed out after {timeout}s: {' '.join(cmd)}",
+        )
+    except OSError as exc:
+        return CmdResult(
+            returncode=126,
+            stdout="",
+            stderr=f"os error executing {cmd[0]}: {exc}",
+        )
+
+
+def resolve_ao_binary(
+    *,
+    env: Mapping[str, str] | None = None,
+    which: Callable[[str], str | None] | None = None,
+    platform: str | None = None,
+    exists: Callable[[str], bool] | None = None,
+) -> str | None:
+    """Resolve the Agent Orchestrator CLI binary path."""
+    active_env = os.environ if env is None else env
+    active_which = shutil.which if which is None else which
+    active_platform = sys.platform if platform is None else platform
+    active_exists = os.path.isfile if exists is None else exists
+
+    override = active_env.get("TIMBRE_AO_BIN", "").strip()
+    if override:
+        return override
+
+    on_path = active_which("ao")
+    if on_path:
+        return on_path
+
+    if active_platform == "darwin":
+        if active_exists(MACOS_AO_FALLBACK):
+            return MACOS_AO_FALLBACK
+    elif active_platform.startswith("win"):
+        local_app_data = active_env.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            candidate = ntpath.join(
+                local_app_data,
+                "Programs",
+                "agent-orchestrator",
+                "resources",
+                "daemon",
+                "ao.exe",
+            )
+            if active_exists(candidate):
+                return candidate
+
+    return None
+
+
+def resolve_gh_binary(
+    *,
+    env: Mapping[str, str] | None = None,
+    which: Callable[[str], str | None] | None = None,
+    platform: str | None = None,
+    exists: Callable[[str], bool] | None = None,
+) -> str | None:
+    """Resolve the GitHub CLI binary path."""
+    active_env = os.environ if env is None else env
+    active_which = shutil.which if which is None else which
+    active_platform = sys.platform if platform is None else platform
+    active_exists = os.path.isfile if exists is None else exists
+
+    override = active_env.get("TIMBRE_GH_BIN", "").strip()
+    if override:
+        return override
+
+    on_path = active_which("gh")
+    if on_path:
+        return on_path
+
+    candidates: list[str] = []
+    if active_platform.startswith("win"):
+        program_files = active_env.get("ProgramFiles", "").strip()
+        if program_files:
+            candidates.append(ntpath.join(program_files, "GitHub CLI", "gh.exe"))
+        if WINDOWS_GH_FALLBACK not in candidates:
+            candidates.append(WINDOWS_GH_FALLBACK)
+    else:
+        home = active_env.get("HOME", "").strip() or os.path.expanduser("~")
+        candidates.extend(
+            [
+                "/opt/homebrew/bin/gh",
+                os.path.join(home, ".local", "bin", "gh"),
+                "/usr/local/bin/gh",
+            ]
+        )
+
+    for candidate in candidates:
+        if active_exists(candidate):
+            return candidate
+    return None
+
+
+def parse_github_repo(repo_url: str | None) -> str | None:
+    """Extract 'owner/repo' from a GitHub SSH or HTTPS URL; None for local/other URLs."""
+    if not isinstance(repo_url, str):
+        return None
+    cleaned = repo_url.strip()
+    if not cleaned:
+        return None
+    for pattern in (_GITHUB_SSH_RE, _GITHUB_HTTPS_RE):
+        match = pattern.match(cleaned)
+        if match:
+            owner = match.group("owner")
+            repo = match.group("repo")
+            if owner not in {".", ".."} and repo not in {".", ".."}:
+                return f"{owner}/{repo}"
+    return None
+
+
+def reduce_ci_rollup(rollup: list[dict[str, Any]] | None) -> CiState:
+    """Reduce GitHub statusCheckRollup (CheckRun + StatusContext) to a single CiState."""
+    if not rollup:
+        return "none"
+
+    has_failing = False
+    has_pending = False
+    has_passing = False
+    has_unknown = False
+
+    for entry in rollup:
+        if not isinstance(entry, Mapping):
+            has_unknown = True
+            continue
+
+        typename = str(entry.get("__typename", "")).strip()
+        is_status_context = typename == "StatusContext" or (
+            "state" in entry and "status" not in entry and "conclusion" not in entry
+        )
+
+        if is_status_context:
+            state = str(entry.get("state") or "").strip().lower()
+            if state in _FAILING_CONCLUSIONS:
+                has_failing = True
+            elif state in _PENDING_STATUSES:
+                has_pending = True
+            elif state in _PASSING_CONCLUSIONS:
+                has_passing = True
+            else:
+                has_unknown = True
+            continue
+
+        status = str(entry.get("status") or "").strip().lower()
+        conclusion = str(entry.get("conclusion") or "").strip().lower()
+
+        if status in _PENDING_STATUSES:
+            has_pending = True
+        elif conclusion in _FAILING_CONCLUSIONS:
+            has_failing = True
+        elif conclusion in _PENDING_STATUSES:
+            has_pending = True
+        elif conclusion in _PASSING_CONCLUSIONS:
+            has_passing = True
+        elif status == "completed" and not conclusion:
+            has_unknown = True
+        else:
+            has_unknown = True
+
+    if has_failing:
+        return "failing"
+    if has_pending:
+        return "pending"
+    if has_passing and not has_unknown:
+        return "passing"
+    return "none"
+
+
+def _is_daemon_unreachable(result: CmdResult) -> bool:
+    combined = f"{result.stderr}\n{result.stdout}".lower()
+    return any(marker in combined for marker in _DAEMON_OFFLINE_PATTERNS)
+
+
+def _format_cmd_error(result: CmdResult) -> str:
+    detail = result.stderr.strip() or result.stdout.strip()
+    if detail:
+        return detail.splitlines()[0]
+    return f"exit code {result.returncode}"
+
+
+def _parse_json(raw: str) -> tuple[Any, str | None]:
+    try:
+        return json.loads(raw.lstrip("\ufeff")), None
+    except json.JSONDecodeError as exc:
+        return None, f"malformed JSON: {exc}"
+
+
+def _read_ao_version(ao_bin: str, runner: CommandRunner, timeout: float) -> str:
+    res = runner([ao_bin, "--version"], timeout)
+    if res.returncode != 0:
+        return "unknown"
+    text = (res.stdout or res.stderr).strip()
+    if not text:
+        return "unknown"
+    match = _SEMVER_RE.search(text)
+    if match:
+        return match.group(1)
+    return text.splitlines()[0].strip()
+
+
+def _load_repo_cache(path: Path) -> dict[str, tuple[str | None, datetime]]:
+    try:
+        raw = path.read_text(encoding="utf-8")
+        payload = json.loads(raw)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("version") != REPO_CACHE_VERSION:
+        return {}
+    entries = payload.get("entries")
+    if not isinstance(entries, dict):
+        return {}
+
+    loaded: dict[str, tuple[str | None, datetime]] = {}
+    for project_id, item in entries.items():
+        if not isinstance(project_id, str) or not isinstance(item, dict):
+            continue
+        repo = item.get("github_repo")
+        cached_at_raw = item.get("cached_at")
+        if repo is not None and not isinstance(repo, str):
+            continue
+        if not isinstance(cached_at_raw, str):
+            continue
+        try:
+            cached_at = parse_utc_timestamp(cached_at_raw)
+        except ValueError:
+            continue
+        loaded[project_id] = (repo, cached_at)
+    return loaded
+
+
+def _save_repo_cache(path: Path, entries: Mapping[str, tuple[str | None, datetime]]) -> None:
+    payload = {
+        "version": REPO_CACHE_VERSION,
+        "entries": {
+            project_id: {
+                "github_repo": repo,
+                "cached_at": format_utc_timestamp(cached_at),
+            }
+            for project_id, (repo, cached_at) in sorted(entries.items())
+        },
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    try:
+        with tmp_path.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _parse_session_item(item: Any) -> SessionSnapshot | str:
+    if not isinstance(item, dict):
+        return "session item is not an object"
+
+    required_str_keys = ("id", "projectId", "role", "status", "activity", "lastActivityAt", "updatedAt")
+    for key in required_str_keys:
+        val = item.get(key)
+        if not isinstance(val, str) or not val:
+            return f"missing or invalid required field {key!r}"
+
+    if "isTerminated" not in item or not isinstance(item["isTerminated"], bool):
+        return "missing or invalid required field 'isTerminated'"
+
+    role = item["role"]
+    if role not in VALID_SESSION_ROLES:
+        return f"unsupported session role {role!r}"
+
+    activity = item["activity"]
+    if activity not in VALID_ACTIVITY_STATES:
+        return f"unsupported session activity {activity!r}"
+
+    try:
+        last_activity_at = parse_utc_timestamp(item["lastActivityAt"])
+    except ValueError as exc:
+        return f"invalid 'lastActivityAt': {exc}"
+
+    try:
+        updated_at = parse_utc_timestamp(item["updatedAt"])
+    except ValueError as exc:
+        return f"invalid 'updatedAt': {exc}"
+
+    raw_prs = item.get("prs", [])
+    if raw_prs is None:
+        pr_numbers: tuple[int, ...] = ()
+    elif isinstance(raw_prs, list):
+        nums: list[int] = []
+        for pr in raw_prs:
+            if not isinstance(pr, dict):
+                return "session 'prs' entry is not an object"
+            num = pr.get("number")
+            if isinstance(num, bool) or not isinstance(num, int):
+                return "session 'prs' entry missing integer 'number'"
+            nums.append(num)
+        pr_numbers = tuple(nums)
+    else:
+        return "field 'prs' must be a list"
+
+    return SessionSnapshot(
+        id=item["id"],
+        project_id=item["projectId"],
+        role=role,
+        status=item["status"],
+        activity=activity,
+        is_terminated=item["isTerminated"],
+        last_activity_at=last_activity_at,
+        updated_at=updated_at,
+        pr_numbers=pr_numbers,
+    )
+
+
+def _parse_review_list(
+    payload: Any,
+    session: SessionSnapshot,
+) -> list[ReviewSnapshot] | str:
+    if not isinstance(payload, dict):
+        return "review payload is not an object"
+    if "reviews" not in payload:
+        return "missing required field 'reviews'"
+    raw_reviews = payload["reviews"]
+    if raw_reviews is None:
+        return []
+    if not isinstance(raw_reviews, list):
+        return "field 'reviews' must be a list"
+
+    snapshots: list[ReviewSnapshot] = []
+    for item in raw_reviews:
+        if not isinstance(item, dict):
+            return "review item is not an object"
+        pr_number = item.get("prNumber")
+        if isinstance(pr_number, bool) or not isinstance(pr_number, int):
+            return "review item missing integer 'prNumber'"
+
+        latest_run = item.get("latestRun")
+        if latest_run is None:
+            continue
+        if not isinstance(latest_run, dict):
+            return "review item 'latestRun' must be an object"
+
+        run_id = latest_run.get("id")
+        if not isinstance(run_id, str) or not run_id:
+            return "review latestRun missing string 'id'"
+
+        status = latest_run.get("status")
+        if not isinstance(status, str) or status not in VALID_REVIEW_STATUSES:
+            return f"review latestRun has invalid 'status': {status!r}"
+
+        target_sha = latest_run.get("targetSha")
+        if target_sha is None:
+            target_sha = item.get("targetSha")
+        if not isinstance(target_sha, str) or not target_sha:
+            return "review latestRun missing string 'targetSha'"
+
+        raw_verdict = latest_run.get("verdict")
+        if raw_verdict is None:
+            verdict = ""
+        elif isinstance(raw_verdict, str):
+            verdict = raw_verdict
+        else:
+            return "review latestRun 'verdict' must be a string"
+
+        created_at_raw = latest_run.get("createdAt")
+        if not isinstance(created_at_raw, str):
+            return "review latestRun missing string 'createdAt'"
+        try:
+            created_at = parse_utc_timestamp(created_at_raw)
+        except ValueError as exc:
+            return f"review latestRun invalid 'createdAt': {exc}"
+
+        raw_session_id = latest_run.get("sessionId")
+        if raw_session_id is None:
+            session_id = session.id
+        elif isinstance(raw_session_id, str) and raw_session_id:
+            session_id = raw_session_id
+        else:
+            return "review latestRun 'sessionId' must be a non-empty string"
+
+        snapshots.append(
+            ReviewSnapshot(
+                session_id=session_id,
+                project_id=session.project_id,
+                pr_number=pr_number,
+                target_sha=target_sha,
+                run_id=run_id,
+                status=status,
+                verdict=verdict,
+                created_at=created_at,
+            )
+        )
+    return snapshots
+
+
+def _parse_gh_prs(payload: Any, project_ids: list[str]) -> list[PrSnapshot] | str:
+    if not isinstance(payload, list):
+        return "gh pr list output is not a JSON array"
+
+    snapshots: list[PrSnapshot] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            return "gh pr item is not an object"
+        number = item.get("number")
+        if isinstance(number, bool) or not isinstance(number, int):
+            return "gh pr item missing integer 'number'"
+        state = item.get("state")
+        if not isinstance(state, str) or not state:
+            return "gh pr item missing string 'state'"
+        head_sha = item.get("headRefOid")
+        if not isinstance(head_sha, str) or not head_sha:
+            return "gh pr item missing string 'headRefOid'"
+        updated_at_raw = item.get("updatedAt")
+        if not isinstance(updated_at_raw, str):
+            return "gh pr item missing string 'updatedAt'"
+        try:
+            updated_at = parse_utc_timestamp(updated_at_raw)
+        except ValueError as exc:
+            return f"gh pr item invalid 'updatedAt': {exc}"
+
+        rollup = item.get("statusCheckRollup")
+        if rollup is not None and not isinstance(rollup, list):
+            return "gh pr item 'statusCheckRollup' must be a list or null"
+        ci_state = reduce_ci_rollup(rollup)
+
+        for project_id in project_ids:
+            snapshots.append(
+                PrSnapshot(
+                    project_id=project_id,
+                    number=number,
+                    state=state,
+                    head_sha=head_sha,
+                    ci_state=ci_state,
+                    updated_at=updated_at,
+                )
+            )
+    return snapshots
+
+
+def read_foto(
+    *,
+    machine: str | None = None,
+    runner: CommandRunner = run_subprocess,
+    ao_bin: str | None = None,
+    gh_bin: str | None = None,
+    repo_cache_path: Path | str | None = None,
+    cache_ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS,
+    ao_timeout: float = DEFAULT_AO_TIMEOUT,
+    gh_timeout: float = DEFAULT_GH_TIMEOUT,
+    now: Callable[[], datetime] | None = None,
+) -> ReadOutcome:
+    """Take a read-only Foto snapshot from Agent Orchestrator and GitHub."""
+    resolved_ao = ao_bin if ao_bin is not None else resolve_ao_binary()
+    if not resolved_ao:
+        return DaemonOffline(reason="ao binary not found")
+
+    captured_at = (now() if now is not None else datetime.now(timezone.utc)).astimezone(
+        timezone.utc
+    )
+    machine_name = machine if machine is not None else socket.gethostname()
+
+    # 1. Check AO daemon health via `ao status --json`
+    status_cmd = "ao status --json"
+    status_res = runner([resolved_ao, "status", "--json"], ao_timeout)
+    if status_res.returncode != 0:
+        return DaemonOffline(reason=_format_cmd_error(status_res))
+
+    status_payload, json_err = _parse_json(status_res.stdout)
+    ao_version_cache: str | None = None
+
+    def get_ao_version() -> str:
+        nonlocal ao_version_cache
+        if ao_version_cache is None:
+            ao_version_cache = _read_ao_version(resolved_ao, runner, ao_timeout)
+        return ao_version_cache
+
+    if json_err is not None or not isinstance(status_payload, dict):
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=status_cmd,
+            detail=json_err or "status payload is not a JSON object",
+        )
+
+    daemon_state = status_payload.get("state")
+    if not isinstance(daemon_state, str) or not daemon_state:
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=status_cmd,
+            detail="missing or invalid required field 'state'",
+        )
+    if daemon_state != "ready":
+        return DaemonOffline(reason=f"daemon state is {daemon_state!r}")
+
+    ao_version = get_ao_version()
+
+    # 2. List AO projects and resolve each project's GitHub repo (with optional atomic cache)
+    proj_ls_cmd = "ao project ls --json"
+    proj_ls_res = runner([resolved_ao, "project", "ls", "--json"], ao_timeout)
+    if proj_ls_res.returncode != 0:
+        if _is_daemon_unreachable(proj_ls_res):
+            return DaemonOffline(reason=_format_cmd_error(proj_ls_res))
+        return CliContractError(
+            ao_version=ao_version,
+            command=proj_ls_cmd,
+            detail=_format_cmd_error(proj_ls_res),
+        )
+
+    proj_ls_payload, json_err = _parse_json(proj_ls_res.stdout)
+    if json_err is not None or not isinstance(proj_ls_payload, dict):
+        return CliContractError(
+            ao_version=ao_version,
+            command=proj_ls_cmd,
+            detail=json_err or "project ls payload is not a JSON object",
+        )
+
+    if "projects" not in proj_ls_payload:
+        return CliContractError(
+            ao_version=ao_version,
+            command=proj_ls_cmd,
+            detail="missing required field 'projects'",
+        )
+    raw_projects = proj_ls_payload["projects"]
+    if raw_projects is None:
+        raw_projects = []
+    elif not isinstance(raw_projects, list):
+        return CliContractError(
+            ao_version=ao_version,
+            command=proj_ls_cmd,
+            detail="invalid required field 'projects'",
+        )
+
+    cache_path = Path(repo_cache_path) if repo_cache_path is not None else None
+    cache_entries: dict[str, tuple[str | None, datetime]] = (
+        _load_repo_cache(cache_path) if cache_path is not None else {}
+    )
+    cache_dirty = False
+
+    projects: list[ProjectInfo] = []
+    for item in raw_projects:
+        if not isinstance(item, dict):
+            return CliContractError(
+                ao_version=ao_version,
+                command=proj_ls_cmd,
+                detail="project item is not an object",
+            )
+        project_id = item.get("id")
+        if not isinstance(project_id, str) or not project_id:
+            return CliContractError(
+                ao_version=ao_version,
+                command=proj_ls_cmd,
+                detail="project item missing string 'id'",
+            )
+
+        cached = cache_entries.get(project_id)
+        if cached is not None:
+            cached_repo, cached_at = cached
+            age = (captured_at - cached_at).total_seconds()
+            if 0.0 <= age <= cache_ttl_seconds:
+                projects.append(ProjectInfo(id=project_id, github_repo=cached_repo))
+                continue
+
+        proj_get_cmd = f"ao project get {project_id} --json"
+        proj_get_res = runner(
+            [resolved_ao, "project", "get", project_id, "--json"], ao_timeout
+        )
+        if proj_get_res.returncode != 0:
+            if _is_daemon_unreachable(proj_get_res):
+                return DaemonOffline(reason=_format_cmd_error(proj_get_res))
+            return CliContractError(
+                ao_version=ao_version,
+                command=proj_get_cmd,
+                detail=_format_cmd_error(proj_get_res),
+            )
+
+        proj_get_payload, json_err = _parse_json(proj_get_res.stdout)
+        if json_err is not None or not isinstance(proj_get_payload, dict):
+            return CliContractError(
+                ao_version=ao_version,
+                command=proj_get_cmd,
+                detail=json_err or "project get payload is not a JSON object",
+            )
+        project_obj = proj_get_payload.get("project")
+        if not isinstance(project_obj, dict):
+            return CliContractError(
+                ao_version=ao_version,
+                command=proj_get_cmd,
+                detail="missing or invalid required field 'project'",
+            )
+        if not isinstance(project_obj.get("id"), str) or not project_obj["id"]:
+            return CliContractError(
+                ao_version=ao_version,
+                command=proj_get_cmd,
+                detail="project object missing string 'id'",
+            )
+        repo_raw = project_obj.get("repo")
+        if repo_raw is not None and not isinstance(repo_raw, str):
+            return CliContractError(
+                ao_version=ao_version,
+                command=proj_get_cmd,
+                detail="project object 'repo' must be string or null",
+            )
+
+        github_repo = parse_github_repo(repo_raw)
+        projects.append(ProjectInfo(id=project_id, github_repo=github_repo))
+        if cache_path is not None:
+            cache_entries[project_id] = (github_repo, captured_at)
+            cache_dirty = True
+
+    if cache_path is not None and cache_dirty:
+        _save_repo_cache(cache_path, cache_entries)
+
+    # 3. List all sessions including terminated
+    sess_ls_cmd = "ao session ls -a --include-terminated --json"
+    sess_ls_res = runner(
+        [resolved_ao, "session", "ls", "-a", "--include-terminated", "--json"],
+        ao_timeout,
+    )
+    if sess_ls_res.returncode != 0:
+        if _is_daemon_unreachable(sess_ls_res):
+            return DaemonOffline(reason=_format_cmd_error(sess_ls_res))
+        return CliContractError(
+            ao_version=ao_version,
+            command=sess_ls_cmd,
+            detail=_format_cmd_error(sess_ls_res),
+        )
+
+    sess_payload, json_err = _parse_json(sess_ls_res.stdout)
+    if json_err is not None or not isinstance(sess_payload, dict):
+        return CliContractError(
+            ao_version=ao_version,
+            command=sess_ls_cmd,
+            detail=json_err or "session ls payload is not a JSON object",
+        )
+
+    if "data" not in sess_payload:
+        return CliContractError(
+            ao_version=ao_version,
+            command=sess_ls_cmd,
+            detail="missing required field 'data'",
+        )
+    raw_sessions = sess_payload["data"]
+    if raw_sessions is None:
+        raw_sessions = []
+    elif not isinstance(raw_sessions, list):
+        return CliContractError(
+            ao_version=ao_version,
+            command=sess_ls_cmd,
+            detail="invalid required field 'data'",
+        )
+
+    sessions: list[SessionSnapshot] = []
+    for item in raw_sessions:
+        parsed = _parse_session_item(item)
+        if isinstance(parsed, str):
+            return CliContractError(
+                ao_version=ao_version,
+                command=sess_ls_cmd,
+                detail=parsed,
+            )
+        sessions.append(parsed)
+
+    # 4. Read reviews for live non-terminated workers only
+    reviews: list[ReviewSnapshot] = []
+    for session in sessions:
+        if session.role != "worker" or session.is_terminated:
+            continue
+        review_cmd = f"ao review ls {session.id} --json"
+        review_res = runner(
+            [resolved_ao, "review", "ls", session.id, "--json"], ao_timeout
+        )
+        if review_res.returncode != 0:
+            if _is_daemon_unreachable(review_res):
+                return DaemonOffline(reason=_format_cmd_error(review_res))
+            return CliContractError(
+                ao_version=ao_version,
+                command=review_cmd,
+                detail=_format_cmd_error(review_res),
+            )
+        review_payload, json_err = _parse_json(review_res.stdout)
+        if json_err is not None:
+            return CliContractError(
+                ao_version=ao_version,
+                command=review_cmd,
+                detail=json_err,
+            )
+        parsed_reviews = _parse_review_list(review_payload, session)
+        if isinstance(parsed_reviews, str):
+            return CliContractError(
+                ao_version=ao_version,
+                command=review_cmd,
+                detail=parsed_reviews,
+            )
+        reviews.extend(parsed_reviews)
+
+    # 5. Query open PRs from GitHub for active projects with a GitHub repo (deduplicated)
+    live_project_ids = {s.project_id for s in sessions if not s.is_terminated}
+    repo_to_project_ids: dict[str, list[str]] = {}
+    for project in projects:
+        if project.github_repo and project.id in live_project_ids:
+            repo_to_project_ids.setdefault(project.github_repo, []).append(project.id)
+
+    open_prs: list[PrSnapshot] = []
+    gh_errors: list[str] = []
+
+    if repo_to_project_ids:
+        resolved_gh = gh_bin if gh_bin is not None else resolve_gh_binary()
+        if not resolved_gh:
+            gh_errors.append("gh binary not found")
+        else:
+            for repo, project_ids in repo_to_project_ids.items():
+                gh_res = runner(
+                    [
+                        resolved_gh,
+                        "pr",
+                        "list",
+                        "--repo",
+                        repo,
+                        "--state",
+                        "open",
+                        "--json",
+                        "number,state,headRefOid,updatedAt,statusCheckRollup",
+                    ],
+                    gh_timeout,
+                )
+                if gh_res.returncode != 0:
+                    gh_errors.append(
+                        f"gh pr list failed for {repo}: {_format_cmd_error(gh_res)}"
+                    )
+                    continue
+                gh_payload, json_err = _parse_json(gh_res.stdout)
+                if json_err is not None:
+                    gh_errors.append(f"gh pr list invalid JSON for {repo}: {json_err}")
+                    continue
+                parsed_prs = _parse_gh_prs(gh_payload, project_ids)
+                if isinstance(parsed_prs, str):
+                    gh_errors.append(f"gh pr list contract error for {repo}: {parsed_prs}")
+                    continue
+                open_prs.extend(parsed_prs)
+
+    return FotoOk(
+        foto=Foto(
+            schema_version=SCHEMA_VERSION,
+            machine=machine_name,
+            ao_version=ao_version,
+            captured_at=captured_at,
+            projects=tuple(projects),
+            sessions=tuple(sessions),
+            reviews=tuple(reviews),
+            open_prs=tuple(open_prs),
+            gh_errors=tuple(gh_errors),
+        )
+    )
