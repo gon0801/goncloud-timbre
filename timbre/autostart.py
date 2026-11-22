@@ -10,7 +10,7 @@ import posixpath
 import sys
 from typing import Any
 
-from timbre.lector import CommandRunner, run_subprocess
+from timbre.guard import CommandRunner, run_guarded, run_subprocess
 from timbre.state import default_state_dir
 
 DEFAULT_MACOS_LABEL = "ai.goncloud.timbre"
@@ -165,8 +165,8 @@ def install_autostart(
         plist_path.parent.mkdir(parents=True, exist_ok=True)
         plist_path.write_text(plist_xml, encoding="utf-8")
         # Ignore bootout errors if the agent was not previously loaded
-        runner(commands[0], 10.0)
-        boot = runner(commands[1], 10.0)
+        run_guarded(runner, commands[0], 10.0, scope="autostart")
+        boot = run_guarded(runner, commands[1], 10.0, scope="autostart")
         result["ok"] = boot.returncode == 0
         result["returncode"] = boot.returncode
         result["stderr"] = boot.stderr.strip()
@@ -191,7 +191,7 @@ def install_autostart(
         return result
 
     resolved_state.mkdir(parents=True, exist_ok=True)
-    cmd_res = runner(argv, 15.0)
+    cmd_res = run_guarded(runner, argv, 15.0, scope="autostart")
     result["ok"] = cmd_res.returncode == 0
     result["returncode"] = cmd_res.returncode
     result["stderr"] = cmd_res.stderr.strip()
@@ -227,7 +227,7 @@ def uninstall_autostart(
         if dry_run:
             return result
 
-        runner(cmd, 10.0)
+        run_guarded(runner, cmd, 10.0, scope="autostart")
         removed = False
         try:
             plist_path.unlink()
@@ -249,7 +249,7 @@ def uninstall_autostart(
     if dry_run:
         return result
 
-    cmd_res = runner(argv, 15.0)
+    cmd_res = run_guarded(runner, argv, 15.0, scope="autostart")
     result["ok"] = cmd_res.returncode == 0
     result["returncode"] = cmd_res.returncode
     result["stderr"] = cmd_res.stderr.strip()

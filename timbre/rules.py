@@ -9,19 +9,21 @@ import json
 from pathlib import Path
 from typing import Any
 
-from timbre.lector import (
-    DEFAULT_AO_TIMEOUT,
+from timbre.guard import (
     CmdResult,
     CommandRunner,
-    resolve_ao_binary,
+    run_guarded,
     run_subprocess,
+    validate_command,
+)
+from timbre.lector import (
+    DEFAULT_AO_TIMEOUT,
+    resolve_ao_binary,
 )
 from timbre.models import CliContractError, DaemonOffline
 
 BLOCK_BEGIN = "<!-- TIMBRE-RULES:BEGIN -->"
 BLOCK_END = "<!-- TIMBRE-RULES:END -->"
-
-_FORBIDDEN_SET_CONFIG_FLAGS: frozenset[str] = frozenset({"--config-json", "--clear"})
 
 _DAEMON_OFFLINE_PATTERNS: tuple[str, ...] = (
     "connection refused",
@@ -166,7 +168,7 @@ def _parse_json(raw: str) -> tuple[Any, str | None]:
 
 
 def _read_ao_version(ao_bin: str, runner: CommandRunner, timeout: float) -> str:
-    res = runner([ao_bin, "--version"], timeout)
+    res = run_guarded(runner, [ao_bin, "--version"], timeout, scope="read")
     if res.returncode != 0:
         return "unknown"
     text = (res.stdout or res.stderr).strip()
@@ -199,7 +201,7 @@ def _fetch_project_rules(
         return ao_version_cache
 
     status_cmd = "ao status --json"
-    status_res = runner([resolved_ao, "status", "--json"], ao_timeout)
+    status_res = run_guarded(runner, [resolved_ao, "status", "--json"], ao_timeout, scope="read")
     if status_res.returncode != 0:
         return DaemonOffline(reason=_format_cmd_error(status_res))
 
@@ -222,7 +224,9 @@ def _fetch_project_rules(
         return DaemonOffline(reason=f"daemon state is {daemon_state!r}")
 
     proj_get_cmd = f"ao project get {project_id} --json"
-    proj_get_res = runner([resolved_ao, "project", "get", project_id, "--json"], ao_timeout)
+    proj_get_res = run_guarded(
+        runner, [resolved_ao, "project", "get", project_id, "--json"], ao_timeout, scope="read"
+    )
     if proj_get_res.returncode != 0:
         if _is_daemon_unreachable(proj_get_res):
             return DaemonOffline(reason=_format_cmd_error(proj_get_res))
@@ -383,11 +387,7 @@ def sync_project_rules(
         argv.extend(["--agent-rules", expected_agent])
     argv.append("--json")
 
-    for token in argv:
-        if token in _FORBIDDEN_SET_CONFIG_FLAGS or any(
-            token.startswith(f"{flag}=") for flag in _FORBIDDEN_SET_CONFIG_FLAGS
-        ):
-            raise AssertionError(f"Refusing to emit forbidden AO flag: {token!r}")
+    validate_command(argv, scope="rules_sync")
 
     if dry_run:
         return RulesSyncResult(
@@ -400,7 +400,7 @@ def sync_project_rules(
         )
 
     set_cmd = f"ao project set-config {project_id} --json"
-    set_res = runner(argv, ao_timeout)
+    set_res = run_guarded(runner, argv, ao_timeout, scope="rules_sync")
     if set_res.returncode != 0:
         if _is_daemon_unreachable(set_res):
             return DaemonOffline(reason=_format_cmd_error(set_res))

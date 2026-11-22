@@ -10,7 +10,6 @@ from timbre.autostart import (
 from timbre.detector import detect
 from timbre.dispatch import (
     ActionGuard,
-    LockViolationError,
     Notifier,
     NotifyResult,
     TickConfig,
@@ -20,16 +19,23 @@ from timbre.dispatch import (
     make_ssh_telegram_notifier,
     run_tick,
 )
-from timbre.lector import (
+from timbre.guard import (
     CmdResult,
     CommandRunner,
+    CommandScope,
+    LockViolationError,
+    execute_guarded,
+    run_guarded,
+    run_subprocess,
+    validate_command,
+)
+from timbre.lector import (
     parse_github_repo,
     parse_utc_timestamp,
     read_foto,
     reduce_ci_rollup,
     resolve_ao_binary,
     resolve_gh_binary,
-    run_subprocess,
 )
 from timbre.models import (
     SCHEMA_VERSION,
@@ -89,6 +95,7 @@ __all__ = [
     "CliContractError",
     "CmdResult",
     "CommandRunner",
+    "CommandScope",
     "DaemonOffline",
     "DetectorConfig",
     "FactKind",
@@ -120,6 +127,7 @@ __all__ = [
     "default_rules_dir",
     "default_state_dir",
     "detect",
+    "execute_guarded",
     "fact_client_message_id",
     "format_timbre_message",
     "format_utc_timestamp",
@@ -137,9 +145,11 @@ __all__ = [
     "render_windows_uninstall_args",
     "resolve_ao_binary",
     "resolve_gh_binary",
+    "run_guarded",
     "run_subprocess",
     "run_tick",
     "save_last_foto",
     "sync_project_rules",
     "uninstall_autostart",
+    "validate_command",
 ]

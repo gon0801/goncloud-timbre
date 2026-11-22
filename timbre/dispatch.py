@@ -5,20 +5,25 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import base64
 import hashlib
 import json
 from pathlib import Path
 import socket
-import subprocess
 from typing import Any, Literal
 
 from timbre.detector import detect
-from timbre.lector import (
+from timbre.guard import (
+    _REMOTE_TG_SCRIPT,
     CommandRunner,
+    LockViolationError,
+    build_ssh_telegram_argv as _build_ssh_telegram_argv,
+    execute_guarded,
+    run_guarded,
+    run_subprocess,
+)
+from timbre.lector import (
     read_foto,
     resolve_ao_binary,
-    run_subprocess,
 )
 from timbre.models import (
     CliContractError,
@@ -40,86 +45,6 @@ from timbre.state import (
 )
 
 AO_SEND_TIMEOUT_SECONDS = 15.0
-
-_REMOTE_TG_SCRIPT = """
-import html
-import json
-import sys
-import urllib.error
-import urllib.request
-
-ENV_PATH = "/home/claw/.config/avisos/telegram.env"
-
-def load_env(path):
-    values = {}
-    with open(path, "r", encoding="utf-8") as fh:
-        for raw_line in fh:
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if line.startswith("export "):
-                line = line[7:].strip()
-            if "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            key = key.strip()
-            val = val.strip()
-            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-                val = val[1:-1]
-            values[key] = val
-    return values
-
-def main():
-    env = load_env(ENV_PATH)
-    token = env.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = env.get("TELEGRAM_CHAT_ID", "").strip()
-    if not token or not chat_id:
-        sys.stderr.write("missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID\\n")
-        return 2
-
-    payload = json.loads(sys.stdin.read())
-    text = str(payload.get("text", ""))
-    body = json.dumps(
-        {
-            "chat_id": chat_id,
-            "text": html.escape(text, quote=False),
-            "parse_mode": "HTML",
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
-
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            data = json.loads(raw)
-            if data.get("ok") is True:
-                sys.stdout.write("ok\\n")
-                return 0
-            desc = str(data.get("description", "telegram api returned ok=false")).replace(token, "[REDACTED]")
-            sys.stderr.write(desc + "\\n")
-            return 1
-    except urllib.error.HTTPError as exc:
-        msg = f"http {exc.code}".replace(token, "[REDACTED]")
-        sys.stderr.write(msg + "\\n")
-        return 1
-    except Exception as exc:
-        msg = str(exc).replace(token, "[REDACTED]")
-        sys.stderr.write(msg + "\\n")
-        return 1
-
-raise SystemExit(main())
-""".strip()
-
-
-class LockViolationError(RuntimeError):
-    """Raised when an attempted AO action violates Timbre's hard-coded safety lock."""
 
 
 class ActionGuard:
@@ -211,21 +136,6 @@ class NotifyResult:
 Notifier = Callable[[str], NotifyResult]
 
 
-def _build_ssh_telegram_argv(ssh_host: str, timeout: float) -> list[str]:
-    """Build a shell-safe SSH argv that decodes and runs _REMOTE_TG_SCRIPT on the remote host."""
-    script_b64 = base64.b64encode(_REMOTE_TG_SCRIPT.encode("utf-8")).decode("ascii")
-    remote_cmd = f"python3 -c \"import base64;exec(base64.b64decode('{script_b64}'))\""
-    return [
-        "ssh",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        f"ConnectTimeout={int(timeout)}",
-        ssh_host,
-        remote_cmd,
-    ]
-
-
 def make_ssh_telegram_notifier(
     ssh_host: str = "goncloud",
     timeout: float = 10.0,
@@ -234,24 +144,12 @@ def make_ssh_telegram_notifier(
 
     def _notify(text: str) -> NotifyResult:
         cmd = _build_ssh_telegram_argv(ssh_host, timeout)
-        try:
-            completed = subprocess.run(
-                cmd,
-                shell=False,
-                input=json.dumps({"text": text}, ensure_ascii=False),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout + 5.0,
-            )
-        except FileNotFoundError as exc:
-            return NotifyResult(ok=False, detail=f"ssh not found: {exc}")
-        except subprocess.TimeoutExpired:
-            return NotifyResult(ok=False, detail=f"ssh telegram timed out after {timeout}s")
-        except OSError as exc:
-            return NotifyResult(ok=False, detail=f"ssh os error: {exc}")
-
+        completed = execute_guarded(
+            cmd,
+            timeout + 5.0,
+            scope="notify",
+            stdin_text=json.dumps({"text": text}, ensure_ascii=False),
+        )
         if completed.returncode == 0:
             return NotifyResult(ok=True, detail=completed.stdout.strip() or "ok")
         detail = completed.stderr.strip() or completed.stdout.strip() or f"exit {completed.returncode}"
@@ -677,7 +575,7 @@ def run_tick(
                     )
                     continue
 
-                res = runner(argv, AO_SEND_TIMEOUT_SECONDS)
+                res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
                 if res.returncode == 0:
                     state.sent_keys[hecho.fact_key] = {
                         "status": "sent",
@@ -870,7 +768,7 @@ def run_tick(
             }
             state.save(state_path)
 
-            res = runner(argv, AO_SEND_TIMEOUT_SECONDS)
+            res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
             if res.returncode == 0:
                 state.sent_keys[hecho.fact_key] = {
                     "status": "sent",

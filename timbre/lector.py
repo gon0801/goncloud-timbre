@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import ntpath
@@ -12,9 +11,15 @@ from pathlib import Path
 import re
 import shutil
 import socket
-import subprocess
 import sys
 from typing import Any
+
+from timbre.guard import (
+    CmdResult,
+    CommandRunner,
+    run_guarded,
+    run_subprocess,
+)
 
 from timbre.models import (
     SCHEMA_VERSION,
@@ -70,54 +75,6 @@ _DAEMON_OFFLINE_PATTERNS: tuple[str, ...] = (
     "not reachable",
     "unreachable",
 )
-
-
-@dataclass(frozen=True, slots=True)
-class CmdResult:
-    returncode: int
-    stdout: str
-    stderr: str
-
-
-CommandRunner = Callable[[list[str], float], CmdResult]
-
-
-def run_subprocess(cmd: list[str], timeout: float) -> CmdResult:
-    """Execute a command without a shell and normalize OS/timeout failures."""
-    try:
-        completed = subprocess.run(
-            cmd,
-            shell=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
-        return CmdResult(
-            returncode=completed.returncode,
-            stdout=completed.stdout,
-            stderr=completed.stderr,
-        )
-    except FileNotFoundError as exc:
-        return CmdResult(
-            returncode=127,
-            stdout="",
-            stderr=f"executable not found: {cmd[0]} ({exc})",
-        )
-    except subprocess.TimeoutExpired as exc:
-        stdout = exc.stdout if isinstance(exc.stdout, str) else ""
-        return CmdResult(
-            returncode=124,
-            stdout=stdout,
-            stderr=f"command timed out after {timeout}s: {' '.join(cmd)}",
-        )
-    except OSError as exc:
-        return CmdResult(
-            returncode=126,
-            stdout="",
-            stderr=f"os error executing {cmd[0]}: {exc}",
-        )
 
 
 def resolve_ao_binary(
@@ -299,7 +256,7 @@ def _parse_json(raw: str) -> tuple[Any, str | None]:
 
 
 def _read_ao_version(ao_bin: str, runner: CommandRunner, timeout: float) -> str:
-    res = runner([ao_bin, "--version"], timeout)
+    res = run_guarded(runner, [ao_bin, "--version"], timeout, scope="read")
     if res.returncode != 0:
         return "unknown"
     text = (res.stdout or res.stderr).strip()
@@ -607,7 +564,7 @@ def read_foto(
 
     # 1. Check AO daemon health via `ao status --json`
     status_cmd = "ao status --json"
-    status_res = runner([resolved_ao, "status", "--json"], ao_timeout)
+    status_res = run_guarded(runner, [resolved_ao, "status", "--json"], ao_timeout, scope="read")
     if status_res.returncode != 0:
         return DaemonOffline(reason=_format_cmd_error(status_res))
 
@@ -641,7 +598,9 @@ def read_foto(
 
     # 2. List AO projects and resolve each project's GitHub repo (with optional atomic cache)
     proj_ls_cmd = "ao project ls --json"
-    proj_ls_res = runner([resolved_ao, "project", "ls", "--json"], ao_timeout)
+    proj_ls_res = run_guarded(
+        runner, [resolved_ao, "project", "ls", "--json"], ao_timeout, scope="read"
+    )
     if proj_ls_res.returncode != 0:
         if _is_daemon_unreachable(proj_ls_res):
             return DaemonOffline(reason=_format_cmd_error(proj_ls_res))
@@ -706,8 +665,11 @@ def read_foto(
                 continue
 
         proj_get_cmd = f"ao project get {project_id} --json"
-        proj_get_res = runner(
-            [resolved_ao, "project", "get", project_id, "--json"], ao_timeout
+        proj_get_res = run_guarded(
+            runner,
+            [resolved_ao, "project", "get", project_id, "--json"],
+            ao_timeout,
+            scope="read",
         )
         if proj_get_res.returncode != 0:
             if _is_daemon_unreachable(proj_get_res):
@@ -757,9 +719,11 @@ def read_foto(
 
     # 3. List all sessions including terminated
     sess_ls_cmd = "ao session ls -a --include-terminated --json"
-    sess_ls_res = runner(
+    sess_ls_res = run_guarded(
+        runner,
         [resolved_ao, "session", "ls", "-a", "--include-terminated", "--json"],
         ao_timeout,
+        scope="read",
     )
     if sess_ls_res.returncode != 0:
         if _is_daemon_unreachable(sess_ls_res):
@@ -811,8 +775,11 @@ def read_foto(
         if session.role != "worker" or session.is_terminated:
             continue
         review_cmd = f"ao review ls {session.id} --json"
-        review_res = runner(
-            [resolved_ao, "review", "ls", session.id, "--json"], ao_timeout
+        review_res = run_guarded(
+            runner,
+            [resolved_ao, "review", "ls", session.id, "--json"],
+            ao_timeout,
+            scope="read",
         )
         if review_res.returncode != 0:
             if _is_daemon_unreachable(review_res):
@@ -862,7 +829,8 @@ def read_foto(
             gh_errors.append("gh binary not found")
         else:
             for repo, project_ids in repo_to_project_ids.items():
-                gh_res = runner(
+                gh_res = run_guarded(
+                    runner,
                     [
                         resolved_gh,
                         "pr",
@@ -875,6 +843,7 @@ def read_foto(
                         "number,state,headRefOid,updatedAt,statusCheckRollup",
                     ],
                     gh_timeout,
+                    scope="read",
                 )
                 if gh_res.returncode != 0:
                     gh_errors.append(

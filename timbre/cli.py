@@ -7,7 +7,6 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import subprocess
 import sys
 from typing import Any, TextIO
 
@@ -25,7 +24,8 @@ from timbre.dispatch import (
     make_ssh_telegram_notifier,
     run_tick,
 )
-from timbre.lector import CommandRunner, read_foto, run_subprocess
+from timbre.guard import CommandRunner, format_cmdline, run_subprocess
+from timbre.lector import read_foto
 from timbre.models import (
     CliContractError,
     DaemonOffline,
@@ -548,14 +548,14 @@ def _handle_autostart(
         if args.as_json:
             out.write(
                 json.dumps(
-                    {"platform": "win32", "args": argv, "command": subprocess.list2cmdline(argv)},
+                    {"platform": "win32", "args": argv, "command": format_cmdline(argv)},
                     indent=2,
                     ensure_ascii=False,
                 )
             )
             out.write("\n")
         else:
-            out.write(subprocess.list2cmdline(argv) + "\n")
+            out.write(format_cmdline(argv) + "\n")
         return EXIT_OK
 
     if args.autostart_cmd == "install":
@@ -586,7 +586,7 @@ def _handle_autostart(
             if not str(res["plist"]).endswith("\n"):
                 out.write("\n")
         for cmd in res.get("commands", []):
-            out.write(subprocess.list2cmdline(cmd) + "\n")
+            out.write(format_cmdline(cmd) + "\n")
     return EXIT_OK if res.get("ok") else 1
 
 
@@ -610,7 +610,7 @@ def _format_rules_sync_human(result: RulesSyncResult) -> str:
         )
     ]
     if result.argv:
-        lines.append(f"argv={subprocess.list2cmdline(list(result.argv))}")
+        lines.append(f"argv={format_cmdline(list(result.argv))}")
     return "\n".join(lines)
 
 
