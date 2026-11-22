@@ -14,6 +14,16 @@ SessionRole = Literal["orchestrator", "worker"]
 ActivityState = Literal["active", "idle", "exited"]
 CiState = Literal["passing", "failing", "pending", "none"]
 ReviewStatus = Literal["complete", "running", "pending", "cancelled", "failed", "ineligible"]
+FactKind = Literal[
+    "F1_worker_idle",
+    "F2_pr_approved",
+    "F2_ci_done",
+    "F3_review_cancelled",
+    "F3_review_stalled",
+    "F4_orch_terminated",
+    "F5_stalled_2h",
+]
+FactTarget = Literal["orchestrator", "david"]
 
 VALID_SESSION_ROLES: frozenset[str] = frozenset({"orchestrator", "worker"})
 VALID_ACTIVITY_STATES: frozenset[str] = frozenset({"active", "idle", "exited"})
@@ -21,6 +31,18 @@ VALID_CI_STATES: frozenset[str] = frozenset({"passing", "failing", "pending", "n
 VALID_REVIEW_STATUSES: frozenset[str] = frozenset(
     {"complete", "running", "pending", "cancelled", "failed", "ineligible"}
 )
+VALID_FACT_KINDS: frozenset[str] = frozenset(
+    {
+        "F1_worker_idle",
+        "F2_pr_approved",
+        "F2_ci_done",
+        "F3_review_cancelled",
+        "F3_review_stalled",
+        "F4_orch_terminated",
+        "F5_stalled_2h",
+    }
+)
+VALID_FACT_TARGETS: frozenset[str] = frozenset({"orchestrator", "david"})
 
 _RFC3339_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$"
@@ -294,3 +316,49 @@ class CliContractError:
 
 
 ReadOutcome = FotoOk | DaemonOffline | CliContractError
+
+
+@dataclass(frozen=True, slots=True)
+class Hecho:
+    kind: FactKind
+    project_id: str
+    target: FactTarget
+    orchestrator_id: str | None
+    fact_key: str
+    detected_at: datetime
+    summary: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "project_id": self.project_id,
+            "target": self.target,
+            "orchestrator_id": self.orchestrator_id,
+            "fact_key": self.fact_key,
+            "detected_at": format_utc_timestamp(self.detected_at),
+            "summary": self.summary,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Hecho:
+        if not isinstance(data, Mapping):
+            raise ValueError("Hecho payload must be a mapping")
+        orchestrator_id = data.get("orchestrator_id")
+        if orchestrator_id is not None and not isinstance(orchestrator_id, str):
+            raise ValueError("field 'orchestrator_id' must be str or None")
+        return cls(
+            kind=_require_literal(data, "kind", VALID_FACT_KINDS),
+            project_id=_require_str(data, "project_id"),
+            target=_require_literal(data, "target", VALID_FACT_TARGETS),
+            orchestrator_id=orchestrator_id,
+            fact_key=_require_str(data, "fact_key"),
+            detected_at=parse_utc_timestamp(_require_str(data, "detected_at")),
+            summary=_require_str(data, "summary"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DetectorConfig:
+    worker_idle_seconds: int = 120
+    review_stalled_seconds: int = 2700
+    project_stalled_seconds: int = 7200
