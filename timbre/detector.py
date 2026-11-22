@@ -1,0 +1,229 @@
+"""Pure F1-F5 fact detector operating exclusively on Foto snapshots."""
+
+from __future__ import annotations
+
+from timbre.models import (
+    DetectorConfig,
+    Foto,
+    Hecho,
+    format_utc_timestamp,
+)
+
+
+def _has_pending_work(curr_foto: Foto, project_id: str) -> bool:
+    """Return True if project has an open PR or a live non-merged worker."""
+    has_open_pr = any(
+        pr.project_id == project_id and pr.state.upper() == "OPEN"
+        for pr in curr_foto.open_prs
+    )
+    if has_open_pr:
+        return True
+    return any(
+        session.project_id == project_id
+        and session.role == "worker"
+        and not session.is_terminated
+        and session.status != "merged"
+        for session in curr_foto.sessions
+    )
+
+
+def detect(
+    prev_foto: Foto | None,
+    curr_foto: Foto,
+    *,
+    config: DetectorConfig = DetectorConfig(),
+) -> tuple[Hecho, ...]:
+    """Detect deterministic F1-F5 facts from previous and current Foto snapshots."""
+    project_ids = sorted(
+        {project.id for project in curr_foto.projects}
+        | {session.project_id for session in curr_foto.sessions}
+    )
+
+    emitted: list[Hecho] = []
+
+    for pid in project_ids:
+        project_sessions = [s for s in curr_foto.sessions if s.project_id == pid]
+        all_orchs = [s for s in project_sessions if s.role == "orchestrator"]
+        if not all_orchs:
+            continue
+
+        live_orchs = [s for s in all_orchs if not s.is_terminated]
+        orch = (
+            max(live_orchs, key=lambda s: (s.updated_at, s.id))
+            if live_orchs
+            else max(all_orchs, key=lambda s: (s.updated_at, s.id))
+        )
+
+        if orch.is_terminated:
+            if _has_pending_work(curr_foto, pid):
+                emitted.append(
+                    Hecho(
+                        kind="F4_orch_terminated",
+                        project_id=pid,
+                        target="david",
+                        orchestrator_id=orch.id,
+                        fact_key=f"f4:{pid}:{orch.id}:{format_utc_timestamp(orch.updated_at)}",
+                        detected_at=curr_foto.captured_at,
+                        summary=f"orchestrator {orch.id} terminated with pending work in {pid}",
+                    )
+                )
+            continue
+
+        # F1: live idle worker whose last activity is strictly newer than the orchestrator's
+        for session in project_sessions:
+            if (
+                session.role == "worker"
+                and not session.is_terminated
+                and session.activity == "idle"
+                and session.last_activity_at > orch.last_activity_at
+            ):
+                idle_seconds = (
+                    curr_foto.captured_at - session.last_activity_at
+                ).total_seconds()
+                if idle_seconds >= config.worker_idle_seconds:
+                    emitted.append(
+                        Hecho(
+                            kind="F1_worker_idle",
+                            project_id=pid,
+                            target="orchestrator",
+                            orchestrator_id=orch.id,
+                            fact_key=(
+                                f"f1:{pid}:{session.id}:"
+                                f"{format_utc_timestamp(session.last_activity_at)}"
+                            ),
+                            detected_at=curr_foto.captured_at,
+                            summary=(
+                                f"worker {session.id} idle for {int(idle_seconds)}s "
+                                f"(last activity after orchestrator {orch.id})"
+                            ),
+                        )
+                    )
+
+        open_prs = {
+            pr.number: pr
+            for pr in curr_foto.open_prs
+            if pr.project_id == pid and pr.state.upper() == "OPEN"
+        }
+
+        # F2a, F3a, F3b: reviews matching an open PR in this project
+        for review in curr_foto.reviews:
+            if review.project_id != pid:
+                continue
+            pr = open_prs.get(review.pr_number)
+            if pr is None:
+                continue
+
+            if (
+                review.status == "complete"
+                and review.verdict == "approved"
+                and review.target_sha == pr.head_sha
+                and pr.ci_state in ("passing", "none")
+            ):
+                emitted.append(
+                    Hecho(
+                        kind="F2_pr_approved",
+                        project_id=pid,
+                        target="orchestrator",
+                        orchestrator_id=orch.id,
+                        fact_key=f"f2a:{pid}:pr{pr.number}:{pr.head_sha}",
+                        detected_at=curr_foto.captured_at,
+                        summary=(
+                            f"PR #{pr.number} approved on {pr.head_sha[:8]} "
+                            f"with CI {pr.ci_state}"
+                        ),
+                    )
+                )
+            elif review.status in ("cancelled", "failed"):
+                emitted.append(
+                    Hecho(
+                        kind="F3_review_cancelled",
+                        project_id=pid,
+                        target="orchestrator",
+                        orchestrator_id=orch.id,
+                        fact_key=f"f3a:{pid}:pr{pr.number}:{review.run_id}",
+                        detected_at=curr_foto.captured_at,
+                        summary=f"PR #{pr.number} review {review.run_id} {review.status}",
+                    )
+                )
+            elif review.status in ("running", "pending"):
+                stalled_seconds = (
+                    curr_foto.captured_at - review.created_at
+                ).total_seconds()
+                if stalled_seconds >= config.review_stalled_seconds:
+                    emitted.append(
+                        Hecho(
+                            kind="F3_review_stalled",
+                            project_id=pid,
+                            target="orchestrator",
+                            orchestrator_id=orch.id,
+                            fact_key=f"f3b:{pid}:pr{pr.number}:{review.run_id}",
+                            detected_at=curr_foto.captured_at,
+                            summary=(
+                                f"PR #{pr.number} review {review.run_id} "
+                                f"{review.status} for {int(stalled_seconds)}s"
+                            ),
+                        )
+                    )
+
+        # F2b: CI transition from pending to passing/failing on an open PR
+        if prev_foto is not None:
+            prev_open_prs = {
+                pr.number: pr
+                for pr in prev_foto.open_prs
+                if pr.project_id == pid and pr.state.upper() == "OPEN"
+            }
+            for num, pr in open_prs.items():
+                prev_pr = prev_open_prs.get(num)
+                if (
+                    prev_pr is not None
+                    and prev_pr.ci_state == "pending"
+                    and pr.ci_state in ("passing", "failing")
+                ):
+                    emitted.append(
+                        Hecho(
+                            kind="F2_ci_done",
+                            project_id=pid,
+                            target="orchestrator",
+                            orchestrator_id=orch.id,
+                            fact_key=f"f2b:{pid}:pr{num}:{pr.head_sha}:{pr.ci_state}",
+                            detected_at=curr_foto.captured_at,
+                            summary=(
+                                f"PR #{num} CI pending -> {pr.ci_state} "
+                                f"on {pr.head_sha[:8]}"
+                            ),
+                        )
+                    )
+
+        # F5: project stalled >= project_stalled_seconds with pending work
+        if _has_pending_work(curr_foto, pid):
+            timestamps = [s.last_activity_at for s in project_sessions if not s.is_terminated]
+            timestamps.extend(pr.updated_at for pr in open_prs.values())
+            last_move = max(timestamps)
+            stalled_seconds = (curr_foto.captured_at - last_move).total_seconds()
+            if stalled_seconds >= config.project_stalled_seconds:
+                emitted.append(
+                    Hecho(
+                        kind="F5_stalled_2h",
+                        project_id=pid,
+                        target="david",
+                        orchestrator_id=orch.id,
+                        fact_key=f"f5:{pid}:{format_utc_timestamp(last_move)}",
+                        detected_at=curr_foto.captured_at,
+                        summary=(
+                            f"project {pid} stalled for {int(stalled_seconds)}s "
+                            f"with pending work"
+                        ),
+                    )
+                )
+
+    deduped: dict[str, Hecho] = {}
+    for hecho in emitted:
+        if hecho.fact_key not in deduped:
+            deduped[hecho.fact_key] = hecho
+
+    return tuple(
+        sorted(
+            deduped.values(),
+            key=lambda h: (h.project_id, h.kind, h.fact_key),
+        )
+    )

@@ -1,5 +1,6 @@
-"""Read-only observer and Foto schema for Agent Orchestrator."""
+"""Read-only observer, Foto schema, and pure F1-F5 detector for Agent Orchestrator."""
 
+from timbre.detector import detect
 from timbre.lector import (
     CmdResult,
     CommandRunner,
@@ -13,12 +14,18 @@ from timbre.lector import (
 )
 from timbre.models import (
     SCHEMA_VERSION,
+    VALID_FACT_KINDS,
+    VALID_FACT_TARGETS,
     ActivityState,
     CiState,
     CliContractError,
     DaemonOffline,
+    DetectorConfig,
+    FactKind,
+    FactTarget,
     Foto,
     FotoOk,
+    Hecho,
     ProjectInfo,
     PrSnapshot,
     ReadOutcome,
@@ -31,14 +38,20 @@ from timbre.models import (
 
 __all__ = [
     "SCHEMA_VERSION",
+    "VALID_FACT_KINDS",
+    "VALID_FACT_TARGETS",
     "ActivityState",
     "CiState",
     "CliContractError",
     "CmdResult",
     "CommandRunner",
     "DaemonOffline",
+    "DetectorConfig",
+    "FactKind",
+    "FactTarget",
     "Foto",
     "FotoOk",
+    "Hecho",
     "PrSnapshot",
     "ProjectInfo",
     "ReadOutcome",
@@ -46,6 +59,7 @@ __all__ = [
     "ReviewStatus",
     "SessionRole",
     "SessionSnapshot",
+    "detect",
     "format_utc_timestamp",
     "parse_github_repo",
     "parse_utc_timestamp",
