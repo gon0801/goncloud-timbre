@@ -28,6 +28,7 @@ _GH_PR_JSON_FIELDS = "number,state,headRefOid,updatedAt,statusCheckRollup"
 _ALLOWED_RULES_SYNC_FLAGS: frozenset[str] = frozenset(
     {"--orchestrator-rules", "--agent-rules"}
 )
+ALLOWED_SSH_HOSTS: frozenset[str] = frozenset({"goncloud", "claw@goncloud"})
 
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _CONNECT_TIMEOUT_RE = re.compile(r"^ConnectTimeout=\d+$")
@@ -314,8 +315,10 @@ def _validate_notify(bin_name: str, args: list[str]) -> None:
         raise LockViolationError("ssh in 'notify' scope must enforce '-o ConnectTimeout=<digits>'")
 
     host = args[4]
-    if not host or host.startswith("-") or any(ch.isspace() for ch in host):
-        raise LockViolationError(f"invalid ssh host in 'notify' scope: {host!r}")
+    if host not in ALLOWED_SSH_HOSTS:
+        raise LockViolationError(
+            f"invalid ssh host in 'notify' scope: {host!r}; allowed={sorted(ALLOWED_SSH_HOSTS)}"
+        )
 
     if args[5] != remote_telegram_command():
         raise LockViolationError(

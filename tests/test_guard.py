@@ -188,6 +188,7 @@ class TestGuardRejections(unittest.TestCase):
             ("rules_sync_no_flags", ["ao", "project", "set-config", "p", "--json"], "rules_sync"),
             ("ssh_host_starts_with_dash", ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-oProxyCommand=id", tg_cmd], "notify"),
             ("ssh_host_whitespace", ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "goncloud evil", tg_cmd], "notify"),
+            ("ssh_host_other_server", ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "other-host", tg_cmd], "notify"),
             ("ssh_non_digit_timeout", ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10;id", "goncloud", tg_cmd], "notify"),
             ("ssh_modified_remote_cmd", ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "goncloud", tg_cmd + "; id"], "notify"),
             ("launchctl_arbitrary", ["launchctl", "load", "/tmp/evil.plist"], "autostart"),
