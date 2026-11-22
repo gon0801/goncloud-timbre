@@ -1,0 +1,296 @@
+"""Typed domain models and Foto serialization for goncloud-timbre."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import re
+from typing import Any, Literal
+
+SCHEMA_VERSION = 1
+
+SessionRole = Literal["orchestrator", "worker"]
+ActivityState = Literal["active", "idle", "exited"]
+CiState = Literal["passing", "failing", "pending", "none"]
+ReviewStatus = Literal["complete", "running", "pending", "cancelled", "failed", "ineligible"]
+
+VALID_SESSION_ROLES: frozenset[str] = frozenset({"orchestrator", "worker"})
+VALID_ACTIVITY_STATES: frozenset[str] = frozenset({"active", "idle", "exited"})
+VALID_CI_STATES: frozenset[str] = frozenset({"passing", "failing", "pending", "none"})
+VALID_REVIEW_STATUSES: frozenset[str] = frozenset(
+    {"complete", "running", "pending", "cancelled", "failed", "ineligible"}
+)
+
+_RFC3339_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$"
+)
+
+
+def parse_utc_timestamp(raw: str) -> datetime:
+    """Parse an RFC3339 timestamp with 0-9 fractional digits into UTC datetime."""
+    if not isinstance(raw, str):
+        raise ValueError(f"expected RFC3339 string, got {type(raw).__name__}")
+    match = _RFC3339_RE.match(raw.strip())
+    if not match:
+        raise ValueError(f"invalid RFC3339 timestamp: {raw!r}")
+    date_part, time_part, frac_part, tz_part = match.groups()
+    if frac_part is not None:
+        microseconds = frac_part[:6].ljust(6, "0")
+        iso = f"{date_part}T{time_part}.{microseconds}"
+    else:
+        iso = f"{date_part}T{time_part}"
+    iso += "+00:00" if tz_part == "Z" else tz_part
+    return datetime.fromisoformat(iso).astimezone(timezone.utc)
+
+
+def format_utc_timestamp(dt: datetime) -> str:
+    """Format a timezone-aware datetime as ISO-8601 UTC ending with 'Z'."""
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError("timestamp must be timezone-aware")
+    utc_dt = dt.astimezone(timezone.utc)
+    return utc_dt.isoformat().replace("+00:00", "Z")
+
+
+def _require_str(data: Mapping[str, Any], key: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str):
+        raise ValueError(f"field {key!r} must be str")
+    return value
+
+
+def _require_int(data: Mapping[str, Any], key: str) -> int:
+    value = data.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"field {key!r} must be int")
+    return value
+
+
+def _require_bool(data: Mapping[str, Any], key: str) -> bool:
+    value = data.get(key)
+    if not isinstance(value, bool):
+        raise ValueError(f"field {key!r} must be bool")
+    return value
+
+
+def _require_literal(data: Mapping[str, Any], key: str, allowed: frozenset[str]) -> Any:
+    value = _require_str(data, key)
+    if value not in allowed:
+        raise ValueError(f"field {key!r} has unexpected value {value!r}")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectInfo:
+    id: str
+    github_repo: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "github_repo": self.github_repo,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProjectInfo:
+        repo = data.get("github_repo")
+        if repo is not None and not isinstance(repo, str):
+            raise ValueError("field 'github_repo' must be str or None")
+        return cls(
+            id=_require_str(data, "id"),
+            github_repo=repo,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSnapshot:
+    id: str
+    project_id: str
+    role: SessionRole
+    status: str
+    activity: ActivityState
+    is_terminated: bool
+    last_activity_at: datetime
+    updated_at: datetime
+    pr_numbers: tuple[int, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "project_id": self.project_id,
+            "role": self.role,
+            "status": self.status,
+            "activity": self.activity,
+            "is_terminated": self.is_terminated,
+            "last_activity_at": format_utc_timestamp(self.last_activity_at),
+            "updated_at": format_utc_timestamp(self.updated_at),
+            "pr_numbers": list(self.pr_numbers),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SessionSnapshot:
+        raw_prs = data.get("pr_numbers")
+        if not isinstance(raw_prs, list) or any(
+            isinstance(n, bool) or not isinstance(n, int) for n in raw_prs
+        ):
+            raise ValueError("field 'pr_numbers' must be a list of ints")
+        return cls(
+            id=_require_str(data, "id"),
+            project_id=_require_str(data, "project_id"),
+            role=_require_literal(data, "role", VALID_SESSION_ROLES),
+            status=_require_str(data, "status"),
+            activity=_require_literal(data, "activity", VALID_ACTIVITY_STATES),
+            is_terminated=_require_bool(data, "is_terminated"),
+            last_activity_at=parse_utc_timestamp(_require_str(data, "last_activity_at")),
+            updated_at=parse_utc_timestamp(_require_str(data, "updated_at")),
+            pr_numbers=tuple(raw_prs),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewSnapshot:
+    session_id: str
+    project_id: str
+    pr_number: int
+    target_sha: str
+    run_id: str
+    status: ReviewStatus
+    verdict: str
+    created_at: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "project_id": self.project_id,
+            "pr_number": self.pr_number,
+            "target_sha": self.target_sha,
+            "run_id": self.run_id,
+            "status": self.status,
+            "verdict": self.verdict,
+            "created_at": format_utc_timestamp(self.created_at),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReviewSnapshot:
+        return cls(
+            session_id=_require_str(data, "session_id"),
+            project_id=_require_str(data, "project_id"),
+            pr_number=_require_int(data, "pr_number"),
+            target_sha=_require_str(data, "target_sha"),
+            run_id=_require_str(data, "run_id"),
+            status=_require_literal(data, "status", VALID_REVIEW_STATUSES),
+            verdict=_require_str(data, "verdict"),
+            created_at=parse_utc_timestamp(_require_str(data, "created_at")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PrSnapshot:
+    project_id: str
+    number: int
+    state: str
+    head_sha: str
+    ci_state: CiState
+    updated_at: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_id": self.project_id,
+            "number": self.number,
+            "state": self.state,
+            "head_sha": self.head_sha,
+            "ci_state": self.ci_state,
+            "updated_at": format_utc_timestamp(self.updated_at),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> PrSnapshot:
+        return cls(
+            project_id=_require_str(data, "project_id"),
+            number=_require_int(data, "number"),
+            state=_require_str(data, "state"),
+            head_sha=_require_str(data, "head_sha"),
+            ci_state=_require_literal(data, "ci_state", VALID_CI_STATES),
+            updated_at=parse_utc_timestamp(_require_str(data, "updated_at")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Foto:
+    schema_version: int
+    machine: str
+    ao_version: str
+    captured_at: datetime
+    projects: tuple[ProjectInfo, ...]
+    sessions: tuple[SessionSnapshot, ...]
+    reviews: tuple[ReviewSnapshot, ...]
+    open_prs: tuple[PrSnapshot, ...]
+    gh_errors: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "machine": self.machine,
+            "ao_version": self.ao_version,
+            "captured_at": format_utc_timestamp(self.captured_at),
+            "projects": [p.to_dict() for p in self.projects],
+            "sessions": [s.to_dict() for s in self.sessions],
+            "reviews": [r.to_dict() for r in self.reviews],
+            "open_prs": [pr.to_dict() for pr in self.open_prs],
+            "gh_errors": list(self.gh_errors),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Foto:
+        if not isinstance(data, Mapping):
+            raise ValueError("Foto payload must be a mapping")
+        raw_projects = data.get("projects")
+        raw_sessions = data.get("sessions")
+        raw_reviews = data.get("reviews")
+        raw_open_prs = data.get("open_prs")
+        raw_gh_errors = data.get("gh_errors", [])
+
+        if not isinstance(raw_projects, list):
+            raise ValueError("field 'projects' must be a list")
+        if not isinstance(raw_sessions, list):
+            raise ValueError("field 'sessions' must be a list")
+        if not isinstance(raw_reviews, list):
+            raise ValueError("field 'reviews' must be a list")
+        if not isinstance(raw_open_prs, list):
+            raise ValueError("field 'open_prs' must be a list")
+        if not isinstance(raw_gh_errors, list) or any(
+            not isinstance(err, str) for err in raw_gh_errors
+        ):
+            raise ValueError("field 'gh_errors' must be a list of strings")
+
+        return cls(
+            schema_version=_require_int(data, "schema_version"),
+            machine=_require_str(data, "machine"),
+            ao_version=_require_str(data, "ao_version"),
+            captured_at=parse_utc_timestamp(_require_str(data, "captured_at")),
+            projects=tuple(ProjectInfo.from_dict(p) for p in raw_projects),
+            sessions=tuple(SessionSnapshot.from_dict(s) for s in raw_sessions),
+            reviews=tuple(ReviewSnapshot.from_dict(r) for r in raw_reviews),
+            open_prs=tuple(PrSnapshot.from_dict(pr) for pr in raw_open_prs),
+            gh_errors=tuple(raw_gh_errors),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class FotoOk:
+    foto: Foto
+
+
+@dataclass(frozen=True, slots=True)
+class DaemonOffline:
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class CliContractError:
+    ao_version: str
+    command: str
+    detail: str
+
+
+ReadOutcome = FotoOk | DaemonOffline | CliContractError
