@@ -1,0 +1,788 @@
+"""Behavior-focused tests for timbre lector, models, and CLI."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
+from timbre.lector import (
+    MACOS_AO_FALLBACK,
+    CmdResult,
+    parse_github_repo,
+    parse_utc_timestamp,
+    read_foto,
+    reduce_ci_rollup,
+    resolve_ao_binary,
+    resolve_gh_binary,
+)
+from timbre.models import (
+    SCHEMA_VERSION,
+    CliContractError,
+    DaemonOffline,
+    Foto,
+    FotoOk,
+)
+
+
+def _ok(payload: object, *, crlf: bool = False) -> CmdResult:
+    text = json.dumps(payload)
+    if crlf:
+        text = text.replace("\n", "\r\n") + "\r\n"
+    return CmdResult(returncode=0, stdout=text, stderr="")
+
+
+class FakeRunner:
+    """Deterministic fake CommandRunner keyed by argv tuples."""
+
+    def __init__(self, responses: dict[tuple[str, ...], CmdResult]) -> None:
+        self.responses = responses
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, cmd: list[str], timeout: float) -> CmdResult:
+        key = tuple(cmd)
+        self.calls.append(key)
+        if key not in self.responses:
+            raise AssertionError(f"Unexpected command invoked: {cmd!r}")
+        return self.responses[key]
+
+
+def _ao_status_ready() -> dict[str, object]:
+    return {
+        "state": "ready",
+        "pid": 21069,
+        "port": 3001,
+        "executablePath": MACOS_AO_FALLBACK,
+        "startedAt": "2026-11-18T03:22:17.252917Z",
+        "uptime": "114h40m20s",
+        "health": "ok",
+        "ready": "ready",
+    }
+
+
+def _ao_version_ok() -> CmdResult:
+    return CmdResult(
+        returncode=0,
+        stdout="ao version 0.15.3 commit dec37bc9941e built 2026-11-16T15:58:11Z\n",
+        stderr="",
+    )
+
+
+class TestTimestampAndParsing(unittest.TestCase):
+    def test_parse_utc_timestamp_handles_macos_windows_and_offsets(self) -> None:
+        # 5 fractional digits (macOS Go JSON)
+        dt5 = parse_utc_timestamp("2026-11-20T17:28:44.37891Z")
+        self.assertEqual(dt5, datetime(2026, 11, 20, 17, 28, 44, 378910, tzinfo=timezone.utc))
+
+        # 6 fractional digits (macOS)
+        dt6 = parse_utc_timestamp("2026-11-20T17:28:44.378912Z")
+        self.assertEqual(dt6, datetime(2026, 11, 20, 17, 28, 44, 378912, tzinfo=timezone.utc))
+
+        # 7 fractional digits (Windows FILETIME / Go)
+        dt7 = parse_utc_timestamp("2026-11-20T17:28:44.3789127Z")
+        self.assertEqual(dt7, datetime(2026, 11, 20, 17, 28, 44, 378912, tzinfo=timezone.utc))
+
+        # 9 fractional digits (nanoseconds) and explicit offset
+        dt9 = parse_utc_timestamp("2026-11-20T10:28:44.123456789-07:00")
+        self.assertEqual(dt9, datetime(2026, 11, 20, 17, 28, 44, 123456, tzinfo=timezone.utc))
+
+        # 0 fractional digits
+        dt0 = parse_utc_timestamp("2026-11-20T17:28:44+00:00")
+        self.assertEqual(dt0, datetime(2026, 11, 20, 17, 28, 44, 0, tzinfo=timezone.utc))
+
+    def test_parse_github_repo(self) -> None:
+        self.assertEqual(
+            parse_github_repo("git@github.com:gon0801/goncloud-openclaw.git"),
+            "gon0801/goncloud-openclaw",
+        )
+        self.assertEqual(
+            parse_github_repo("https://github.com/gon0801/goncloud-openclaw.git"),
+            "gon0801/goncloud-openclaw",
+        )
+        self.assertEqual(
+            parse_github_repo("https://github.com/gon0801/goncloud-openclaw"),
+            "gon0801/goncloud-openclaw",
+        )
+        self.assertIsNone(parse_github_repo("/Users/dn/Dev/prueba-pacman-otsi-0e9/origen.git"))
+        self.assertIsNone(parse_github_repo("../origen.git"))
+        self.assertIsNone(parse_github_repo(None))
+
+    def test_reduce_ci_rollup_mixed_checkrun_and_status_context(self) -> None:
+        self.assertEqual(reduce_ci_rollup(None), "none")
+        self.assertEqual(reduce_ci_rollup([]), "none")
+
+        # All passing (CheckRun + StatusContext)
+        passing_rollup = [
+            {
+                "__typename": "CheckRun",
+                "name": "tests",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+            },
+            {
+                "__typename": "CheckRun",
+                "name": "optional-job",
+                "status": "COMPLETED",
+                "conclusion": "SKIPPED",
+            },
+            {
+                "__typename": "StatusContext",
+                "context": "goncloud/ai-review",
+                "state": "SUCCESS",
+            },
+        ]
+        self.assertEqual(reduce_ci_rollup(passing_rollup), "passing")
+
+        # Pending overrides passing
+        pending_rollup = [
+            *passing_rollup,
+            {
+                "__typename": "CheckRun",
+                "name": "build",
+                "status": "IN_PROGRESS",
+                "conclusion": "",
+            },
+        ]
+        self.assertEqual(reduce_ci_rollup(pending_rollup), "pending")
+
+        # Failing overrides pending and passing (PR #712 style mixed rollup)
+        failing_rollup = [
+            *pending_rollup,
+            {
+                "__typename": "StatusContext",
+                "context": "ci/deploy-check",
+                "state": "FAILURE",
+            },
+        ]
+        self.assertEqual(reduce_ci_rollup(failing_rollup), "failing")
+
+        # Action required / cancelled / timed_out are failing
+        for bad in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"):
+            self.assertEqual(
+                reduce_ci_rollup(
+                    [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": bad}]
+                ),
+                "failing",
+            )
+
+
+class TestBinaryResolution(unittest.TestCase):
+    def test_resolve_ao_binary_macos_fallback(self) -> None:
+        resolved = resolve_ao_binary(
+            env={},
+            which=lambda _name: None,
+            platform="darwin",
+            exists=lambda p: p == MACOS_AO_FALLBACK,
+        )
+        self.assertEqual(resolved, MACOS_AO_FALLBACK)
+
+    def test_resolve_ao_binary_windows_fallback(self) -> None:
+        win_expected = (
+            r"C:\Users\Gon\AppData\Local\Programs\agent-orchestrator\resources\daemon\ao.exe"
+        )
+        resolved = resolve_ao_binary(
+            env={"LOCALAPPDATA": r"C:\Users\Gon\AppData\Local"},
+            which=lambda _name: None,
+            platform="win32",
+            exists=lambda p: p == win_expected,
+        )
+        self.assertEqual(resolved, win_expected)
+
+    def test_resolve_ao_binary_env_override_wins(self) -> None:
+        resolved = resolve_ao_binary(
+            env={"TIMBRE_AO_BIN": "/custom/bin/ao"},
+            which=lambda _name: "/usr/local/bin/ao",
+            platform="darwin",
+            exists=lambda _p: False,
+        )
+        self.assertEqual(resolved, "/custom/bin/ao")
+
+    def test_resolve_gh_binary_macos_and_windows_fallbacks(self) -> None:
+        self.assertEqual(
+            resolve_gh_binary(
+                env={"HOME": "/Users/dn"},
+                which=lambda _name: None,
+                platform="darwin",
+                exists=lambda p: p == "/opt/homebrew/bin/gh",
+            ),
+            "/opt/homebrew/bin/gh",
+        )
+        self.assertEqual(
+            resolve_gh_binary(
+                env={"ProgramFiles": r"C:\Program Files"},
+                which=lambda _name: None,
+                platform="win32",
+                exists=lambda p: p == r"C:\Program Files\GitHub CLI\gh.exe",
+            ),
+            r"C:\Program Files\GitHub CLI\gh.exe",
+        )
+
+
+class TestReadFoto(unittest.TestCase):
+    def test_happy_path_live_orchestrator_worker_terminated_reviews_and_pr712_rollup(
+        self,
+    ) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {
+                        "projects": [
+                            {"id": "proj-openclaw", "name": "OpenClaw"},
+                            {"id": "proj-openclaw-mirror", "name": "OpenClaw Mirror"},
+                            {"id": "prueba-pacman-otsi-0e9", "name": "Pac-Man"},
+                        ]
+                    }
+                ),
+                ("/bin/ao", "project", "get", "proj-openclaw", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "proj-openclaw",
+                            "repo": "git@github.com:gon0801/goncloud-openclaw.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "project", "get", "proj-openclaw-mirror", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "proj-openclaw-mirror",
+                            "repo": "https://github.com/gon0801/goncloud-openclaw.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "project", "get", "prueba-pacman-otsi-0e9", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "prueba-pacman-otsi-0e9",
+                            "repo": "/Users/dn/Dev/prueba-pacman-otsi-0e9/origen.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "proj-openclaw-1",
+                                "projectId": "proj-openclaw",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T20:00:00.12345Z",
+                                "updatedAt": "2026-11-22T20:00:00.12345Z",
+                            },
+                            {
+                                "id": "proj-openclaw-2",
+                                "projectId": "proj-openclaw",
+                                "role": "worker",
+                                "status": "working",
+                                "activity": "active",
+                                "prs": [{"number": 712, "ci": "passing", "review": "none"}],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T21:15:00.555555Z",
+                                "updatedAt": "2026-11-22T21:15:01.000001Z",
+                            },
+                            {
+                                "id": "proj-openclaw-mirror-1",
+                                "projectId": "proj-openclaw-mirror",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T19:00:00Z",
+                                "updatedAt": "2026-11-22T19:00:00Z",
+                            },
+                            {
+                                "id": "proj-openclaw-0",
+                                "projectId": "proj-openclaw",
+                                "role": "worker",
+                                "status": "merged",
+                                "activity": "exited",
+                                "prs": [{"number": 700}],
+                                "isTerminated": True,
+                                "lastActivityAt": "2026-11-21T10:00:00Z",
+                                "updatedAt": "2026-11-21T10:00:00Z",
+                            },
+                        ]
+                    }
+                ),
+                ("/bin/ao", "review", "ls", "proj-openclaw-2", "--json"): _ok(
+                    {
+                        "reviewerHandleId": "",
+                        "reviews": [
+                            {
+                                "prUrl": "https://github.com/gon0801/goncloud-openclaw/pull/712",
+                                "prNumber": 712,
+                                "targetSha": "965377c0ddc0c9aeecbaa453660bc43b1dc41644",
+                                "status": "complete",
+                                "latestRun": {
+                                    "id": "run-712-a",
+                                    "sessionId": "proj-openclaw-2",
+                                    "targetSha": "965377c0ddc0c9aeecbaa453660bc43b1dc41644",
+                                    "status": "complete",
+                                    "verdict": "approved",
+                                    "createdAt": "2026-11-22T21:10:00.404518Z",
+                                },
+                            },
+                            {
+                                "prUrl": "https://github.com/gon0801/goncloud-openclaw/pull/713",
+                                "prNumber": 713,
+                                "targetSha": "b3a5848ea668a9cd8cca0da9d9ebef9516db0db1",
+                                "status": "ineligible",
+                            },
+                        ],
+                    }
+                ),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/goncloud-openclaw",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): _ok(
+                    [
+                        {
+                            "number": 712,
+                            "state": "OPEN",
+                            "headRefOid": "965377c0ddc0c9aeecbaa453660bc43b1dc41644",
+                            "updatedAt": "2026-11-22T21:12:00Z",
+                            "statusCheckRollup": [
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "ci / pytest",
+                                    "status": "COMPLETED",
+                                    "conclusion": "SUCCESS",
+                                },
+                                {
+                                    "__typename": "StatusContext",
+                                    "context": "goncloud/ai-review",
+                                    "state": "PENDING",
+                                },
+                            ],
+                        }
+                    ]
+                ),
+            }
+        )
+
+        fixed_now = datetime(2026, 11, 22, 22, 0, 0, tzinfo=timezone.utc)
+        outcome = read_foto(
+            machine="macbook-pro",
+            runner=runner,
+            ao_bin="/bin/ao",
+            gh_bin="/bin/gh",
+            now=lambda: fixed_now,
+        )
+
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        foto = outcome.foto
+        self.assertEqual(foto.schema_version, SCHEMA_VERSION)
+        self.assertEqual(foto.machine, "macbook-pro")
+        self.assertEqual(foto.ao_version, "0.15.3")
+        self.assertEqual(len(foto.projects), 3)
+        self.assertEqual(foto.projects[2].github_repo, None)
+        self.assertEqual(len(foto.sessions), 4)
+        self.assertEqual(foto.sessions[1].pr_numbers, (712,))
+
+        # Only live worker queried for reviews; review without latestRun omitted
+        review_calls = [c for c in runner.calls if len(c) > 2 and c[1] == "review"]
+        self.assertEqual(review_calls, [("/bin/ao", "review", "ls", "proj-openclaw-2", "--json")])
+        self.assertEqual(len(foto.reviews), 1)
+        self.assertEqual(foto.reviews[0].run_id, "run-712-a")
+        self.assertEqual(foto.reviews[0].verdict, "approved")
+
+        # gh pr list called once (deduplicated) and mapped to both matching active projects
+        gh_calls = [c for c in runner.calls if c[0] == "/bin/gh"]
+        self.assertEqual(len(gh_calls), 1)
+        self.assertEqual(len(foto.open_prs), 2)
+        self.assertEqual({p.project_id for p in foto.open_prs}, {"proj-openclaw", "proj-openclaw-mirror"})
+        self.assertTrue(all(p.ci_state == "pending" for p in foto.open_prs))
+        self.assertEqual(foto.gh_errors, ())
+
+        # Round-trip to_dict / from_dict preserves exact equality and Z suffix
+        serialized = foto.to_dict()
+        self.assertTrue(serialized["captured_at"].endswith("Z"))
+        self.assertEqual(Foto.from_dict(serialized), foto)
+
+    def test_windows_seven_digit_timestamps_and_crlf_output(self) -> None:
+        runner = FakeRunner(
+            {
+                ("ao.exe", "status", "--json"): _ok(_ao_status_ready(), crlf=True),
+                ("ao.exe", "--version"): CmdResult(
+                    returncode=0,
+                    stdout="ao version 0.15.3 commit dec37bc9941e\r\n",
+                    stderr="",
+                ),
+                ("ao.exe", "project", "ls", "--json"): _ok({"projects": []}, crlf=True),
+                ("ao.exe", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "win-1",
+                                "projectId": "proj-win",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T18:05:12.1234567Z",
+                                "updatedAt": "2026-11-22T18:05:13.7654321Z",
+                            }
+                        ]
+                    },
+                    crlf=True,
+                ),
+            }
+        )
+        outcome = read_foto(machine="gon-pc", runner=runner, ao_bin="ao.exe", gh_bin="gh.exe")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(
+            outcome.foto.sessions[0].last_activity_at,
+            datetime(2026, 11, 22, 18, 5, 12, 123456, tzinfo=timezone.utc),
+        )
+
+    def test_daemon_offline_on_nonzero_status_or_not_ready_state(self) -> None:
+        runner_nonzero = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): CmdResult(
+                    returncode=1, stdout="", stderr="Error: daemon is not running\n"
+                )
+            }
+        )
+        out1 = read_foto(runner=runner_nonzero, ao_bin="/bin/ao")
+        self.assertIsInstance(out1, DaemonOffline)
+        assert isinstance(out1, DaemonOffline)
+        self.assertIn("daemon is not running", out1.reason)
+
+        runner_starting = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok({"state": "starting"}),
+            }
+        )
+        out2 = read_foto(runner=runner_starting, ao_bin="/bin/ao")
+        self.assertIsInstance(out2, DaemonOffline)
+        assert isinstance(out2, DaemonOffline)
+        self.assertIn("starting", out2.reason)
+
+    def test_cli_contract_error_fail_closed_when_required_session_fields_missing(self) -> None:
+        for missing_field in ("role", "lastActivityAt"):
+            session_item: dict[str, object] = {
+                "id": "s-1",
+                "projectId": "p-1",
+                "role": "worker",
+                "status": "idle",
+                "activity": "idle",
+                "prs": [],
+                "isTerminated": False,
+                "lastActivityAt": "2026-11-22T20:00:00Z",
+                "updatedAt": "2026-11-22T20:00:00Z",
+            }
+            del session_item[missing_field]
+
+            runner = FakeRunner(
+                {
+                    ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                    ("/bin/ao", "--version"): _ao_version_ok(),
+                    ("/bin/ao", "project", "ls", "--json"): _ok({"projects": []}),
+                    ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                        {"data": [session_item]}
+                    ),
+                }
+            )
+            outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+            self.assertIsInstance(outcome, CliContractError)
+            assert isinstance(outcome, CliContractError)
+            self.assertEqual(outcome.ao_version, "0.15.3")
+            self.assertEqual(outcome.command, "ao session ls -a --include-terminated --json")
+            self.assertIn(missing_field, outcome.detail)
+
+    def test_gh_failure_degrades_gracefully_and_preserves_ao_data(self) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {"projects": [{"id": "p-gh"}]}
+                ),
+                ("/bin/ao", "project", "get", "p-gh", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "p-gh",
+                            "repo": "https://github.com/gon0801/goncloud-openclaw",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "p-gh-1",
+                                "projectId": "p-gh",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T20:00:00Z",
+                                "updatedAt": "2026-11-22T20:00:00Z",
+                            }
+                        ]
+                    }
+                ),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/goncloud-openclaw",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): CmdResult(returncode=124, stdout="", stderr="command timed out after 15s"),
+            }
+        )
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(len(outcome.foto.sessions), 1)
+        self.assertEqual(outcome.foto.open_prs, ())
+        self.assertEqual(len(outcome.foto.gh_errors), 1)
+        self.assertIn("gon0801/goncloud-openclaw", outcome.foto.gh_errors[0])
+
+    def test_local_non_github_project_skips_gh_pr_list(self) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {"projects": [{"id": "prueba-pacman-otsi-0e9"}]}
+                ),
+                ("/bin/ao", "project", "get", "prueba-pacman-otsi-0e9", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "prueba-pacman-otsi-0e9",
+                            "repo": "/Users/dn/Dev/prueba-pacman-otsi-0e9/origen.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "prueba-pacman-otsi-0e9-1",
+                                "projectId": "prueba-pacman-otsi-0e9",
+                                "role": "worker",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T20:00:00Z",
+                                "updatedAt": "2026-11-22T20:00:00Z",
+                            }
+                        ]
+                    }
+                ),
+                ("/bin/ao", "review", "ls", "prueba-pacman-otsi-0e9-1", "--json"): _ok(
+                    {"reviewerHandleId": "", "reviews": []}
+                ),
+            }
+        )
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertFalse(any(c[0] == "/bin/gh" for c in runner.calls))
+        self.assertEqual(outcome.foto.gh_errors, ())
+
+    def test_repo_cache_hits_within_ttl_and_refreshes_on_unknown_or_expired(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = Path(tmpdir) / "repo_cache.json"
+            t0 = datetime(2026, 11, 22, 20, 0, 0, tzinfo=timezone.utc)
+
+            base_responses = {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {"projects": [{"id": "p-cached"}]}
+                ),
+                ("/bin/ao", "project", "get", "p-cached", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "p-cached",
+                            "repo": "https://github.com/gon0801/repo-a",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {"data": []}
+                ),
+            }
+
+            # Run 1: populates cache
+            r1 = FakeRunner(base_responses)
+            out1 = read_foto(
+                runner=r1,
+                ao_bin="/bin/ao",
+                repo_cache_path=cache_path,
+                cache_ttl_seconds=900,
+                now=lambda: t0,
+            )
+            self.assertIsInstance(out1, FotoOk)
+            self.assertTrue(cache_path.exists())
+            self.assertEqual(
+                sum(1 for c in r1.calls if len(c) > 2 and c[1] == "project" and c[2] == "get"),
+                1,
+            )
+
+            # Run 2 (within TTL): skips `ao project get`
+            r2_responses = dict(base_responses)
+            del r2_responses[("/bin/ao", "project", "get", "p-cached", "--json")]
+            r2 = FakeRunner(r2_responses)
+            out2 = read_foto(
+                runner=r2,
+                ao_bin="/bin/ao",
+                repo_cache_path=cache_path,
+                cache_ttl_seconds=900,
+                now=lambda: t0 + timedelta(seconds=300),
+            )
+            self.assertIsInstance(out2, FotoOk)
+            assert isinstance(out2, FotoOk)
+            self.assertEqual(out2.foto.projects[0].github_repo, "gon0801/repo-a")
+            self.assertEqual(
+                sum(1 for c in r2.calls if len(c) > 2 and c[1] == "project" and c[2] == "get"),
+                0,
+            )
+
+            # Run 3 (new unknown project within TTL): only fetches unknown project
+            r3_responses = dict(r2_responses)
+            r3_responses[("/bin/ao", "project", "ls", "--json")] = _ok(
+                {"projects": [{"id": "p-cached"}, {"id": "p-new"}]}
+            )
+            r3_responses[("/bin/ao", "project", "get", "p-new", "--json")] = _ok(
+                {
+                    "status": "ok",
+                    "project": {
+                        "id": "p-new",
+                        "repo": "git@github.com:gon0801/repo-b.git",
+                    },
+                }
+            )
+            r3 = FakeRunner(r3_responses)
+            out3 = read_foto(
+                runner=r3,
+                ao_bin="/bin/ao",
+                repo_cache_path=cache_path,
+                cache_ttl_seconds=900,
+                now=lambda: t0 + timedelta(seconds=400),
+            )
+            self.assertIsInstance(out3, FotoOk)
+            get_calls_r3 = [
+                c for c in r3.calls if len(c) > 2 and c[1] == "project" and c[2] == "get"
+            ]
+            self.assertEqual(
+                get_calls_r3, [("/bin/ao", "project", "get", "p-new", "--json")]
+            )
+
+            # Run 4 (expired TTL): refreshes p-cached
+            r4 = FakeRunner(base_responses)
+            out4 = read_foto(
+                runner=r4,
+                ao_bin="/bin/ao",
+                repo_cache_path=cache_path,
+                cache_ttl_seconds=900,
+                now=lambda: t0 + timedelta(seconds=901),
+            )
+            self.assertIsInstance(out4, FotoOk)
+            self.assertEqual(
+                sum(1 for c in r4.calls if len(c) > 2 and c[1] == "project" and c[2] == "get"),
+                1,
+            )
+
+
+class TestCliExitCodes(unittest.TestCase):
+    def test_cli_exit_code_0_json_and_human(self) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok({"projects": []}),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {"data": []}
+                ),
+            }
+        )
+        buf_json = io.StringIO()
+        rc = main(
+            ["read", "--json", "--machine", "mbp"],
+            runner=runner,
+            ao_bin="/bin/ao",
+            stdout=buf_json,
+        )
+        self.assertEqual(rc, EXIT_OK)
+        parsed = json.loads(buf_json.getvalue())
+        self.assertEqual(parsed["machine"], "mbp")
+        self.assertEqual(parsed["ao_version"], "0.15.3")
+
+        buf_human = io.StringIO()
+        rc_human = main(
+            ["read", "--machine", "mbp"],
+            runner=runner,
+            ao_bin="/bin/ao",
+            stdout=buf_human,
+        )
+        self.assertEqual(rc_human, EXIT_OK)
+        self.assertIn("machine=mbp", buf_human.getvalue())
+
+    def test_cli_exit_code_2_daemon_offline(self) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): CmdResult(
+                    returncode=1, stdout="", stderr="connection refused"
+                )
+            }
+        )
+        buf = io.StringIO()
+        rc = main(["read", "--json"], runner=runner, ao_bin="/bin/ao", stdout=buf)
+        self.assertEqual(rc, EXIT_DAEMON_OFFLINE)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "daemon_offline")
+        self.assertIn("connection refused", payload["reason"])
+
+    def test_cli_exit_code_3_cli_contract_error(self) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok({"unexpected": []}),
+            }
+        )
+        buf = io.StringIO()
+        rc = main(["read", "--json"], runner=runner, ao_bin="/bin/ao", stdout=buf)
+        self.assertEqual(rc, EXIT_CLI_CONTRACT_ERROR)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "cli_contract_error")
+        self.assertEqual(payload["ao_version"], "0.15.3")
+        self.assertEqual(payload["command"], "ao project ls --json")
+
+
+if __name__ == "__main__":
+    unittest.main()
