@@ -1,0 +1,401 @@
+"""Persistent state, atomic JSON writes, JSONL audit log, silence store, and PID lock."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+import json
+import ntpath
+import os
+from pathlib import Path
+import sys
+import time
+from typing import Any
+
+from timbre.models import Foto, format_utc_timestamp, parse_utc_timestamp
+
+STATE_VERSION = 1
+SILENCE_VERSION = 1
+SENT_KEY_TTL_DAYS = 7
+HOURLY_WINDOW_MINUTES = 60
+DEFAULT_LOCK_STALE_SECONDS = 300.0
+
+
+def default_state_dir(
+    *,
+    env: Mapping[str, str] | None = None,
+    platform: str | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Return the per-user state directory (%LOCALAPPDATA%\\timbre or ~/.local/state/timbre)."""
+    active_env = os.environ if env is None else env
+    active_platform = sys.platform if platform is None else platform
+    active_home = Path.home() if home is None else home
+
+    if active_platform.startswith("win"):
+        local_app_data = active_env.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            return Path(ntpath.join(local_app_data, "timbre"))
+        return active_home / "AppData" / "Local" / "timbre"
+
+    return active_home / ".local" / "state" / "timbre"
+
+
+def atomic_write_json(path: Path, payload: Any) -> None:
+    """Atomically write JSON to path via temporary sibling file, fsync, and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    encoded = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(encoded)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
+    """Append a single UTF-8 JSON line to a JSONL log file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(dict(record), ensure_ascii=False) + "\n"
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+        fh.flush()
+
+
+def _default_is_pid_alive(pid: int) -> bool | None:
+    """Return True if pid is alive, False if dead, or None if indeterminate."""
+    if pid <= 0:
+        return False
+
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            process_query_limited_info = 0x1000
+            still_active = 259
+            handle = kernel32.OpenProcess(process_query_limited_info, False, int(pid))
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == still_active
+                return None
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return None
+
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+
+
+class PidLock:
+    """Non-blocking single-instance PID lock file with dead/stale lock recovery."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        stale_seconds: float = DEFAULT_LOCK_STALE_SECONDS,
+        is_pid_alive: Callable[[int], bool | None] | None = None,
+    ) -> None:
+        self.path = path
+        self.stale_seconds = stale_seconds
+        self._is_pid_alive = _default_is_pid_alive if is_pid_alive is None else is_pid_alive
+        self.acquired: bool = False
+
+    def _try_create(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        try:
+            fd = os.open(str(self.path), flags, 0o644)
+        except FileExistsError:
+            return False
+        try:
+            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        finally:
+            os.close(fd)
+        return True
+
+    def _existing_lock_is_stale(self) -> bool:
+        try:
+            raw = self.path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+
+        pid: int | None = None
+        if raw:
+            first_token = raw.splitlines()[0].strip()
+            try:
+                pid = int(first_token)
+            except ValueError:
+                pid = None
+
+        if pid is not None:
+            alive = self._is_pid_alive(pid)
+            if alive is False:
+                return True
+            if alive is True:
+                return False
+
+        try:
+            age = time.time() - self.path.stat().st_mtime
+        except OSError:
+            return False
+        return age > self.stale_seconds
+
+    def acquire(self) -> bool:
+        if self._try_create():
+            self.acquired = True
+            return True
+
+        if self._existing_lock_is_stale():
+            try:
+                self.path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                self.acquired = False
+                return False
+            if self._try_create():
+                self.acquired = True
+                return True
+
+        self.acquired = False
+        return False
+
+    def release(self) -> None:
+        if not self.acquired:
+            return
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+        finally:
+            self.acquired = False
+
+    def __enter__(self) -> PidLock:
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.release()
+
+
+def _parse_entry_timestamp(entry: Mapping[str, Any]) -> datetime | None:
+    for key in ("updated_at", "sent_at", "created_at"):
+        raw = entry.get(key)
+        if isinstance(raw, str):
+            try:
+                return parse_utc_timestamp(raw)
+            except ValueError:
+                continue
+    return None
+
+
+@dataclass
+class TimbreState:
+    version: int = STATE_VERSION
+    sent_keys: dict[str, dict[str, Any]] = field(default_factory=dict)
+    hourly_sends: dict[str, list[str]] = field(default_factory=dict)
+    last_alert_check: dict[str, dict[str, Any]] = field(default_factory=dict)
+    unanswered_streak: dict[str, int] = field(default_factory=dict)
+    pending_david_alerts: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "sent_keys": self.sent_keys,
+            "hourly_sends": self.hourly_sends,
+            "last_alert_check": self.last_alert_check,
+            "unanswered_streak": self.unanswered_streak,
+            "pending_david_alerts": self.pending_david_alerts,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TimbreState:
+        if not isinstance(data, Mapping):
+            return cls()
+        sent_keys_raw = data.get("sent_keys")
+        hourly_raw = data.get("hourly_sends")
+        last_check_raw = data.get("last_alert_check")
+        streak_raw = data.get("unanswered_streak")
+        pending_raw = data.get("pending_david_alerts")
+
+        sent_keys: dict[str, dict[str, Any]] = {}
+        if isinstance(sent_keys_raw, Mapping):
+            for key, val in sent_keys_raw.items():
+                if isinstance(key, str) and isinstance(val, Mapping):
+                    sent_keys[key] = dict(val)
+
+        hourly_sends: dict[str, list[str]] = {}
+        if isinstance(hourly_raw, Mapping):
+            for pid, items in hourly_raw.items():
+                if isinstance(pid, str) and isinstance(items, list):
+                    hourly_sends[pid] = [ts for ts in items if isinstance(ts, str)]
+
+        last_alert_check: dict[str, dict[str, Any]] = {}
+        if isinstance(last_check_raw, Mapping):
+            for pid, val in last_check_raw.items():
+                if isinstance(pid, str) and isinstance(val, Mapping):
+                    last_alert_check[pid] = dict(val)
+
+        unanswered_streak: dict[str, int] = {}
+        if isinstance(streak_raw, Mapping):
+            for pid, val in streak_raw.items():
+                if isinstance(pid, str) and isinstance(val, int) and not isinstance(val, bool):
+                    unanswered_streak[pid] = val
+
+        pending_david_alerts: list[dict[str, Any]] = []
+        if isinstance(pending_raw, list):
+            for item in pending_raw:
+                if isinstance(item, Mapping):
+                    pending_david_alerts.append(dict(item))
+
+        return cls(
+            version=STATE_VERSION,
+            sent_keys=sent_keys,
+            hourly_sends=hourly_sends,
+            last_alert_check=last_alert_check,
+            unanswered_streak=unanswered_streak,
+            pending_david_alerts=pending_david_alerts,
+        )
+
+    @classmethod
+    def load(cls, path: Path) -> TimbreState:
+        if not path.is_file():
+            return cls()
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
+        except (OSError, json.JSONDecodeError):
+            return cls()
+        if not isinstance(payload, Mapping):
+            return cls()
+        return cls.from_dict(payload)
+
+    def save(self, path: Path) -> None:
+        atomic_write_json(path, self.to_dict())
+
+    def cleanup(self, now: datetime) -> None:
+        """Prune sent_keys older than 7 days and hourly_sends older than 60 minutes."""
+        now_utc = now.astimezone(timezone.utc)
+        sent_cutoff = now_utc - timedelta(days=SENT_KEY_TTL_DAYS)
+        hourly_cutoff = now_utc - timedelta(minutes=HOURLY_WINDOW_MINUTES)
+
+        kept_keys: dict[str, dict[str, Any]] = {}
+        for key, entry in self.sent_keys.items():
+            ts = _parse_entry_timestamp(entry)
+            if ts is None or ts >= sent_cutoff:
+                kept_keys[key] = entry
+        self.sent_keys = kept_keys
+
+        kept_hourly: dict[str, list[str]] = {}
+        for pid, timestamps in self.hourly_sends.items():
+            recent: list[str] = []
+            for raw_ts in timestamps:
+                try:
+                    parsed = parse_utc_timestamp(raw_ts)
+                except ValueError:
+                    continue
+                if parsed > hourly_cutoff:
+                    recent.append(raw_ts)
+            if recent:
+                kept_hourly[pid] = recent
+        self.hourly_sends = kept_hourly
+
+
+@dataclass
+class SilenceStore:
+    version: int = SILENCE_VERSION
+    entries: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "entries": {pid: dict(self.entries[pid]) for pid in sorted(self.entries)},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SilenceStore:
+        if not isinstance(data, Mapping):
+            return cls()
+        raw_entries = data.get("entries")
+        entries: dict[str, dict[str, str]] = {}
+        if isinstance(raw_entries, Mapping):
+            for pid, val in raw_entries.items():
+                if isinstance(pid, str) and isinstance(val, Mapping):
+                    reason = val.get("reason")
+                    since = val.get("since")
+                    entries[pid] = {
+                        "reason": str(reason) if reason is not None else "",
+                        "since": str(since) if since is not None else "",
+                    }
+        return cls(version=SILENCE_VERSION, entries=entries)
+
+    @classmethod
+    def load(cls, path: Path) -> SilenceStore:
+        if not path.is_file():
+            return cls()
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
+        except (OSError, json.JSONDecodeError):
+            return cls()
+        if not isinstance(payload, Mapping):
+            return cls()
+        return cls.from_dict(payload)
+
+    def save(self, path: Path) -> None:
+        atomic_write_json(path, self.to_dict())
+
+    def is_silenced(self, project_id: str) -> bool:
+        return project_id in self.entries
+
+    def add(self, project_id: str, reason: str, now: datetime) -> None:
+        self.entries[project_id] = {
+            "reason": reason,
+            "since": format_utc_timestamp(now),
+        }
+
+    def remove(self, project_id: str) -> bool:
+        if project_id in self.entries:
+            del self.entries[project_id]
+            return True
+        return False
+
+    def list_entries(self) -> dict[str, dict[str, str]]:
+        return {pid: dict(self.entries[pid]) for pid in sorted(self.entries)}
+
+
+def load_last_foto(path: Path) -> Foto | None:
+    """Load the previously saved Foto snapshot, or None if missing/unreadable."""
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
+        return Foto.from_dict(payload)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+
+
+def save_last_foto(path: Path, foto: Foto) -> None:
+    """Atomically save a Foto snapshot to disk."""
+    atomic_write_json(path, foto.to_dict())
