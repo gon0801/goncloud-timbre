@@ -116,6 +116,50 @@ def _default_is_pid_alive(pid: int) -> bool | None:
         return None
 
 
+def _try_acquire_os_lock(path: Path) -> int | None:
+    """Acquire a non-blocking OS-held exclusive lock on a stable file (never unlinked)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o644)
+    except OSError:
+        return None
+    try:
+        if sys.platform.startswith("win"):
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _release_os_lock(fd: int) -> None:
+    """Release and close an OS-held lock descriptor without unlinking the underlying file."""
+    try:
+        if sys.platform.startswith("win"):
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 class PidLock:
     """Non-blocking single-instance PID lock file with dead/stale lock recovery."""
 
@@ -179,51 +223,27 @@ class PidLock:
             return False
         return age > self.stale_seconds
 
-    def _acquire_reclaim_mutex(self) -> Path | None:
+    def _acquire_reclaim_mutex(self) -> int | None:
+        guard_path = self.path.with_name(f"{self.path.name}.guard")
+        return _try_acquire_os_lock(guard_path)
+
+    def _cleanup_legacy_reclaim_file(self) -> bool:
         reclaim_path = self.path.with_name(f"{self.path.name}.reclaim")
-        reclaim_path.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-        payload = f"{os.getpid()}:{self._token}\n"
-
-        for attempt in range(2):
-            try:
-                fd = os.open(str(reclaim_path), flags, 0o644)
-            except FileExistsError:
-                if attempt == 1:
-                    return None
-                try:
-                    age = time.time() - reclaim_path.stat().st_mtime
-                except FileNotFoundError:
-                    continue
-                except OSError:
-                    return None
-                if age <= self.reclaim_stale_seconds:
-                    return None
-                try:
-                    reclaim_path.unlink()
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    return None
-                continue
-            try:
-                os.write(fd, payload.encode("ascii"))
-            finally:
-                os.close(fd)
-            return reclaim_path
-        return None
-
-    def _release_reclaim_mutex(self, reclaim_path: Path) -> None:
-        expected = f"{os.getpid()}:{self._token}\n"
         try:
-            current = reclaim_path.read_text(encoding="utf-8")
+            age = time.time() - reclaim_path.stat().st_mtime
+        except FileNotFoundError:
+            return True
         except OSError:
-            return
-        if current == expected:
-            try:
-                reclaim_path.unlink()
-            except FileNotFoundError:
-                pass
+            return False
+        if age <= self.reclaim_stale_seconds:
+            return False
+        try:
+            reclaim_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        return True
 
     def acquire(self) -> bool:
         if self._try_create():
@@ -234,12 +254,15 @@ class PidLock:
             self.acquired = False
             return False
 
-        reclaim_path = self._acquire_reclaim_mutex()
-        if reclaim_path is None:
+        guard_fd = self._acquire_reclaim_mutex()
+        if guard_fd is None:
             self.acquired = False
             return False
 
         try:
+            if not self._cleanup_legacy_reclaim_file():
+                self.acquired = False
+                return False
             if self._existing_lock_is_stale():
                 try:
                     self.path.unlink()
@@ -252,7 +275,7 @@ class PidLock:
                     self.acquired = True
                     return True
         finally:
-            self._release_reclaim_mutex(reclaim_path)
+            _release_os_lock(guard_fd)
 
         self.acquired = False
         return False

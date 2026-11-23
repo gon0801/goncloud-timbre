@@ -47,6 +47,7 @@ REPO_CACHE_VERSION = 1
 DEFAULT_CACHE_TTL_SECONDS = 900.0
 DEFAULT_AO_TIMEOUT = 10.0
 DEFAULT_GH_TIMEOUT = 15.0
+RECENT_CRASH_WINDOW_SECONDS = 86400.0
 
 _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b")
 _GITHUB_SSH_RE = re.compile(
@@ -492,13 +493,16 @@ def _attribute_pr_projects(
         matched = [pid for pid in candidate_project_ids if pid in owners]
         if matched:
             return matched
-    active_or_crashed = [
-        pid
-        for pid in candidate_project_ids
-        if pid in active_worker_project_ids or pid in terminated_orch_project_ids
+    active_workers = [
+        pid for pid in candidate_project_ids if pid in active_worker_project_ids
     ]
-    if active_or_crashed:
-        return active_or_crashed
+    if active_workers:
+        return active_workers
+    recent_crashed = [
+        pid for pid in candidate_project_ids if pid in terminated_orch_project_ids
+    ]
+    if recent_crashed:
+        return recent_crashed
     live = [pid for pid in candidate_project_ids if pid in live_project_ids]
     if live:
         return live
@@ -849,13 +853,23 @@ def read_foto(
         for s in sessions
         if s.role == "worker" and not s.is_terminated and s.status != "merged"
     }
-    orch_projects = {s.project_id for s in sessions if s.role == "orchestrator"}
+    latest_term_orch_by_project: dict[str, datetime] = {}
+    for session in sessions:
+        if session.role == "orchestrator" and session.is_terminated:
+            prev_ts = latest_term_orch_by_project.get(session.project_id)
+            if prev_ts is None or session.updated_at > prev_ts:
+                latest_term_orch_by_project[session.project_id] = session.updated_at
     live_orch_projects = {
         s.project_id
         for s in sessions
         if s.role == "orchestrator" and not s.is_terminated
     }
-    terminated_orch_project_ids = orch_projects - live_orch_projects
+    terminated_orch_project_ids = {
+        pid
+        for pid, term_at in latest_term_orch_by_project.items()
+        if pid not in live_orch_projects
+        and (captured_at - term_at).total_seconds() <= RECENT_CRASH_WINDOW_SECONDS
+    }
     pr_owners: dict[int, set[str]] = {}
     for session in sessions:
         for pr_num in session.pr_numbers:

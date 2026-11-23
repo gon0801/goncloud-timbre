@@ -415,47 +415,50 @@ def _load_foto_file(path_str: str) -> Foto:
     return Foto.from_dict(payload)
 
 
+def _is_utf8_stream(stream: TextIO) -> bool:
+    encoding = (getattr(stream, "encoding", "") or "").lower().replace("-", "")
+    return encoding in ("", "utf8")
+
+
+def _write_json(out: TextIO, payload: Any, *, indent: int | None = None) -> None:
+    raw_stream = out._stream if isinstance(out, _SafeTextWriter) else out
+    ensure_ascii = not _is_utf8_stream(raw_stream)
+    text = json.dumps(payload, indent=indent, ensure_ascii=ensure_ascii) + "\n"
+    try:
+        raw_stream.write(text)
+    except UnicodeEncodeError:
+        raw_stream.write(json.dumps(payload, indent=indent, ensure_ascii=True) + "\n")
+
+
 def _emit_read_error(outcome: DaemonOffline | CliContractError, out: TextIO) -> int:
     if isinstance(outcome, DaemonOffline):
-        out.write(
-            json.dumps(
-                {"status": "daemon_offline", "reason": outcome.reason},
-                ensure_ascii=False,
-            )
-        )
-        out.write("\n")
+        _write_json(out, {"status": "daemon_offline", "reason": outcome.reason})
         return EXIT_DAEMON_OFFLINE
 
-    out.write(
-        json.dumps(
-            {
-                "status": "cli_contract_error",
-                "ao_version": outcome.ao_version,
-                "command": outcome.command,
-                "detail": outcome.detail,
-            },
-            ensure_ascii=False,
-        )
+    _write_json(
+        out,
+        {
+            "status": "cli_contract_error",
+            "ao_version": outcome.ao_version,
+            "command": outcome.command,
+            "detail": outcome.detail,
+        },
     )
-    out.write("\n")
     return EXIT_CLI_CONTRACT_ERROR
 
 
 def _emit_silence_busy(args: argparse.Namespace, state_dir: Path, out: TextIO) -> int:
     if args.as_json:
-        out.write(
-            json.dumps(
-                {
-                    "status": "busy",
-                    "action": "busy",
-                    "project_id": args.project_id,
-                    "detail": "timbre lock is currently held by an active tick; retry once it finishes",
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
+        _write_json(
+            out,
+            {
+                "status": "busy",
+                "action": "busy",
+                "project_id": args.project_id,
+                "detail": "timbre lock is currently held by an active tick; retry once it finishes",
+            },
+            indent=2,
         )
-        out.write("\n")
     else:
         out.write(
             f"busy: timbre lock is held for {state_dir}; retry once the active tick finishes\n"
@@ -472,8 +475,7 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
         store = SilenceStore.load(silence_path)
         entries = store.list_entries()
         if args.as_json:
-            out.write(json.dumps({"entries": entries}, indent=2, ensure_ascii=False))
-            out.write("\n")
+            _write_json(out, {"entries": entries}, indent=2)
         elif not entries:
             out.write("(none)\n")
         else:
@@ -491,14 +493,11 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
             store.save(silence_path)
             entry = store.entries[args.project_id]
         if args.as_json:
-            out.write(
-                json.dumps(
-                    {"action": "added", "project_id": args.project_id, "entry": entry},
-                    indent=2,
-                    ensure_ascii=False,
-                )
+            _write_json(
+                out,
+                {"action": "added", "project_id": args.project_id, "entry": entry},
+                indent=2,
             )
-            out.write("\n")
         else:
             out.write(
                 f"silenced {args.project_id} (reason={entry['reason']}, since={entry['since']})\n"
@@ -522,14 +521,11 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
                 if state is not None:
                     state.save(state_path)
         if args.as_json:
-            out.write(
-                json.dumps(
-                    {"action": "removed" if removed else "not_found", "project_id": args.project_id},
-                    indent=2,
-                    ensure_ascii=False,
-                )
+            _write_json(
+                out,
+                {"action": "removed" if removed else "not_found", "project_id": args.project_id},
+                indent=2,
             )
-            out.write("\n")
         else:
             if removed:
                 out.write(f"unsilenced {args.project_id}\n")
@@ -570,14 +566,7 @@ def _handle_autostart(
                 home_dir=home_dir,
             )
             if args.as_json:
-                out.write(
-                    json.dumps(
-                        {"platform": "darwin", "plist": plist_xml},
-                        indent=2,
-                        ensure_ascii=False,
-                    )
-                )
-                out.write("\n")
+                _write_json(out, {"platform": "darwin", "plist": plist_xml}, indent=2)
             else:
                 out.write(plist_xml)
                 if not plist_xml.endswith("\n"):
@@ -590,14 +579,11 @@ def _handle_autostart(
             state_dir=state_dir,
         )
         if args.as_json:
-            out.write(
-                json.dumps(
-                    {"platform": "win32", "args": argv, "command": format_cmdline(argv)},
-                    indent=2,
-                    ensure_ascii=False,
-                )
+            _write_json(
+                out,
+                {"platform": "win32", "args": argv, "command": format_cmdline(argv)},
+                indent=2,
             )
-            out.write("\n")
         else:
             out.write(format_cmdline(argv) + "\n")
         return EXIT_OK
@@ -622,8 +608,7 @@ def _handle_autostart(
         return 1
 
     if args.as_json:
-        out.write(json.dumps(res, indent=2, ensure_ascii=False))
-        out.write("\n")
+        _write_json(out, res, indent=2)
     else:
         if "plist" in res and res.get("dry_run"):
             out.write(str(res["plist"]))
@@ -671,18 +656,11 @@ def _handle_rules(
         try:
             bundle = load_rules_bundle(rules_dir)
         except (OSError, ValueError) as exc:
-            out.write(
-                json.dumps(
-                    {"status": "rules_error", "detail": str(exc)},
-                    ensure_ascii=False,
-                )
-            )
-            out.write("\n")
+            _write_json(out, {"status": "rules_error", "detail": str(exc)})
             return 1
 
         if args.as_json:
-            out.write(json.dumps(bundle.to_dict(), indent=2, ensure_ascii=False))
-            out.write("\n")
+            _write_json(out, bundle.to_dict(), indent=2)
         else:
             out.write("=== ORCHESTRATOR RULES ===\n")
             out.write(bundle.orchestrator_rules)
@@ -701,21 +679,14 @@ def _handle_rules(
                 ao_bin=ao_bin,
             )
         except (OSError, ValueError) as exc:
-            out.write(
-                json.dumps(
-                    {"status": "rules_error", "detail": str(exc)},
-                    ensure_ascii=False,
-                )
-            )
-            out.write("\n")
+            _write_json(out, {"status": "rules_error", "detail": str(exc)})
             return 1
 
         if isinstance(outcome, (DaemonOffline, CliContractError)):
             return _emit_read_error(outcome, out)
 
         if args.as_json:
-            out.write(json.dumps(outcome.to_dict(), indent=2, ensure_ascii=False))
-            out.write("\n")
+            _write_json(out, outcome.to_dict(), indent=2)
         else:
             out.write(_format_rules_check_human(outcome))
             out.write("\n")
@@ -732,21 +703,14 @@ def _handle_rules(
                 ao_bin=ao_bin,
             )
         except (OSError, ValueError) as exc:
-            out.write(
-                json.dumps(
-                    {"status": "rules_error", "detail": str(exc)},
-                    ensure_ascii=False,
-                )
-            )
-            out.write("\n")
+            _write_json(out, {"status": "rules_error", "detail": str(exc)})
             return 1
 
         if isinstance(outcome, (DaemonOffline, CliContractError)):
             return _emit_read_error(outcome, out)
 
         if args.as_json:
-            out.write(json.dumps(outcome.to_dict(), indent=2, ensure_ascii=False))
-            out.write("\n")
+            _write_json(out, outcome.to_dict(), indent=2)
         else:
             out.write(_format_rules_sync_human(outcome))
             out.write("\n")
@@ -813,8 +777,7 @@ def main(
         )
         if isinstance(outcome, FotoOk):
             if args.as_json:
-                out.write(json.dumps(outcome.foto.to_dict(), indent=2, ensure_ascii=False))
-                out.write("\n")
+                _write_json(out, outcome.foto.to_dict(), indent=2)
             else:
                 out.write(_format_human(outcome.foto))
                 out.write("\n")
@@ -828,26 +791,20 @@ def main(
             try:
                 prev_foto = _load_foto_file(args.prev_foto)
             except (OSError, json.JSONDecodeError, ValueError) as exc:
-                out.write(
-                    json.dumps(
-                        {"status": "input_error", "path": args.prev_foto, "detail": str(exc)},
-                        ensure_ascii=False,
-                    )
+                _write_json(
+                    out,
+                    {"status": "input_error", "path": args.prev_foto, "detail": str(exc)},
                 )
-                out.write("\n")
                 return 1
 
         if args.foto is not None:
             try:
                 curr_foto = _load_foto_file(args.foto)
             except (OSError, json.JSONDecodeError, ValueError) as exc:
-                out.write(
-                    json.dumps(
-                        {"status": "input_error", "path": args.foto, "detail": str(exc)},
-                        ensure_ascii=False,
-                    )
+                _write_json(
+                    out,
+                    {"status": "input_error", "path": args.foto, "detail": str(exc)},
                 )
-                out.write("\n")
                 return 1
         else:
             outcome = read_foto(
@@ -873,8 +830,7 @@ def main(
                 "ao_version": curr_foto.ao_version,
                 "hechos": [h.to_dict() for h in hechos],
             }
-            out.write(json.dumps(payload, indent=2, ensure_ascii=False))
-            out.write("\n")
+            _write_json(out, payload, indent=2)
         else:
             out.write(_format_detect_human(curr_foto, hechos))
             out.write("\n")
@@ -902,8 +858,7 @@ def main(
             ),
         )
         if args.as_json:
-            out.write(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
-            out.write("\n")
+            _write_json(out, report.to_dict(), indent=2)
         elif report.status != "daemon_offline":
             out.write(_format_tick_human(report))
             out.write("\n")

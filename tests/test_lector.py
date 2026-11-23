@@ -1174,6 +1174,209 @@ class TestReadFoto(unittest.TestCase):
             [("orbit-temporada-01", "F4_orch_terminated")],
         )
 
+    def test_shared_repo_unowned_pr_does_not_attribute_to_historical_finished_project(
+        self,
+    ) -> None:
+        captured = datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc)
+
+        # Subcase A: orbit-old finished last month; orbit-current has live orch + active worker
+        runner_active = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {
+                        "projects": [
+                            {"id": "orbit-old"},
+                            {"id": "orbit-current"},
+                        ]
+                    }
+                ),
+                ("/bin/ao", "project", "get", "orbit-old", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "orbit-old",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "project", "get", "orbit-current", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "orbit-current",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "orbit-old-1",
+                                "projectId": "orbit-old",
+                                "role": "orchestrator",
+                                "status": "terminated",
+                                "activity": "exited",
+                                "prs": [],
+                                "isTerminated": True,
+                                "lastActivityAt": "2026-10-20T12:00:00Z",
+                                "updatedAt": "2026-10-20T12:00:00Z",
+                            },
+                            {
+                                "id": "orbit-current-1",
+                                "projectId": "orbit-current",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T17:50:00Z",
+                                "updatedAt": "2026-11-22T17:50:00Z",
+                            },
+                            {
+                                "id": "orbit-current-2",
+                                "projectId": "orbit-current",
+                                "role": "worker",
+                                "status": "working",
+                                "activity": "active",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T17:59:00Z",
+                                "updatedAt": "2026-11-22T17:59:00Z",
+                            },
+                        ]
+                    }
+                ),
+                ("/bin/ao", "review", "ls", "orbit-current-2", "--json"): _ok({"reviews": []}),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/goncloud-Orbit",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): _ok(
+                    [
+                        {
+                            "number": 800,
+                            "state": "OPEN",
+                            "headRefOid": "sha800",
+                            "updatedAt": "2026-11-22T17:58:00Z",
+                            "statusCheckRollup": [],
+                        }
+                    ]
+                ),
+            }
+        )
+        out_active = read_foto(
+            runner=runner_active, ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: captured
+        )
+        self.assertIsInstance(out_active, FotoOk)
+        assert isinstance(out_active, FotoOk)
+        self.assertEqual(
+            [(pr.project_id, pr.number) for pr in out_active.foto.open_prs],
+            [("orbit-current", 800)],
+        )
+        self.assertEqual(detect(None, out_active.foto), ())
+
+        # Subcase B: orbit-old finished last month; orbit-current has live idle orch (0 workers)
+        runner_idle = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {
+                        "projects": [
+                            {"id": "orbit-old"},
+                            {"id": "orbit-current"},
+                        ]
+                    }
+                ),
+                ("/bin/ao", "project", "get", "orbit-old", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "orbit-old",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "project", "get", "orbit-current", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "orbit-current",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "orbit-old-1",
+                                "projectId": "orbit-old",
+                                "role": "orchestrator",
+                                "status": "terminated",
+                                "activity": "exited",
+                                "prs": [],
+                                "isTerminated": True,
+                                "lastActivityAt": "2026-10-20T12:00:00Z",
+                                "updatedAt": "2026-10-20T12:00:00Z",
+                            },
+                            {
+                                "id": "orbit-current-1",
+                                "projectId": "orbit-current",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T17:30:00Z",
+                                "updatedAt": "2026-11-22T17:30:00Z",
+                            },
+                        ]
+                    }
+                ),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/goncloud-Orbit",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): _ok(
+                    [
+                        {
+                            "number": 801,
+                            "state": "OPEN",
+                            "headRefOid": "sha801",
+                            "updatedAt": "2026-11-22T17:45:00Z",
+                            "statusCheckRollup": [],
+                        }
+                    ]
+                ),
+            }
+        )
+        out_idle = read_foto(
+            runner=runner_idle, ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: captured
+        )
+        self.assertIsInstance(out_idle, FotoOk)
+        assert isinstance(out_idle, FotoOk)
+        self.assertEqual(
+            [(pr.project_id, pr.number) for pr in out_idle.foto.open_prs],
+            [("orbit-current", 801)],
+        )
+        self.assertEqual(detect(None, out_idle.foto), ())
+
 
 class TestCliExitCodes(unittest.TestCase):
     def test_cli_exit_code_0_json_and_human(self) -> None:

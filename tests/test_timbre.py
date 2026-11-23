@@ -1003,6 +1003,56 @@ class TestDispatchFlows(unittest.TestCase):
             lock.release()
             self.assertFalse(lock_path.exists())
 
+    def test_pidlock_concurrent_expired_reclaim_recovery_grants_exactly_one_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "timbre.lock"
+            reclaim_path = Path(td) / "timbre.lock.reclaim"
+            lock_path.write_text("99999999\n", encoding="utf-8")
+            reclaim_path.write_text("88888:crashed\n", encoding="utf-8")
+            old_ts = time.time() - 60.0
+            os.utime(reclaim_path, (old_ts, old_ts))
+
+            barrier = threading.Barrier(2)
+            results: list[bool] = [False, False]
+            owners: list[PidLock] = []
+            call_counts = [0, 0]
+
+            def run_contender(idx: int) -> None:
+                def is_alive(pid: int) -> bool:
+                    if pid != 99999999:
+                        return True
+                    call_counts[idx] += 1
+                    if call_counts[idx] == 1:
+                        barrier.wait(timeout=5.0)
+                        if idx == 1:
+                            time.sleep(0.02)
+                    elif idx == 0 and call_counts[idx] == 2:
+                        # Hold the recovery section longer than reclaim_stale_seconds
+                        time.sleep(0.05)
+                    return False
+
+                lock = PidLock(
+                    lock_path,
+                    reclaim_stale_seconds=0.01,
+                    is_pid_alive=is_alive,
+                )
+                results[idx] = lock.acquire()
+                owners.append(lock)
+
+            t0 = threading.Thread(target=run_contender, args=(0,))
+            t1 = threading.Thread(target=run_contender, args=(1,))
+            t0.start()
+            t1.start()
+            t0.join(timeout=5.0)
+            t1.join(timeout=5.0)
+
+            try:
+                self.assertEqual(sum(results), 1)
+                self.assertFalse(reclaim_path.exists())
+            finally:
+                for lock in owners:
+                    lock.release()
+
     def test_dry_run_and_only_project_filter_do_not_send_or_mutate_state(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
@@ -2350,7 +2400,7 @@ class TestStateAndCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             rules_dir = Path(td)
             (rules_dir / "orchestrator.md").write_text(
-                "Regla: ✅ verificar PR\n", encoding="utf-8"
+                "Regla: 🚀 ✅ verificar PR\n", encoding="utf-8"
             )
             (rules_dir / "worker.md").write_text("Regla worker: acción\n", encoding="utf-8")
 
@@ -2377,9 +2427,9 @@ class TestStateAndCli(unittest.TestCase):
                 res_cp1252.returncode, 0, msg=res_cp1252.stderr.decode("utf-8", "replace")
             )
             parsed = json.loads(res_cp1252.stdout.decode("utf-8"))
-            self.assertIn("verificar PR", parsed["orchestrator_rules"])
+            self.assertEqual(parsed["orchestrator_rules"], "Regla: 🚀 ✅ verificar PR")
 
-            # Also verify non-reconfigurable narrow-encoding stream fallback
+            # Also verify non-reconfigurable narrow-encoding stream emits valid JSON for non-BMP emojis
             class _StrictCp1252Stream:
                 encoding = "cp1252"
 
@@ -2387,7 +2437,7 @@ class TestStateAndCli(unittest.TestCase):
                     self.chunks: list[str] = []
 
                 def write(self, text: str) -> int:
-                    text.encode("cp1252")  # raises UnicodeEncodeError on ✅
+                    text.encode("cp1252")  # raises UnicodeEncodeError on 🚀 and ✅
                     self.chunks.append(text)
                     return len(text)
 
@@ -2401,7 +2451,7 @@ class TestStateAndCli(unittest.TestCase):
             )
             self.assertEqual(rc_strict, EXIT_OK)
             strict_parsed = json.loads("".join(strict_stream.chunks))
-            self.assertEqual(strict_parsed["orchestrator_rules"], "Regla: ✅ verificar PR")
+            self.assertEqual(strict_parsed["orchestrator_rules"], "Regla: 🚀 ✅ verificar PR")
 
 
 if __name__ == "__main__":

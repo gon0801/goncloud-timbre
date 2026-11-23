@@ -180,6 +180,35 @@ class TestMergeManagedBlock(unittest.TestCase):
             expected_clean,
         )
 
+    def test_rules_reject_reserved_markers_in_managed_body_and_bundle(self) -> None:
+        wrapped_body = f"{BLOCK_BEGIN}\nRegla copiada\n{BLOCK_END}"
+        for replace_flag in (False, True):
+            with self.subTest(case="wrapped_body", replace_all=replace_flag):
+                with self.assertRaises(ValueError):
+                    merge_managed_block("", wrapped_body, replace_all=replace_flag)
+            with self.subTest(case="end_marker_only", replace_all=replace_flag):
+                with self.assertRaises(ValueError):
+                    merge_managed_block("existing", f"Regla\n{BLOCK_END}", replace_all=replace_flag)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            custom_dir = Path(tmpdir)
+            (custom_dir / "orchestrator.md").write_text(wrapped_body, encoding="utf-8")
+            (custom_dir / "worker.md").write_text("Reglas worker limpias", encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                load_rules_bundle(custom_dir)
+
+            runner = FakeProjectRunner(project_id="proj-bad-bundle")
+            with self.assertRaises(ValueError):
+                sync_project_rules(
+                    "proj-bad-bundle",
+                    rules_dir=custom_dir,
+                    replace_all=True,
+                    runner=runner,
+                    ao_bin="/bin/ao",
+                )
+            self.assertFalse(any("set-config" in c for c in runner.calls))
+
 
 class TestLoadRulesBundle(unittest.TestCase):
     def test_loads_real_versioned_rules_with_required_directives(self) -> None:

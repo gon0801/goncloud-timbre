@@ -111,6 +111,10 @@ def load_rules_bundle(rules_dir: Path | None = None) -> RulesBundle:
         raise ValueError(f"Empty rules file: {orch_path}")
     if not worker_text:
         raise ValueError(f"Empty rules file: {worker_path}")
+    if BLOCK_BEGIN in orch_text or BLOCK_END in orch_text:
+        raise ValueError(f"Rules file must not contain reserved Timbre markers: {orch_path}")
+    if BLOCK_BEGIN in worker_text or BLOCK_END in worker_text:
+        raise ValueError(f"Rules file must not contain reserved Timbre markers: {worker_path}")
 
     return RulesBundle(
         orchestrator_rules=orch_text,
@@ -131,6 +135,8 @@ def merge_managed_block(
     """Insert or replace the Timbre-managed block while preserving project instructions."""
     existing_norm = _normalize_newlines(existing)
     body = _normalize_newlines(managed_body).strip()
+    if BLOCK_BEGIN in body or BLOCK_END in body:
+        raise ValueError("managed rules body must not contain reserved Timbre markers")
     wrapped = f"{BLOCK_BEGIN}\n{body}\n{BLOCK_END}" if body else f"{BLOCK_BEGIN}\n{BLOCK_END}"
 
     if replace_all:
