@@ -2000,5 +2000,37 @@ class TestTurnReading(unittest.TestCase):
         self.assertIsNone(empty.foto.sessions[0].last_turn)
 
 
+    def test_recovered_turn_from_ao_0154_is_accepted_but_not_healthy(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "turn-recovered",
+                                "state": "recovered",
+                                "requestedAt": "2026-11-20T23:48:18Z",
+                                "startedAt": "2026-11-20T23:48:18Z",
+                                "completedAt": "2026-11-20T23:48:18Z",
+                            }
+                        ]
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        turn = outcome.foto.sessions[0].last_turn
+        self.assertIsNotNone(turn)
+        assert turn is not None
+        self.assertEqual(turn.state, "recovered")
+        self.assertIsNone(turn.error)
+
+
 if __name__ == "__main__":
     unittest.main()

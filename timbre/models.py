@@ -12,7 +12,7 @@ SCHEMA_VERSION = 1
 
 SessionRole = Literal["orchestrator", "worker"]
 ActivityState = Literal["active", "idle", "exited"]
-TurnState = Literal["completed", "failed", "running", "queued"]
+TurnState = Literal["completed", "failed", "running", "queued", "recovered"]
 CiState = Literal["passing", "failing", "pending", "unknown", "none"]
 ReviewStatus = Literal["complete", "running", "pending", "cancelled", "failed", "ineligible"]
 FactKind = Literal[
@@ -29,7 +29,9 @@ FactTarget = Literal["orchestrator", "david"]
 
 VALID_SESSION_ROLES: frozenset[str] = frozenset({"orchestrator", "worker"})
 VALID_ACTIVITY_STATES: frozenset[str] = frozenset({"active", "idle", "exited"})
-VALID_TURN_STATES: frozenset[str] = frozenset({"completed", "failed", "running", "queued"})
+VALID_TURN_STATES: frozenset[str] = frozenset(
+    {"completed", "failed", "running", "queued", "recovered"}
+)
 VALID_CI_STATES: frozenset[str] = frozenset({"passing", "failing", "pending", "unknown", "none"})
 VALID_REVIEW_STATUSES: frozenset[str] = frozenset(
     {"complete", "running", "pending", "cancelled", "failed", "ineligible"}

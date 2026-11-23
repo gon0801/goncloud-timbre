@@ -53,7 +53,7 @@ DEFAULT_GH_TIMEOUT = 15.0
 POST_CRASH_PR_GRACE_SECONDS = 86400.0
 TURN_TRANSCRIPT_ENTRIES = 20
 TURN_TRANSCRIPT_CAP = 200
-_FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed"})
+_FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed", "recovered"})
 _NO_TRANSCRIPT_MARKERS: tuple[str, ...] = (
     "no durable transcript",
     "terminal ui",
