@@ -3160,32 +3160,6 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertFalse(fresh_dir.exists())
 
 
-QUOTA_ERROR_2311 = (
-    'ACP session/prompt: {"code":-32603,"message":"Internal error: Usage limit reached '
-    'for 5 hour. Your limit will reset at 2026-11-23 20:26:24","data":'
-    '{"providerData":{"errorName":"provider.quota","service":"session"}}}'
-)
-
-
-def _turn(
-    turn_id: str,
-    state: str,
-    started: datetime,
-    completed: datetime | None = None,
-    error: str | None = None,
-) -> dict[str, Any]:
-    turn: dict[str, Any] = {
-        "id": turn_id,
-        "state": state,
-        "requestedAt": format_utc_timestamp(started),
-    }
-    if completed is not None:
-        turn["completedAt"] = format_utc_timestamp(completed)
-    if error is not None:
-        turn["errorMessage"] = error
-    return turn
-
-
     def _nonstandard_world(self, activity: str) -> FakeAoWorld:
         t0 = _utc(2026, 11, 23, 20, 30, 0)
         return FakeAoWorld(
@@ -3308,6 +3282,32 @@ def _turn(
             self.assertIn("Proyecto: proj-a", message)
             self.assertIn("Sesión: w-a", message)
             self.assertNotIn("Neon", message)
+
+
+QUOTA_ERROR_2311 = (
+    'ACP session/prompt: {"code":-32603,"message":"Internal error: Usage limit reached '
+    'for 5 hour. Your limit will reset at 2026-11-23 20:26:24","data":'
+    '{"providerData":{"errorName":"provider.quota","service":"session"}}}'
+)
+
+
+def _turn(
+    turn_id: str,
+    state: str,
+    started: datetime,
+    completed: datetime | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    turn: dict[str, Any] = {
+        "id": turn_id,
+        "state": state,
+        "requestedAt": format_utc_timestamp(started),
+    }
+    if completed is not None:
+        turn["completedAt"] = format_utc_timestamp(completed)
+    if error is not None:
+        turn["errorMessage"] = error
+    return turn
 
 
 class TestQuotaWakeAndReplay(unittest.TestCase):
