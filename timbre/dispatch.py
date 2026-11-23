@@ -45,6 +45,7 @@ from timbre.state import (
     StateCorruptionError,
     TimbreState,
     append_jsonl,
+    atomic_write_json,
     load_last_foto,
     save_last_foto,
 )
@@ -261,9 +262,54 @@ def _send_or_queue_david(
     return res
 
 
+_CID_NOT_FOUND_MARKERS: tuple[str, ...] = (
+    "unknown client-message-id",
+    "unknown client_message_id",
+    "client-message-id not found",
+    "client_message_id not found",
+    "message not found",
+    "no pending message",
+)
+
+
 def _is_cid_not_found(res: CmdResult) -> bool:
     combined = f"{res.stderr}\n{res.stdout}".lower()
-    return "not found" in combined or "unknown client-message-id" in combined
+    if any(marker in combined for marker in _CID_NOT_FOUND_MARKERS):
+        return True
+    has_cid_mention = (
+        "client-message-id" in combined
+        or "client_message_id" in combined
+        or "client message id" in combined
+    )
+    return has_cid_mention and "not found" in combined
+
+
+def _corrupt_file_fingerprint(path: Path) -> str:
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return f"{resolved}:sha256:{digest}"
+    except OSError:
+        try:
+            st = path.stat()
+            return f"{resolved}:stat:{st.st_mtime_ns}:{st.st_size}"
+        except OSError:
+            return f"{resolved}:unreadable"
+
+
+def _read_corruption_marker(marker_path: Path) -> str | None:
+    if not marker_path.is_file():
+        return None
+    try:
+        payload = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if isinstance(payload, dict) and isinstance(payload.get("fingerprint"), str):
+        return payload["fingerprint"]
+    return None
 
 
 def _extract_f2_ci_pr(hecho: Hecho) -> tuple[str, int] | None:
@@ -281,6 +327,8 @@ def _extract_f2_ci_pr(hecho: Hecho) -> tuple[str, int] | None:
 
 
 def _extract_failed_gh_repos(curr_foto: Foto) -> set[str]:
+    if curr_foto.failed_gh_repos:
+        return {repo.lower() for repo in curr_foto.failed_gh_repos}
     failed: set[str] = set()
     if not curr_foto.gh_errors:
         return failed
@@ -416,6 +464,7 @@ def run_tick(
             if not config.dry_run:
                 append_jsonl(events_path, event)
 
+        corrupt_marker_path = state_dir / ".state_corruption_notified.json"
         try:
             state = TimbreState.load(state_path)
             silence = SilenceStore.load(silence_path)
@@ -424,10 +473,24 @@ def run_tick(
                 f"[TIMBRE] State corruption on {resolved_machine}: "
                 f"{exc.path.name} -> {exc.detail}"
             )
+            fingerprint = _corrupt_file_fingerprint(exc.path)
             notified = False
+            deduped = False
             if not config.dry_run:
-                notify_res = active_notifier(alert_text)
-                notified = notify_res.ok
+                if _read_corruption_marker(corrupt_marker_path) == fingerprint:
+                    deduped = True
+                else:
+                    notify_res = active_notifier(alert_text)
+                    notified = notify_res.ok
+                    if notified:
+                        atomic_write_json(
+                            corrupt_marker_path,
+                            {
+                                "fingerprint": fingerprint,
+                                "path": str(exc.path),
+                                "notified_at": format_utc_timestamp(now_dt),
+                            },
+                        )
             record_event(
                 {
                     "ts": format_utc_timestamp(now_dt),
@@ -436,6 +499,7 @@ def run_tick(
                     "path": str(exc.path),
                     "detail": exc.detail,
                     "notified": notified,
+                    "deduped": deduped,
                 }
             )
             return TickReport(
@@ -445,6 +509,12 @@ def run_tick(
                 machine=resolved_machine,
                 ao_version=None,
             )
+
+        if not config.dry_run and corrupt_marker_path.exists():
+            try:
+                corrupt_marker_path.unlink()
+            except OSError:
+                pass
 
         prev_foto = load_last_foto(last_foto_path)
 

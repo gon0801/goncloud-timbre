@@ -593,6 +593,8 @@ class TestReadFoto(unittest.TestCase):
         self.assertEqual(outcome.foto.open_prs, ())
         self.assertEqual(len(outcome.foto.gh_errors), 1)
         self.assertIn("gon0801/goncloud-openclaw", outcome.foto.gh_errors[0])
+        self.assertEqual(outcome.foto.failed_gh_repos, ("gon0801/goncloud-openclaw",))
+        self.assertEqual(Foto.from_dict(outcome.foto.to_dict()), outcome.foto)
 
     def test_local_non_github_project_skips_gh_pr_list(self) -> None:
         runner = FakeRunner(
@@ -864,6 +866,18 @@ class TestReadFoto(unittest.TestCase):
             )
             out_off = read_foto(runner=offline_runner, ao_bin="/bin/ao")
             self.assertIsInstance(out_off, DaemonOffline)
+
+        timeout_runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): CmdResult(
+                    returncode=124,
+                    stdout="",
+                    stderr="command timed out after 10s: /bin/ao status --json",
+                )
+            }
+        )
+        out_timeout = read_foto(runner=timeout_runner, ao_bin="/bin/ao")
+        self.assertIsInstance(out_timeout, DaemonOffline)
 
     def test_leading_dash_project_or_session_id_and_bad_repo_cache(self) -> None:
         # 1. Malformed project ID starting with '-' -> CliContractError (never LockViolationError)

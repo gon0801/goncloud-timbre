@@ -226,7 +226,7 @@ def _fetch_project_rules(
     status_cmd = "ao status --json"
     status_res = run_guarded(runner, [resolved_ao, "status", "--json"], ao_timeout, scope="read")
     if status_res.returncode != 0:
-        if _is_daemon_unreachable(status_res) or status_res.returncode in (126, 127):
+        if _is_daemon_unreachable(status_res) or status_res.returncode in (124, 126, 127):
             return DaemonOffline(reason=_format_cmd_error(status_res))
         return CliContractError(
             ao_version=get_ao_version(),

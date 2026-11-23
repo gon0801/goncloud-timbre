@@ -43,7 +43,13 @@ from timbre.rules import (
     load_rules_bundle,
     sync_project_rules,
 )
-from timbre.state import PidLock, SilenceStore, TimbreState, default_state_dir
+from timbre.state import (
+    PidLock,
+    SilenceStore,
+    StateCorruptionError,
+    TimbreState,
+    default_state_dir,
+)
 
 EXIT_OK = 0
 EXIT_DAEMON_OFFLINE = 2
@@ -466,13 +472,32 @@ def _emit_silence_busy(args: argparse.Namespace, state_dir: Path, out: TextIO) -
     return 1
 
 
+def _emit_state_error(exc: StateCorruptionError, *, as_json: bool, out: TextIO) -> int:
+    if as_json:
+        _write_json(
+            out,
+            {
+                "status": "state_error",
+                "path": str(exc.path),
+                "detail": exc.detail,
+            },
+            indent=2,
+        )
+    else:
+        out.write(f"state_error: {exc.path} ({exc.detail})\n")
+    return EXIT_STATE_ERROR
+
+
 def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
     state_dir = Path(args.state_dir) if args.state_dir is not None else default_state_dir()
     silence_path = state_dir / "silence.json"
     lock_path = state_dir / "timbre.lock"
 
     if args.silence_cmd == "ls":
-        store = SilenceStore.load(silence_path)
+        try:
+            store = SilenceStore.load(silence_path)
+        except StateCorruptionError as exc:
+            return _emit_state_error(exc, as_json=args.as_json, out=out)
         entries = store.list_entries()
         if args.as_json:
             _write_json(out, {"entries": entries}, indent=2)
@@ -487,7 +512,10 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
         with PidLock(lock_path) as lock:
             if not lock.acquired:
                 return _emit_silence_busy(args, state_dir, out)
-            store = SilenceStore.load(silence_path)
+            try:
+                store = SilenceStore.load(silence_path)
+            except StateCorruptionError as exc:
+                return _emit_state_error(exc, as_json=args.as_json, out=out)
             now_dt = datetime.now(timezone.utc)
             store.add(args.project_id, args.reason, now_dt)
             store.save(silence_path)
@@ -508,18 +536,21 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
         with PidLock(lock_path) as lock:
             if not lock.acquired:
                 return _emit_silence_busy(args, state_dir, out)
-            store = SilenceStore.load(silence_path)
-            removed = store.remove(args.project_id)
-            if removed:
-                state_path = state_dir / "state.json"
-                state: TimbreState | None = None
-                if state_path.is_file():
-                    state = TimbreState.load(state_path)
-                    state.unanswered_streak[args.project_id] = 0
-                    state.last_alert_check.pop(args.project_id, None)
-                store.save(silence_path)
-                if state is not None:
-                    state.save(state_path)
+            try:
+                store = SilenceStore.load(silence_path)
+                removed = store.remove(args.project_id)
+                if removed:
+                    state_path = state_dir / "state.json"
+                    state: TimbreState | None = None
+                    if state_path.is_file():
+                        state = TimbreState.load(state_path)
+                        state.unanswered_streak[args.project_id] = 0
+                        state.last_alert_check.pop(args.project_id, None)
+                    store.save(silence_path)
+                    if state is not None:
+                        state.save(state_path)
+            except StateCorruptionError as exc:
+                return _emit_state_error(exc, as_json=args.as_json, out=out)
         if args.as_json:
             _write_json(
                 out,

@@ -2024,6 +2024,153 @@ class TestDispatchFlows(unittest.TestCase):
                     self.assertEqual(EXIT_STATE_ERROR, 5)
                     self.assertEqual(corrupt_path.read_text(encoding="utf-8"), raw_corrupt)
 
+    def test_corrupt_state_telegram_alert_deduped_across_ticks_and_clears_on_recovery(
+        self,
+    ) -> None:
+        t1 = _utc(2026, 11, 22, 10, 0, 0)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            state_path = state_dir / "state.json"
+            state_path.write_text("{truncated", encoding="utf-8")
+
+            world = FakeAoWorld()
+            notifier = FakeNotifier()
+
+            # Dry-run must neither notify nor create a dedupe marker
+            r_dry = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                config=TickConfig(dry_run=True),
+                now=lambda: t1,
+            )
+            self.assertEqual(r_dry.status, "state_error")
+            self.assertEqual(len(notifier.messages), 0)
+            self.assertEqual(sorted(p.name for p in state_dir.iterdir()), ["state.json"])
+
+            # Tick 1 notifies once
+            r1 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1,
+            )
+            self.assertEqual(r1.status, "state_error")
+            self.assertEqual(len(notifier.messages), 1)
+            self.assertEqual(state_path.read_text(encoding="utf-8"), "{truncated")
+
+            # Tick 2 on identical corrupt file must NOT spam Telegram
+            r2 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1 + timedelta(minutes=1),
+            )
+            self.assertEqual(r2.status, "state_error")
+            self.assertEqual(len(notifier.messages), 1)
+
+            # Changed corrupt content sends a new alert
+            state_path.write_text("{different-corruption", encoding="utf-8")
+            r3 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1 + timedelta(minutes=2),
+            )
+            self.assertEqual(r3.status, "state_error")
+            self.assertEqual(len(notifier.messages), 2)
+
+            # Repair state.json -> tick succeeds and clears dedupe marker
+            TimbreState().save(state_path)
+            r4 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1 + timedelta(minutes=3),
+            )
+            self.assertEqual(r4.status, "ok")
+
+            # If corruption recurs later with the original bytes, David is notified again
+            state_path.write_text("{truncated", encoding="utf-8")
+            r5 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1 + timedelta(minutes=4),
+            )
+            self.assertEqual(r5.status, "state_error")
+            self.assertEqual(len(notifier.messages), 3)
+
+    def test_silence_cli_handles_corrupt_files_with_exit_state_error(self) -> None:
+        from timbre.cli import EXIT_STATE_ERROR
+
+        # 1. Corrupt silence.json across ls / add / rm (human and JSON)
+        with tempfile.TemporaryDirectory() as td:
+            sdir = Path(td)
+            sil_path = sdir / "silence.json"
+            raw_bad = '{"version": 1, "entries": {"proj-a": {"reason": "x",}}}'
+            sil_path.write_text(raw_bad, encoding="utf-8")
+
+            for argv in (
+                ["silence", "ls", "--state-dir", td],
+                ["silence", "ls", "--state-dir", td, "--json"],
+                ["silence", "add", "proj-b", "--state-dir", td],
+                ["silence", "add", "proj-b", "--state-dir", td, "--json"],
+                ["silence", "rm", "proj-a", "--state-dir", td],
+                ["silence", "rm", "proj-a", "--state-dir", td, "--json"],
+            ):
+                with self.subTest(argv=argv):
+                    buf = io.StringIO()
+                    rc = main(argv, stdout=buf)
+                    self.assertEqual(rc, EXIT_STATE_ERROR)
+                    if "--json" in argv:
+                        payload = json.loads(buf.getvalue())
+                        self.assertEqual(payload["status"], "state_error")
+                        self.assertEqual(payload["path"], str(sil_path))
+                    else:
+                        self.assertIn("state_error", buf.getvalue())
+                    self.assertEqual(sil_path.read_text(encoding="utf-8"), raw_bad)
+
+        # 2. Valid silence.json + corrupt state.json on silence rm -> leaves both untouched
+        with tempfile.TemporaryDirectory() as td:
+            sdir = Path(td)
+            sil = SilenceStore()
+            sil.add("proj-a", "manual", _utc(2026, 11, 22, 10, 0, 0))
+            sil.save(sdir / "silence.json")
+            state_path = sdir / "state.json"
+            state_path.write_text("{broken-state", encoding="utf-8")
+
+            buf = io.StringIO()
+            rc = main(["silence", "rm", "proj-a", "--state-dir", td, "--json"], stdout=buf)
+            self.assertEqual(rc, EXIT_STATE_ERROR)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["status"], "state_error")
+            self.assertEqual(payload["path"], str(state_path))
+            self.assertTrue(SilenceStore.load(sdir / "silence.json").is_silenced("proj-a"))
+            self.assertEqual(state_path.read_text(encoding="utf-8"), "{broken-state")
+
+    def test_is_cid_not_found_does_not_treat_session_not_found_as_missing_cid(self) -> None:
+        from timbre.dispatch import _is_cid_not_found
+
+        self.assertFalse(_is_cid_not_found(CmdResult(1, "", "Error: session orch-a not found")))
+        self.assertFalse(_is_cid_not_found(CmdResult(1, "", "Error: project proj-a not found")))
+        self.assertTrue(
+            _is_cid_not_found(CmdResult(1, "", "client-message-id abc123 not found in daemon"))
+        )
+        self.assertTrue(_is_cid_not_found(CmdResult(1, "", "unknown client-message-id: abc123")))
+
     def test_tick_dry_run_does_not_create_repo_cache_json(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             fresh_dir = Path(td) / "fresh-state"

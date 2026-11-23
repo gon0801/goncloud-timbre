@@ -248,6 +248,7 @@ class Foto:
     reviews: tuple[ReviewSnapshot, ...]
     open_prs: tuple[PrSnapshot, ...]
     gh_errors: tuple[str, ...] = ()
+    failed_gh_repos: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -260,6 +261,7 @@ class Foto:
             "reviews": [r.to_dict() for r in self.reviews],
             "open_prs": [pr.to_dict() for pr in self.open_prs],
             "gh_errors": list(self.gh_errors),
+            "failed_gh_repos": list(self.failed_gh_repos),
         }
 
     @classmethod
@@ -271,6 +273,7 @@ class Foto:
         raw_reviews = data.get("reviews")
         raw_open_prs = data.get("open_prs")
         raw_gh_errors = data.get("gh_errors", [])
+        raw_failed_gh_repos = data.get("failed_gh_repos", [])
 
         if not isinstance(raw_projects, list):
             raise ValueError("field 'projects' must be a list")
@@ -284,6 +287,10 @@ class Foto:
             not isinstance(err, str) for err in raw_gh_errors
         ):
             raise ValueError("field 'gh_errors' must be a list of strings")
+        if not isinstance(raw_failed_gh_repos, list) or any(
+            not isinstance(repo, str) for repo in raw_failed_gh_repos
+        ):
+            raise ValueError("field 'failed_gh_repos' must be a list of strings")
 
         return cls(
             schema_version=_require_int(data, "schema_version"),
@@ -295,6 +302,7 @@ class Foto:
             reviews=tuple(ReviewSnapshot.from_dict(r) for r in raw_reviews),
             open_prs=tuple(PrSnapshot.from_dict(pr) for pr in raw_open_prs),
             gh_errors=tuple(raw_gh_errors),
+            failed_gh_repos=tuple(raw_failed_gh_repos),
         )
 
 

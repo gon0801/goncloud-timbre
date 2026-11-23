@@ -425,6 +425,23 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         assert isinstance(synced, CliContractError)
         self.assertEqual(synced.command, "ao status --json")
 
+        timeout_runner = FakeProjectRunner(
+            project_id="proj-timeout",
+            status_result=CmdResult(
+                returncode=124,
+                stdout="",
+                stderr="command timed out after 10s: /bin/ao status --json",
+            ),
+        )
+        self.assertIsInstance(
+            check_project_rules("proj-timeout", runner=timeout_runner, ao_bin="/bin/ao"),
+            DaemonOffline,
+        )
+        self.assertIsInstance(
+            sync_project_rules("proj-timeout", runner=timeout_runner, ao_bin="/bin/ao"),
+            DaemonOffline,
+        )
+
 
 class TestRulesCli(unittest.TestCase):
     def test_cli_rules_show_human_and_json(self) -> None:

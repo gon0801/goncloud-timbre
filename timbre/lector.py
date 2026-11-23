@@ -607,7 +607,7 @@ def read_foto(
     status_cmd = "ao status --json"
     status_res = run_guarded(runner, [resolved_ao, "status", "--json"], ao_timeout, scope="read")
     if status_res.returncode != 0:
-        if _is_daemon_unreachable(status_res) or status_res.returncode in (126, 127):
+        if _is_daemon_unreachable(status_res) or status_res.returncode in (124, 126, 127):
             return DaemonOffline(reason=_format_cmd_error(status_res))
         return CliContractError(
             ao_version=get_ao_version(),
@@ -888,13 +888,15 @@ def read_foto(
 
     open_prs: list[PrSnapshot] = []
     gh_errors: list[str] = []
+    failed_gh_repos: set[str] = set()
 
     if repo_groups:
         resolved_gh = gh_bin if gh_bin is not None else resolve_gh_binary()
         if not resolved_gh:
             gh_errors.append("gh binary not found")
+            failed_gh_repos.update(repo_groups.keys())
         else:
-            for repo, project_ids in repo_groups.values():
+            for repo_key, (repo, project_ids) in repo_groups.items():
                 gh_res = run_guarded(
                     runner,
                     [
@@ -915,10 +917,12 @@ def read_foto(
                     gh_errors.append(
                         f"gh pr list failed for {repo}: {_format_cmd_error(gh_res)}"
                     )
+                    failed_gh_repos.add(repo_key)
                     continue
                 gh_payload, json_err = _parse_json(gh_res.stdout)
                 if json_err is not None:
                     gh_errors.append(f"gh pr list invalid JSON for {repo}: {json_err}")
+                    failed_gh_repos.add(repo_key)
                     continue
                 parsed_prs = _parse_gh_prs(
                     gh_payload,
@@ -930,6 +934,7 @@ def read_foto(
                 )
                 if isinstance(parsed_prs, str):
                     gh_errors.append(f"gh pr list contract error for {repo}: {parsed_prs}")
+                    failed_gh_repos.add(repo_key)
                     continue
                 open_prs.extend(parsed_prs)
 
@@ -944,5 +949,6 @@ def read_foto(
             reviews=tuple(reviews),
             open_prs=tuple(open_prs),
             gh_errors=tuple(gh_errors),
+            failed_gh_repos=tuple(sorted(failed_gh_repos)),
         )
     )
