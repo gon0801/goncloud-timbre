@@ -1214,6 +1214,15 @@ def run_tick(
             for pr in detection.held_ci_prs
             if config.only_projects is None or pr[0] in config.only_projects
         }
+        for held_pid, held_pr in sorted(deferred_ci_prs):
+            record_event(
+                {
+                    "ts": captured_str,
+                    "event": "held_ci_done",
+                    "project_id": held_pid,
+                    "pr": held_pr,
+                }
+            )
 
         # 5. Drop silenced and already-sent facts, then send one notice per quiet occasion
         pending_hechos: list[Hecho] = []

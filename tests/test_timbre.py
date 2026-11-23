@@ -2134,7 +2134,8 @@ class TestDispatchFlows(unittest.TestCase):
                 )
             ]
             r2 = tick(world, state_dir, t0 + timedelta(minutes=1))
-            self.assertEqual(r2.actions, ())
+            self.assertEqual([a["event"] for a in r2.actions], ["held_ci_done"])
+            self.assertEqual(r2.actions[0]["pr"], 10)
             self.assertEqual(world.send_calls, [])
             kept = load_last_foto(state_dir / "last_foto.json")
             assert kept is not None
@@ -2254,7 +2255,7 @@ class TestDispatchFlows(unittest.TestCase):
                 )
             ]
             r4 = tick(world, state_dir, t0 + timedelta(minutes=4))
-            self.assertEqual(r4.actions, ())
+            self.assertEqual([a["event"] for a in r4.actions], ["held_ci_done"])
             self.assertEqual(world.send_calls, [])
 
             world.sessions = sessions("idle", t0 + timedelta(minutes=2), t0 + timedelta(minutes=5))
