@@ -2425,6 +2425,109 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(st_after.sent_keys[f1_key]["status"], "sent")
             self.assertEqual(st_after.sent_keys[f2_key]["status"], "sent")
 
+    def test_a_grouped_notice_lost_in_flight_is_recovered_once(self) -> None:
+        t0 = _utc(2026, 11, 22, 10, 0, 0)
+        head = "abcdef1234567890"
+        repo = "gon0801/repo-a"
+
+        def lost_then_accepted(cmd: list[str]) -> CmdResult:
+            if "--recover-only" in cmd:
+                return CmdResult(0, "ok\n", "")
+            return CmdResult(1, "", "daemon dropped the acknowledgement")
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0 - timedelta(minutes=1),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-a",
+                        project_id="proj-a",
+                        role="worker",
+                        status="pr_open",
+                        activity="active",
+                        last_activity_at=t0,
+                        pr_numbers=[10],
+                    ),
+                ],
+                prs_by_repo={
+                    repo: [_pr_payload(10, head, status="IN_PROGRESS", conclusion="", updated_at=t0)]
+                },
+                on_send=lost_then_accepted,
+            )
+            run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0,
+            )
+
+            # The worker settles and CI finishes: F1 and F2 leave in one message that is lost
+            world.sessions[1] = _make_ao_session_json(
+                session_id="w-a",
+                project_id="proj-a",
+                role="worker",
+                status="pr_open",
+                activity="idle",
+                last_activity_at=t0,
+                pr_numbers=[10],
+            )
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(seconds=150),
+                )
+            ]
+            run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0 + timedelta(seconds=150),
+            )
+            f1_key = f"f1:proj-a:w-a:{format_utc_timestamp(t0)}"
+            f2_key = f"f2b:proj-a:pr10:{head}:passing"
+            st = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(st.sent_keys[f1_key]["status"], "pending_send")
+            self.assertEqual(st.sent_keys[f2_key]["status"], "pending_send")
+            self.assertEqual(
+                st.sent_keys[f1_key]["client_message_id"],
+                st.sent_keys[f2_key]["client_message_id"],
+            )
+
+            # Next tick recovers that one message: no second message, one hourly slot
+            world.send_calls.clear()
+            run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0 + timedelta(seconds=210),
+            )
+            self.assertEqual(len(world.send_calls), 1)
+            self.assertIn("--recover-only", world.send_calls[0])
+            st_after = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(st_after.sent_keys[f1_key]["status"], "sent")
+            self.assertEqual(st_after.sent_keys[f2_key]["status"], "sent")
+            self.assertEqual(len(st_after.hourly_sends["proj-a"]), 1)
+
     def test_a_crowded_notice_splits_instead_of_losing_a_fact(self) -> None:
         t0 = _utc(2026, 11, 22, 10, 0, 0)
         head = "abcdef1234567890"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -249,16 +249,8 @@ class Notice:
         return "|".join(hecho.fact_key for hecho in self.facts)
 
 
-def _coalesce_hechos(
-    hechos: Sequence[Hecho],
-    *,
-    alone_keys: frozenset[str] = frozenset(),
-) -> tuple[Notice, ...]:
-    """Send one notice per quiet occasion: a worker's F1 and its PRs' F2_ci_done share it.
-
-    A fact whose earlier send is still unconfirmed travels alone, so its recovery can
-    never mark a fact the recovered message did not carry.
-    """
+def _coalesce_hechos(hechos: Sequence[Hecho]) -> tuple[Notice, ...]:
+    """Send one notice per quiet occasion: a worker's F1 and its PRs' F2_ci_done share it."""
     grouped: dict[tuple[str, str, str | None, str], list[Hecho]] = {}
     batches: list[list[Hecho]] = []
     for hecho in hechos:
@@ -267,7 +259,6 @@ def _coalesce_hechos(
             if hecho.kind in _CI_NOTICE_KINDS
             and hecho.target == "orchestrator"
             and hecho.session_id is not None
-            and hecho.fact_key not in alone_keys
             else None
         )
         if key is None:
@@ -300,6 +291,39 @@ def _fit_notices(notices: Sequence[Notice]) -> tuple[Notice, ...]:
             fitted.append(Notice(facts=tuple(chosen)))
             remaining = remaining[len(chosen) :]
     return tuple(fitted)
+
+
+def _split_by_recovery(
+    notices: Sequence[Notice],
+    recovery_cids: Mapping[str, str],
+) -> tuple[tuple[Notice, str | None], ...]:
+    """Split each notice by the client_message_id its facts were last sent under."""
+    batches: list[tuple[Notice, str | None]] = []
+    for notice in notices:
+        groups: dict[str | None, list[Hecho]] = {}
+        seen: list[str | None] = []
+        for hecho in notice.facts:
+            cid = recovery_cids.get(hecho.fact_key)
+            batch = groups.get(cid)
+            if batch is None:
+                batch = groups[cid] = []
+                seen.append(cid)
+            batch.append(hecho)
+        for cid in seen:
+            batches.append((Notice(facts=tuple(groups[cid])), cid))
+    return tuple(batches)
+
+
+def _plan_notices(
+    hechos: Sequence[Hecho],
+    recovery_cids: Mapping[str, str],
+) -> tuple[tuple[Notice, str | None], ...]:
+    """Plan one send per quiet occasion, per unconfirmed message, and per message cap."""
+    planned: list[tuple[Notice, str | None]] = []
+    for notice, cid in _split_by_recovery(_coalesce_hechos(hechos), recovery_cids):
+        for fitted in _fit_notices((notice,)):
+            planned.append((fitted, cid))
+    return tuple(planned)
 
 
 def _notice_text(notice: Notice) -> str:
@@ -1257,7 +1281,7 @@ def run_tick(
 
         # 5. Drop silenced and already-sent facts, then send one notice per quiet occasion
         pending_hechos: list[Hecho] = []
-        alone_keys: set[str] = set()
+        recovery_cids: dict[str, str] = {}
         for hecho in hechos:
             if silence.is_silenced(hecho.project_id):
                 record_event(
@@ -1274,12 +1298,13 @@ def run_tick(
             if prior and prior.get("status") == "sent":
                 continue
             if prior and prior.get("status") == "pending_send":
-                alone_keys.add(hecho.fact_key)
+                recovery_cids[hecho.fact_key] = str(
+                    prior.get("client_message_id")
+                    or fact_client_message_id(hecho.fact_key)
+                )
             pending_hechos.append(hecho)
 
-        for notice in _fit_notices(
-            _coalesce_hechos(pending_hechos, alone_keys=frozenset(alone_keys))
-        ):
+        for notice, recovery_cid in _plan_notices(pending_hechos, recovery_cids):
             pid = notice.project_id
             kind_label = notice.kind_label
             notice_key = notice.fact_key
@@ -1427,16 +1452,8 @@ def run_tick(
                 continue
 
             keys = tuple(hecho.fact_key for hecho in notice.facts)
-            pending = [
-                (key, state.sent_keys[key])
-                for key in keys
-                if state.sent_keys.get(key, {}).get("status") == "pending_send"
-            ]
-            if pending:
-                cid = str(
-                    pending[0][1].get("client_message_id")
-                    or fact_client_message_id(notice_key)
-                )
+            if recovery_cid is not None:
+                cid = recovery_cid
                 argv = guard.build_ao_send_argv(
                     resolved_ao,
                     orch.id,
@@ -1461,7 +1478,7 @@ def run_tick(
 
                 res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
                 if res.returncode == 0:
-                    for key, _ in pending:
+                    for key in keys:
                         state.sent_keys[key] = {
                             "status": "sent",
                             "updated_at": captured_str,
@@ -1506,11 +1523,19 @@ def run_tick(
                         "detail": detail.splitlines()[0],
                     }
                 )
-                failures = int(pending[0][1].get("recover_failures", 0)) + 1
-                for _, entry in pending:
-                    entry["recover_failures"] = failures
+                failures = (
+                    max(
+                        int(state.sent_keys.get(key, {}).get("recover_failures", 0))
+                        for key in keys
+                    )
+                    + 1
+                )
+                for key in keys:
+                    entry = state.sent_keys.get(key)
+                    if entry is not None:
+                        entry["recover_failures"] = failures
                 if _is_cid_not_found(res) or failures >= 2:
-                    for key, _ in pending:
+                    for key in keys:
                         state.sent_keys.pop(key, None)
                     state.save(state_path)
                 else:
