@@ -565,6 +565,45 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
 
         self.assertEqual([h.kind for h in detect(None, foto)], ["F2_pr_approved"])
 
+    def test_f2_ci_done_waits_for_a_worker_linked_only_by_its_review(self) -> None:
+        t0 = _ts("2026-11-22T12:00:00Z")
+        project = ProjectInfo(id="proj-rev", github_repo="gon0801/repo")
+        sessions = (
+            _session("proj-rev-1", "proj-rev", role="orchestrator", last_activity_at=t0),
+            _session(
+                "proj-rev-2",
+                "proj-rev",
+                role="worker",
+                status="pr_open",
+                activity="active",
+                last_activity_at=t0,
+                pr_numbers=(),
+            ),
+        )
+        reviews = (
+            ReviewSnapshot(
+                "proj-rev-2", "proj-rev", 60, "sha60", "run-1", "complete", "changes_requested", t0
+            ),
+        )
+        prev = _make_foto(
+            t0,
+            projects=(project,),
+            sessions=sessions,
+            reviews=reviews,
+            open_prs=(PrSnapshot("proj-rev", 60, "OPEN", "sha60", "pending", t0),),
+        )
+        curr = _make_foto(
+            t0 + timedelta(seconds=90),
+            projects=(project,),
+            sessions=sessions,
+            reviews=reviews,
+            open_prs=(PrSnapshot("proj-rev", 60, "OPEN", "sha60", "passing", t0),),
+        )
+
+        detection = detect_with_held(prev, curr)
+        self.assertEqual(detection.hechos, ())
+        self.assertEqual(detection.held_ci_prs, frozenset({("proj-rev", 60)}))
+
     def test_f3_review_cancelled_and_failed_open_vs_closed_pr(self) -> None:
         now = _ts("2026-11-22T12:10:00Z")
         projects = (ProjectInfo(id="proj-r", github_repo="gon0801/repo"),)

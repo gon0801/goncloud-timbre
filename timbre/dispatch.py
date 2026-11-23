@@ -249,8 +249,16 @@ class Notice:
         return "|".join(hecho.fact_key for hecho in self.facts)
 
 
-def _coalesce_hechos(hechos: Sequence[Hecho]) -> tuple[Notice, ...]:
-    """Send one notice per quiet occasion: a worker's F1 and its PRs' F2_ci_done share it."""
+def _coalesce_hechos(
+    hechos: Sequence[Hecho],
+    *,
+    alone_keys: frozenset[str] = frozenset(),
+) -> tuple[Notice, ...]:
+    """Send one notice per quiet occasion: a worker's F1 and its PRs' F2_ci_done share it.
+
+    A fact whose earlier send is still unconfirmed travels alone, so its recovery can
+    never mark a fact the recovered message did not carry.
+    """
     grouped: dict[tuple[str, str, str | None, str], list[Hecho]] = {}
     batches: list[list[Hecho]] = []
     for hecho in hechos:
@@ -259,6 +267,7 @@ def _coalesce_hechos(hechos: Sequence[Hecho]) -> tuple[Notice, ...]:
             if hecho.kind in _CI_NOTICE_KINDS
             and hecho.target == "orchestrator"
             and hecho.session_id is not None
+            and hecho.fact_key not in alone_keys
             else None
         )
         if key is None:
@@ -275,15 +284,37 @@ def _coalesce_hechos(hechos: Sequence[Hecho]) -> tuple[Notice, ...]:
     )
 
 
-def format_notice_message(notice: Notice) -> str:
-    """Format one coordinator nudge with [TIMBRE] prefix and <= 400 chars."""
+def _fit_notices(notices: Sequence[Notice]) -> tuple[Notice, ...]:
+    """Split a notice the message cap would truncate, so no fact is lost to the cut."""
+    fitted: list[Notice] = []
+    for notice in notices:
+        remaining = list(notice.facts)
+        while remaining:
+            chosen: list[Hecho] = []
+            for hecho in remaining:
+                if chosen and len(
+                    _notice_text(Notice(facts=tuple([*chosen, hecho])))
+                ) > ActionGuard.MAX_MESSAGE_LEN:
+                    break
+                chosen.append(hecho)
+            fitted.append(Notice(facts=tuple(chosen)))
+            remaining = remaining[len(chosen) :]
+    return tuple(fitted)
+
+
+def _notice_text(notice: Notice) -> str:
     if len(notice.facts) == 1:
         body = " ".join(notice.facts[0].summary.split())
     else:
         body = "; ".join(
             f"{hecho.kind}: {' '.join(hecho.summary.split())}" for hecho in notice.facts
         )
-    raw = f"{ActionGuard.MESSAGE_PREFIX}{notice.kind_label} ({notice.project_id}): {body}"
+    return f"{ActionGuard.MESSAGE_PREFIX}{notice.kind_label} ({notice.project_id}): {body}"
+
+
+def format_notice_message(notice: Notice) -> str:
+    """Format one coordinator nudge with [TIMBRE] prefix and <= 400 chars."""
+    raw = _notice_text(notice)
     if len(raw) <= ActionGuard.MAX_MESSAGE_LEN:
         return raw
     return raw[: ActionGuard.MAX_MESSAGE_LEN - 3] + "..."
@@ -1226,6 +1257,7 @@ def run_tick(
 
         # 5. Drop silenced and already-sent facts, then send one notice per quiet occasion
         pending_hechos: list[Hecho] = []
+        alone_keys: set[str] = set()
         for hecho in hechos:
             if silence.is_silenced(hecho.project_id):
                 record_event(
@@ -1241,9 +1273,13 @@ def run_tick(
             prior = state.sent_keys.get(hecho.fact_key)
             if prior and prior.get("status") == "sent":
                 continue
+            if prior and prior.get("status") == "pending_send":
+                alone_keys.add(hecho.fact_key)
             pending_hechos.append(hecho)
 
-        for notice in _coalesce_hechos(pending_hechos):
+        for notice in _fit_notices(
+            _coalesce_hechos(pending_hechos, alone_keys=frozenset(alone_keys))
+        ):
             pid = notice.project_id
             kind_label = notice.kind_label
             notice_key = notice.fact_key
@@ -1425,7 +1461,7 @@ def run_tick(
 
                 res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
                 if res.returncode == 0:
-                    for key in keys:
+                    for key, _ in pending:
                         state.sent_keys[key] = {
                             "status": "sent",
                             "updated_at": captured_str,
@@ -1474,7 +1510,7 @@ def run_tick(
                 for _, entry in pending:
                     entry["recover_failures"] = failures
                 if _is_cid_not_found(res) or failures >= 2:
-                    for key in keys:
+                    for key, _ in pending:
                         state.sent_keys.pop(key, None)
                     state.save(state_path)
                 else:

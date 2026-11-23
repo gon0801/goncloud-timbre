@@ -57,13 +57,18 @@ def _pr_owner_workers(
     project_id: str,
     pr_number: int,
 ) -> tuple[SessionSnapshot, ...]:
-    """Return the project's worker sessions that own this PR."""
+    """Return the project's worker sessions that own this PR, by PR link or by review."""
+    reviewing = {
+        review.session_id
+        for review in curr_foto.reviews
+        if review.project_id == project_id and review.pr_number == pr_number
+    }
     return tuple(
         session
         for session in curr_foto.sessions
         if session.project_id == project_id
         and session.role == "worker"
-        and pr_number in session.pr_numbers
+        and (pr_number in session.pr_numbers or session.id in reviewing)
     )
 
 

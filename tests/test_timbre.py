@@ -2346,6 +2346,261 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(r3.actions, ())
             self.assertEqual(len(world.send_calls), 1)
 
+    def test_recovering_a_pending_notice_does_not_mark_a_newer_fact_sent(self) -> None:
+        t0 = _utc(2026, 11, 22, 10, 0, 0)
+        head = "abcdef1234567890"
+        repo = "gon0801/repo-a"
+
+        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+            return run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: at,
+            )
+
+        def refuse_first_message(cmd: list[str]) -> CmdResult:
+            if "--recover-only" in cmd:
+                return CmdResult(0, "ok\n", "")
+            text = cmd[cmd.index("--message") + 1]
+            if "PR #10" in text:
+                return CmdResult(0, "ok\n", "")
+            return CmdResult(1, "", "daemon dropped the acknowledgement")
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0 - timedelta(minutes=1),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-a",
+                        project_id="proj-a",
+                        role="worker",
+                        status="pr_open",
+                        activity="idle",
+                        last_activity_at=t0,
+                        pr_numbers=[10],
+                    ),
+                ],
+                prs_by_repo={
+                    repo: [_pr_payload(10, head, status="IN_PROGRESS", conclusion="", updated_at=t0)]
+                },
+                on_send=refuse_first_message,
+            )
+            # The F1 notice reaches nothing the timbre could confirm: key stays pending_send
+            tick(world, state_dir, t0 + timedelta(seconds=150))
+            st = TimbreState.load(state_dir / "state.json")
+            f1_key = f"f1:proj-a:w-a:{format_utc_timestamp(t0)}"
+            self.assertEqual(st.sent_keys[f1_key]["status"], "pending_send")
+
+            # CI finishes in the next tick: the F2 must still reach the coordinator
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(seconds=200),
+                )
+            ]
+            tick(world, state_dir, t0 + timedelta(seconds=210))
+            messages = [
+                call[call.index("--message") + 1]
+                for call in world.send_calls
+                if "--message" in call
+            ]
+            self.assertTrue(any("PR #10" in message for message in messages))
+            f2_key = f"f2b:proj-a:pr10:{head}:passing"
+            st_after = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(st_after.sent_keys[f1_key]["status"], "sent")
+            self.assertEqual(st_after.sent_keys[f2_key]["status"], "sent")
+
+    def test_a_crowded_notice_splits_instead_of_losing_a_fact(self) -> None:
+        t0 = _utc(2026, 11, 22, 10, 0, 0)
+        head = "abcdef1234567890"
+        repo = "gon0801/repo-a"
+        numbers = tuple(range(10, 18))
+
+        def pr_payload(num: int, status: str, conclusion: str, updated_at: datetime) -> dict:
+            return _pr_payload(
+                num, head, status=status, conclusion=conclusion, updated_at=updated_at
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0 - timedelta(minutes=1),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-a",
+                        project_id="proj-a",
+                        role="worker",
+                        status="pr_open",
+                        activity="active",
+                        last_activity_at=t0,
+                        pr_numbers=list(numbers),
+                    ),
+                ],
+                prs_by_repo={
+                    repo: [
+                        pr_payload(num, "IN_PROGRESS", "", t0) for num in numbers
+                    ]
+                },
+            )
+            run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0,
+            )
+
+            world.sessions[1] = _make_ao_session_json(
+                session_id="w-a",
+                project_id="proj-a",
+                role="worker",
+                status="pr_open",
+                activity="idle",
+                last_activity_at=t0,
+                pr_numbers=list(numbers),
+            )
+            world.prs_by_repo[repo] = [
+                pr_payload(num, "COMPLETED", "SUCCESS", t0 + timedelta(seconds=150))
+                for num in numbers
+            ]
+            run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0 + timedelta(seconds=150),
+            )
+
+            messages = [
+                call[call.index("--message") + 1]
+                for call in world.send_calls
+                if "--message" in call
+            ]
+            self.assertGreater(len(messages), 1)
+            self.assertTrue(all(len(message) <= 400 for message in messages))
+            for num in numbers:
+                self.assertTrue(any(f"PR #{num}" in message for message in messages))
+            st = TimbreState.load(state_dir / "state.json")
+            for num in numbers:
+                self.assertEqual(
+                    st.sent_keys[f"f2b:proj-a:pr{num}:{head}:passing"]["status"], "sent"
+                )
+
+    def test_a_replaced_head_that_arrives_done_sounds_on_the_new_head(self) -> None:
+        t0 = _utc(2026, 11, 22, 10, 0, 0)
+        first_head = "1111111111111111"
+        second_head = "2222222222222222"
+        repo = "gon0801/repo-a"
+
+        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+            return run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: at,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0 - timedelta(minutes=5),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-a",
+                        project_id="proj-a",
+                        role="worker",
+                        status="pr_open",
+                        activity="active",
+                        last_activity_at=t0,
+                        pr_numbers=[10],
+                    ),
+                ],
+                prs_by_repo={
+                    repo: [
+                        _pr_payload(
+                            10, first_head, status="IN_PROGRESS", conclusion="", updated_at=t0
+                        )
+                    ]
+                },
+            )
+            tick(world, state_dir, t0)
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    first_head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(minutes=1),
+                )
+            ]
+            tick(world, state_dir, t0 + timedelta(minutes=1))
+
+            # The next head appears already green; the worker has been quiet since minute 1
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    second_head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(minutes=2),
+                )
+            ]
+            world.sessions[1] = _make_ao_session_json(
+                session_id="w-a",
+                project_id="proj-a",
+                role="worker",
+                status="pr_open",
+                activity="idle",
+                last_activity_at=t0 + timedelta(minutes=1),
+                pr_numbers=[10],
+            )
+            tick(world, state_dir, t0 + timedelta(minutes=3))
+
+            messages = [
+                call[call.index("--message") + 1]
+                for call in world.send_calls
+                if "--message" in call
+            ]
+            self.assertEqual(len(messages), 1)
+            self.assertIn(second_head[:8], messages[0])
+            self.assertNotIn(first_head[:8], messages[0])
+
     def test_corrupt_state_or_silence_fails_closed_without_sending_or_overwriting(self) -> None:
         from timbre.cli import EXIT_STATE_ERROR
 
