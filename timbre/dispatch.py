@@ -643,9 +643,13 @@ def _finalize_quota_backs(
     state: TimbreState,
     record_event: Callable[[dict[str, Any]], None],
     captured_str: str,
+    *,
+    only_projects: frozenset[str] | None = None,
 ) -> None:
     """Clear a wait once its quota-back notice was actually delivered."""
     for pid, wait in list(state.quota_wait.items()):
+        if only_projects is not None and pid not in only_projects:
+            continue
         key = f"qback:{pid}:{wait.source_turn_id}"
         if state.sent_keys.get(key, {}).get("status") != "sent":
             continue
@@ -734,6 +738,90 @@ def _merge_last_foto(
         gh_errors=curr_foto.gh_errors,
         failed_gh_repos=curr_foto.failed_gh_repos,
     )
+
+
+def _retry_pending_david_alerts(
+    *,
+    state: TimbreState,
+    state_path: Path,
+    notifier: Notifier,
+    now_dt: datetime,
+    config: TickConfig,
+    record_event: Callable[[dict[str, Any]], None],
+    skip_kinds: frozenset[str] = frozenset(),
+    only_kinds: frozenset[str] | None = None,
+    blocked_pids: frozenset[str] = frozenset(),
+) -> bool:
+    """Retry queued David alerts, optionally split by kind and quota-blocked project."""
+    if config.dry_run or not state.pending_david_alerts:
+        return False
+    remaining: list[dict[str, Any]] = []
+    changed = False
+    for item in state.pending_david_alerts:
+        item_pid = item.get("project_id")
+        kind = item.get("kind")
+        if (
+            config.only_projects is not None
+            and isinstance(item_pid, str)
+            and item_pid not in config.only_projects
+        ):
+            remaining.append(item)
+            continue
+        if kind in skip_kinds:
+            remaining.append(item)
+            continue
+        if only_kinds is not None and kind not in only_kinds:
+            remaining.append(item)
+            continue
+        fk = str(item.get("fact_key", ""))
+        text = str(item.get("text", ""))
+        if not fk or not text:
+            changed = True
+            continue
+        if isinstance(item_pid, str) and item_pid in blocked_pids:
+            changed = True
+            record_event(
+                {
+                    "ts": format_utc_timestamp(now_dt),
+                    "event": "david_alert_dropped_quota_wait",
+                    "fact_key": fk,
+                    "project_id": item_pid,
+                    "kind": kind,
+                }
+            )
+            continue
+        res = notifier(text)
+        if res.ok:
+            state.sent_keys[fk] = {
+                "status": "sent",
+                "updated_at": format_utc_timestamp(now_dt),
+                "target": "david",
+                "kind": kind or "retry",
+            }
+            changed = True
+            record_event(
+                {
+                    "ts": format_utc_timestamp(now_dt),
+                    "event": "david_retry_sent",
+                    "fact_key": fk,
+                    "project_id": item_pid,
+                }
+            )
+        else:
+            remaining.append(item)
+            record_event(
+                {
+                    "ts": format_utc_timestamp(now_dt),
+                    "event": "david_retry_failed",
+                    "fact_key": fk,
+                    "project_id": item_pid,
+                    "detail": res.detail,
+                }
+            )
+    if changed:
+        state.pending_david_alerts = remaining
+        state.save(state_path)
+    return changed
 
 
 def run_tick(
@@ -837,71 +925,16 @@ def run_tick(
 
         prev_foto = load_last_foto(last_foto_path)
 
-        # 1. Retry pending David alerts from prior failed notifications
-        if not config.dry_run and state.pending_david_alerts:
-            remaining: list[dict[str, Any]] = []
-            changed = False
-            for item in state.pending_david_alerts:
-                item_pid = item.get("project_id")
-                if (
-                    config.only_projects is not None
-                    and item_pid is not None
-                    and item_pid not in config.only_projects
-                ):
-                    remaining.append(item)
-                    continue
-                fk = str(item.get("fact_key", ""))
-                text = str(item.get("text", ""))
-                if not fk or not text:
-                    changed = True
-                    continue
-                if (
-                    isinstance(item_pid, str)
-                    and item_pid in state.quota_wait
-                    and item.get("kind") == "F5_stalled_2h"
-                ):
-                    changed = True
-                    record_event(
-                        {
-                            "ts": format_utc_timestamp(now_dt),
-                            "event": "david_alert_dropped_quota_wait",
-                            "fact_key": fk,
-                            "project_id": item_pid,
-                            "kind": "F5_stalled_2h",
-                        }
-                    )
-                    continue
-                res = active_notifier(text)
-                if res.ok:
-                    state.sent_keys[fk] = {
-                        "status": "sent",
-                        "updated_at": format_utc_timestamp(now_dt),
-                        "target": "david",
-                        "kind": item.get("kind", "retry"),
-                    }
-                    changed = True
-                    record_event(
-                        {
-                            "ts": format_utc_timestamp(now_dt),
-                            "event": "david_retry_sent",
-                            "fact_key": fk,
-                            "project_id": item.get("project_id"),
-                        }
-                    )
-                else:
-                    remaining.append(item)
-                    record_event(
-                        {
-                            "ts": format_utc_timestamp(now_dt),
-                            "event": "david_retry_failed",
-                            "fact_key": fk,
-                            "project_id": item.get("project_id"),
-                            "detail": res.detail,
-                        }
-                    )
-            if changed:
-                state.pending_david_alerts = remaining
-                state.save(state_path)
+        # 1. Retry non-F5 pending David alerts; F5 waits until the quota state is known
+        _retry_pending_david_alerts(
+            state=state,
+            state_path=state_path,
+            notifier=active_notifier,
+            now_dt=now_dt,
+            config=config,
+            record_event=record_event,
+            skip_kinds=frozenset({"F5_stalled_2h"}),
+        )
 
         # 2. Read current Foto
         outcome = read_foto(
@@ -1001,6 +1034,17 @@ def run_tick(
             config=config,
             record_event=record_event,
             silence=silence,
+        )
+
+        _retry_pending_david_alerts(
+            state=state,
+            state_path=state_path,
+            notifier=active_notifier,
+            now_dt=now_dt,
+            config=config,
+            record_event=record_event,
+            only_kinds=frozenset({"F5_stalled_2h"}),
+            blocked_pids=frozenset(blocked_pids),
         )
 
         # 4. Wake confirmation: only a turn that started after the notice and completed
@@ -1471,7 +1515,12 @@ def run_tick(
                     deferred_ci_prs.add(ci_pr)
 
         if not config.dry_run:
-            _finalize_quota_backs(state, record_event, captured_str)
+            _finalize_quota_backs(
+                state,
+                record_event,
+                captured_str,
+                only_projects=config.only_projects,
+            )
             merged_foto = _merge_last_foto(
                 prev_foto,
                 curr_foto,

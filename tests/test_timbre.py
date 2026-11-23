@@ -2604,7 +2604,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 any(a["event"] == "wake_confirmed" for a in final_tick.actions)
             )
 
-    def test_pending_f5_is_dropped_during_quota_wait_but_f4_still_goes(self) -> None:
+    def test_pending_f5_is_dropped_when_quota_appears_in_the_same_tick(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 23, 10, 18, 17)
@@ -2626,19 +2626,6 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                         "project_id": "proj-q",
                     },
                 ],
-                quota_wait={
-                    "proj-q": QuotaWait(
-                        since=now,
-                        source_session_id="w-q",
-                        source_turn_id="turn-old",
-                        resume_at=_utc(2026, 11, 23, 12, 28, 24),
-                        next_check=_utc(2026, 11, 23, 12, 28, 24),
-                        tz_label="UTC+8",
-                        error_excerpt="quota",
-                        david_notified_at=now,
-                        seen_turn_ids=["turn-old"],
-                    )
-                },
             )
             state.save(state_dir / "state.json")
             world = FakeAoWorld(
@@ -2662,7 +2649,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 turns_by_session={
                     "w-q": [
                         _turn(
-                            "turn-old",
+                            "turn-new",
                             "failed",
                             _utc(2026, 11, 23, 10, 14, 0),
                             failed_at,
@@ -2680,12 +2667,16 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 ao_bin="ao",
                 now=lambda: now,
             )
-            self.assertEqual(notifier.messages, ["F4 pendiente"])
+            self.assertEqual(len(notifier.messages), 2)
+            self.assertEqual(notifier.messages[0], "F4 pendiente")
+            self.assertIn("Se acabó la cuota", notifier.messages[1])
+            self.assertNotIn("F5 pendiente", notifier.messages)
             self.assertTrue(
                 any(a["event"] == "david_alert_dropped_quota_wait" for a in report.actions)
             )
             saved = TimbreState.load(state_dir / "state.json")
             self.assertEqual(saved.pending_david_alerts, [])
+            self.assertEqual(saved.quota_wait["proj-q"].seen_turn_ids, ["turn-new"])
 
     def test_only_project_filter_does_not_touch_other_projects(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -2740,6 +2731,56 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             )
             self.assertEqual(notifier.messages, [])
             self.assertEqual(TimbreState.load(state_dir / "state.json").quota_wait, {})
+
+    def test_only_project_filter_leaves_other_waits_unfinalized(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            now = _utc(2026, 11, 23, 10, 19, 1)
+            state = TimbreState(
+                sent_keys={
+                    "qback:proj-b:turn-b": {
+                        "status": "sent",
+                        "updated_at": format_utc_timestamp(now),
+                    }
+                },
+                quota_wait={
+                    "proj-b": QuotaWait(
+                        since=now,
+                        source_session_id="w-b",
+                        source_turn_id="turn-b",
+                        resume_at=None,
+                        next_check=_utc(2026, 11, 23, 10, 34, 0),
+                        tz_label="sin hora",
+                        error_excerpt="quota",
+                        seen_turn_ids=["turn-b"],
+                    )
+                },
+            )
+            state.save(state_dir / "state.json")
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=now,
+                    )
+                ],
+            )
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                config=TickConfig(only_projects=frozenset({"proj-a"})),
+                now=lambda: now,
+            )
+            saved = TimbreState.load(state_dir / "state.json")
+            self.assertIn("proj-b", saved.quota_wait)
+            self.assertEqual(saved.ignored_failed_turns, {})
 
     def test_quota_without_reset_time_probes_every_15_minutes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
