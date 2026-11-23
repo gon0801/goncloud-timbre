@@ -317,6 +317,70 @@ def _parse_entry_timestamp(entry: Mapping[str, Any]) -> datetime | None:
 
 
 @dataclass
+class QuotaWait:
+    """A project held while its provider quota is exhausted."""
+
+    since: datetime
+    source_session_id: str
+    source_turn_id: str
+    resume_at: datetime | None
+    next_check: datetime
+    tz_label: str
+    error_excerpt: str
+    david_notified_at: datetime | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "since": format_utc_timestamp(self.since),
+            "source_session_id": self.source_session_id,
+            "source_turn_id": self.source_turn_id,
+            "resume_at": (
+                format_utc_timestamp(self.resume_at) if self.resume_at is not None else None
+            ),
+            "next_check": format_utc_timestamp(self.next_check),
+            "tz_label": self.tz_label,
+            "error_excerpt": self.error_excerpt,
+            "david_notified_at": (
+                format_utc_timestamp(self.david_notified_at)
+                if self.david_notified_at is not None
+                else None
+            ),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> QuotaWait | None:
+        try:
+            since = parse_utc_timestamp(str(data["since"]))
+            next_check = parse_utc_timestamp(str(data["next_check"]))
+        except (KeyError, ValueError):
+            return None
+        resume_raw = data.get("resume_at")
+        resume_at: datetime | None = None
+        if isinstance(resume_raw, str):
+            try:
+                resume_at = parse_utc_timestamp(resume_raw)
+            except ValueError:
+                resume_at = None
+        notified_raw = data.get("david_notified_at")
+        notified_at: datetime | None = None
+        if isinstance(notified_raw, str):
+            try:
+                notified_at = parse_utc_timestamp(notified_raw)
+            except ValueError:
+                notified_at = None
+        return cls(
+            since=since,
+            source_session_id=str(data.get("source_session_id", "")),
+            source_turn_id=str(data.get("source_turn_id", "")),
+            resume_at=resume_at,
+            next_check=next_check,
+            tz_label=str(data.get("tz_label", "")),
+            error_excerpt=str(data.get("error_excerpt", "")),
+            david_notified_at=notified_at,
+        )
+
+
+@dataclass
 class TimbreState:
     version: int = STATE_VERSION
     sent_keys: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -324,6 +388,8 @@ class TimbreState:
     last_alert_check: dict[str, dict[str, Any]] = field(default_factory=dict)
     unanswered_streak: dict[str, int] = field(default_factory=dict)
     pending_david_alerts: list[dict[str, Any]] = field(default_factory=list)
+    quota_wait: dict[str, QuotaWait] = field(default_factory=dict)
+    ignored_failed_turns: dict[str, list[str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -333,6 +399,10 @@ class TimbreState:
             "last_alert_check": self.last_alert_check,
             "unanswered_streak": self.unanswered_streak,
             "pending_david_alerts": self.pending_david_alerts,
+            "quota_wait": {pid: wait.to_dict() for pid, wait in self.quota_wait.items()},
+            "ignored_failed_turns": {
+                pid: list(ids) for pid, ids in self.ignored_failed_turns.items()
+            },
         }
 
     @classmethod
@@ -375,6 +445,22 @@ class TimbreState:
                 if isinstance(item, Mapping):
                     pending_david_alerts.append(dict(item))
 
+        quota_wait: dict[str, QuotaWait] = {}
+        quota_raw = data.get("quota_wait")
+        if isinstance(quota_raw, Mapping):
+            for pid, item in quota_raw.items():
+                if isinstance(pid, str) and isinstance(item, Mapping):
+                    parsed_wait = QuotaWait.from_dict(item)
+                    if parsed_wait is not None:
+                        quota_wait[pid] = parsed_wait
+
+        ignored_failed_turns: dict[str, list[str]] = {}
+        ignored_raw = data.get("ignored_failed_turns")
+        if isinstance(ignored_raw, Mapping):
+            for pid, ids in ignored_raw.items():
+                if isinstance(pid, str) and isinstance(ids, list):
+                    ignored_failed_turns[pid] = [i for i in ids if isinstance(i, str)]
+
         return cls(
             version=STATE_VERSION,
             sent_keys=sent_keys,
@@ -382,6 +468,8 @@ class TimbreState:
             last_alert_check=last_alert_check,
             unanswered_streak=unanswered_streak,
             pending_david_alerts=pending_david_alerts,
+            quota_wait=quota_wait,
+            ignored_failed_turns=ignored_failed_turns,
         )
 
     @classmethod
@@ -427,6 +515,10 @@ class TimbreState:
             if recent:
                 kept_hourly[pid] = recent
         self.hourly_sends = kept_hourly
+
+        self.ignored_failed_turns = {
+            pid: ids[-5:] for pid, ids in self.ignored_failed_turns.items() if ids
+        }
 
 
 @dataclass

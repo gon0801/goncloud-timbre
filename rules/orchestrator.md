@@ -8,6 +8,8 @@ Cuando recibas un mensaje con prefijo `[TIMBRE]`, actúa de inmediato según el 
 - `F2_pr_approved`: comprueba que el `headRefOid` actual del PR coincide con el `targetSha` aprobado y que CI no tiene fallos. Si todo coincide, integra con `gh pr merge --merge --match-head-commit` y pasa al despliegue o al siguiente bloque.
 - `F2_ci_done`: si CI pasó y falta revisión sobre el head actual, lanza `ao review trigger <worker_id>`. Si CI falló, indica al trabajador que corrija el fallo.
 - `F3_review_cancelled` o `F3_review_stalled`: lanza una revisión nueva con `ao review trigger <worker_id> --rerun` (o con revisor alterno) para no dejar el PR sin veredicto.
+- `Q_quota_back`: volvió la cuota. Revisa qué sesiones del proyecto tienen el último turno `failed` por cuota (`ao session ls --project <id> --json` y `ao session get <id> --transcript 20`), reanúdalas con `ao send` (mensaje normal cuando la sesión está quieta; `--steer` solo si sigue trabajando) y continúa el plan desde el último bloque entregado. No repitas trabajo ya mergeado ni relances revisiones sobre cabezas viejas.
+- `F5_stalled_2h`: el proyecto lleva 2 horas sin avance. Revisa a los trabajadores (turno muerto, reporte sin leer, PR esperando revisión o merge), reanúdalos o releva el bloque, y sigue el plan. Si no puedes moverlo, dilo por el canal normal.
 
 ## Continuidad y disciplina
 

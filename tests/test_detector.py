@@ -702,7 +702,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             (),
         )
 
-        # At last_move + 7200s -> 1 F5_stalled_2h for david
+        # At last_move + 7200s -> F5 for David and for the orchestrator
         hechos = detect(
             None,
             _make_foto(
@@ -712,11 +712,37 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 open_prs=open_prs,
             ),
         )
-        self.assertEqual(len(hechos), 1)
-        self.assertEqual(hechos[0].kind, "F5_stalled_2h")
-        self.assertEqual(hechos[0].target, "david")
-        self.assertEqual(hechos[0].orchestrator_id, "proj-f5-1")
-        self.assertEqual(hechos[0].fact_key, "f5:proj-f5:2026-11-22T10:30:00Z")
+        self.assertEqual(len(hechos), 2)
+        self.assertEqual([h.kind for h in hechos], ["F5_stalled_2h", "F5_stalled_2h"])
+        self.assertEqual([h.target for h in hechos], ["david", "orchestrator"])
+        self.assertEqual(
+            [h.fact_key for h in hechos],
+            [
+                "f5:proj-f5:2026-11-22T10:30:00Z:0",
+                "f5o:proj-f5:2026-11-22T10:30:00Z:0",
+            ],
+        )
+        self.assertTrue(all(h.orchestrator_id == "proj-f5-1" for h in hechos))
+        self.assertIn("revisa trabajadores y sigue el plan", hechos[1].summary)
+
+        # At last_move + 4h the F5 pair repeats in a new 2h bucket
+        hechos_4h = detect(
+            None,
+            _make_foto(
+                pr_ts + timedelta(hours=4),
+                projects=projects,
+                sessions=sessions,
+                open_prs=open_prs,
+            ),
+        )
+        self.assertEqual(len(hechos_4h), 2)
+        self.assertEqual(
+            [h.fact_key for h in hechos_4h],
+            [
+                "f5:proj-f5:2026-11-22T10:30:00Z:1",
+                "f5o:proj-f5:2026-11-22T10:30:00Z:1",
+            ],
+        )
 
         # Without pending work -> 0 hechos even after 5 hours
         self.assertEqual(
@@ -861,9 +887,12 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 ),
             ),
         )
-        self.assertEqual(len(hechos), 1)
+        self.assertEqual(len(hechos), 2)
         self.assertEqual(hechos[0].kind, "F5_stalled_2h")
-        self.assertEqual(hechos[0].fact_key, "f5:goncloud-orbit:2026-11-22T10:30:00Z")
+        self.assertEqual(hechos[0].target, "david")
+        self.assertEqual(hechos[0].fact_key, "f5:goncloud-orbit:2026-11-22T10:30:00Z:0")
+        self.assertEqual(hechos[1].target, "orchestrator")
+        self.assertEqual(hechos[1].fact_key, "f5o:goncloud-orbit:2026-11-22T10:30:00Z:0")
 
     def test_f2_pr_approved_blocked_when_ci_state_unknown(self) -> None:
         now = _ts("2026-11-22T12:00:00Z")

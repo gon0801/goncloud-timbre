@@ -229,17 +229,35 @@ def detect(
             last_move = max(timestamps)
             stalled_seconds = (curr_foto.captured_at - last_move).total_seconds()
             if stalled_seconds >= config.project_stalled_seconds:
+                stalled_bucket = max(
+                    0, int(stalled_seconds // config.project_stalled_seconds) - 1
+                )
+                last_move_str = format_utc_timestamp(last_move)
                 emitted.append(
                     Hecho(
                         kind="F5_stalled_2h",
                         project_id=pid,
                         target="david",
                         orchestrator_id=orch.id,
-                        fact_key=f"f5:{pid}:{format_utc_timestamp(last_move)}",
+                        fact_key=f"f5:{pid}:{last_move_str}:{stalled_bucket}",
                         detected_at=curr_foto.captured_at,
                         summary=(
                             f"project {pid} stalled for {int(stalled_seconds)}s "
                             f"with pending work"
+                        ),
+                    )
+                )
+                emitted.append(
+                    Hecho(
+                        kind="F5_stalled_2h",
+                        project_id=pid,
+                        target="orchestrator",
+                        orchestrator_id=orch.id,
+                        fact_key=f"f5o:{pid}:{last_move_str}:{stalled_bucket}",
+                        detected_at=curr_foto.captured_at,
+                        summary=(
+                            "2 h sin avance: revisa trabajadores y sigue el plan "
+                            f"(sin movimiento desde {last_move_str})"
                         ),
                     )
                 )
