@@ -54,6 +54,10 @@ POST_CRASH_PR_GRACE_SECONDS = 86400.0
 TURN_TRANSCRIPT_ENTRIES = 20
 TURN_TRANSCRIPT_CAP = 200
 _FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed"})
+_NO_TRANSCRIPT_MARKERS: tuple[str, ...] = (
+    "no durable transcript",
+    "terminal ui",
+)
 
 _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b")
 _GITHUB_SSH_RE = re.compile(
@@ -604,7 +608,10 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
         return "session get payload is missing the 'transcript' object"
     raw_turns = transcript.get("turns")
     if raw_turns is None:
-        return None
+        raw_entries = transcript.get("entries")
+        if isinstance(raw_entries, list) and not raw_entries:
+            return None
+        return "missing required field 'turns'"
     if not isinstance(raw_turns, list):
         return "field 'turns' must be a list"
 
@@ -919,10 +926,16 @@ def read_foto(
         if turn_res.returncode != 0:
             if _is_daemon_unreachable(turn_res):
                 return DaemonOffline(reason=_format_cmd_error(turn_res))
-            # Sessions without a durable transcript (for example a Terminal UI session)
-            # exit non-zero; leave the turn unknown instead of blinding the whole tick.
-            enriched_sessions.append(session)
-            continue
+            combined = f"{turn_res.stderr}\n{turn_res.stdout}".lower()
+            if any(marker in combined for marker in _NO_TRANSCRIPT_MARKERS):
+                # A Terminal UI session has no durable transcript; leave the turn unknown.
+                enriched_sessions.append(session)
+                continue
+            return CliContractError(
+                ao_version=ao_version,
+                command=turn_cmd,
+                detail=_format_cmd_error(turn_res),
+            )
         turn_payload, json_err = _parse_json(turn_res.stdout)
         if json_err is not None:
             return CliContractError(

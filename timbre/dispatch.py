@@ -397,9 +397,9 @@ def _quota_failure_candidates(
     foto: Foto,
     state: TimbreState,
     captured_at: datetime,
-) -> dict[str, tuple[SessionSnapshot, TurnSnapshot]]:
-    """Return the newest failed-quota turn per project, ignoring answered or stale turns."""
-    candidates: dict[str, tuple[SessionSnapshot, TurnSnapshot]] = {}
+) -> dict[str, list[tuple[SessionSnapshot, TurnSnapshot]]]:
+    """Return every unanswered failed-quota turn per project, newest first."""
+    candidates: dict[str, list[tuple[SessionSnapshot, TurnSnapshot]]] = {}
     for session in foto.sessions:
         if session.is_terminated or not session.project_id:
             continue
@@ -412,12 +412,9 @@ def _quota_failure_candidates(
             continue
         if turn.id in state.ignored_failed_turns.get(session.project_id, ()):
             continue
-        current = candidates.get(session.project_id)
-        if current is None or (turn.started_at, turn.id) > (
-            current[1].started_at,
-            current[1].id,
-        ):
-            candidates[session.project_id] = (session, turn)
+        candidates.setdefault(session.project_id, []).append((session, turn))
+    for items in candidates.values():
+        items.sort(key=lambda item: (item[1].started_at, item[1].id), reverse=True)
     return candidates
 
 
@@ -451,9 +448,13 @@ def _apply_quota_waits(
     quota_back: list[Hecho] = []
     captured_str = format_utc_timestamp(captured_at)
 
-    for pid, (session, turn) in _quota_failure_candidates(
+    for pid, failures in _quota_failure_candidates(
         curr_foto, state, captured_at
     ).items():
+        if config.only_projects is not None and pid not in config.only_projects:
+            continue
+        session, turn = failures[0]
+        seen_turn_ids = [item[1].id for item in failures]
         failed_at = turn.completed_at or turn.started_at
         resume_at = parse_quota_resume(turn.error, failed_at=failed_at)
         wait = state.quota_wait.get(pid)
@@ -469,6 +470,7 @@ def _apply_quota_waits(
                 next_check=max(next_check, captured_at),
                 tz_label=QUOTA_TEXT_TZ_LABEL if resume_at is not None else "sin hora",
                 error_excerpt=(turn.error or "")[:200],
+                seen_turn_ids=seen_turn_ids,
             )
             state.quota_wait[pid] = wait
             state.unanswered_streak[pid] = 0
@@ -538,31 +540,39 @@ def _apply_quota_waits(
                             "detail": res.detail,
                         }
                     )
-        elif turn.id != wait.source_turn_id:
-            wait.source_session_id = session.id
-            wait.source_turn_id = turn.id
-            wait.resume_at = resume_at
-            next_check = resume_at if resume_at is not None else failed_at + QUOTA_RETRY_NO_TIME
-            wait.next_check = max(next_check, captured_at)
-            wait.tz_label = QUOTA_TEXT_TZ_LABEL if resume_at is not None else "sin hora"
-            wait.error_excerpt = (turn.error or "")[:200]
-            state.last_alert_check.pop(pid, None)
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "quota_wait_update",
-                    "project_id": pid,
-                    "session_id": session.id,
-                    "turn_id": turn.id,
-                    "resume_at": (
-                        format_utc_timestamp(resume_at) if resume_at is not None else None
-                    ),
-                    "tz": wait.tz_label,
-                }
-            )
+        else:
+            for turn_id in seen_turn_ids:
+                if turn_id not in wait.seen_turn_ids:
+                    wait.seen_turn_ids.append(turn_id)
+            if turn.id != wait.source_turn_id:
+                wait.source_session_id = session.id
+                wait.source_turn_id = turn.id
+                wait.resume_at = resume_at
+                next_check = (
+                    resume_at if resume_at is not None else failed_at + QUOTA_RETRY_NO_TIME
+                )
+                wait.next_check = max(next_check, captured_at)
+                wait.tz_label = QUOTA_TEXT_TZ_LABEL if resume_at is not None else "sin hora"
+                wait.error_excerpt = (turn.error or "")[:200]
+                state.last_alert_check.pop(pid, None)
+                record_event(
+                    {
+                        "ts": captured_str,
+                        "event": "quota_wait_update",
+                        "project_id": pid,
+                        "session_id": session.id,
+                        "turn_id": turn.id,
+                        "resume_at": (
+                            format_utc_timestamp(resume_at) if resume_at is not None else None
+                        ),
+                        "tz": wait.tz_label,
+                    }
+                )
         blocked.add(pid)
 
     for pid in list(state.quota_wait):
+        if config.only_projects is not None and pid not in config.only_projects:
+            continue
         wait = state.quota_wait[pid]
         blocked.add(pid)
         if config.dry_run:
@@ -640,9 +650,10 @@ def _finalize_quota_backs(
         if state.sent_keys.get(key, {}).get("status") != "sent":
             continue
         ids = state.ignored_failed_turns.get(pid, [])
-        if wait.source_turn_id not in ids:
-            ids.append(wait.source_turn_id)
-        state.ignored_failed_turns[pid] = ids[-5:]
+        for turn_id in (*wait.seen_turn_ids, wait.source_turn_id):
+            if turn_id and turn_id not in ids:
+                ids.append(turn_id)
+        state.ignored_failed_turns[pid] = ids
         del state.quota_wait[pid]
         record_event(
             {
@@ -843,6 +854,22 @@ def run_tick(
                 text = str(item.get("text", ""))
                 if not fk or not text:
                     changed = True
+                    continue
+                if (
+                    isinstance(item_pid, str)
+                    and item_pid in state.quota_wait
+                    and item.get("kind") == "F5_stalled_2h"
+                ):
+                    changed = True
+                    record_event(
+                        {
+                            "ts": format_utc_timestamp(now_dt),
+                            "event": "david_alert_dropped_quota_wait",
+                            "fact_key": fk,
+                            "project_id": item_pid,
+                            "kind": "F5_stalled_2h",
+                        }
+                    )
                     continue
                 res = active_notifier(text)
                 if res.ok:

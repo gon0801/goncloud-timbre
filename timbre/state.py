@@ -328,6 +328,7 @@ class QuotaWait:
     tz_label: str
     error_excerpt: str
     david_notified_at: datetime | None = None
+    seen_turn_ids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -345,6 +346,7 @@ class QuotaWait:
                 if self.david_notified_at is not None
                 else None
             ),
+            "seen_turn_ids": list(self.seen_turn_ids),
         }
 
     @classmethod
@@ -368,15 +370,25 @@ class QuotaWait:
                 notified_at = parse_utc_timestamp(notified_raw)
             except ValueError:
                 notified_at = None
+        source_turn_id = str(data.get("source_turn_id", ""))
+        seen_raw = data.get("seen_turn_ids")
+        seen_turn_ids = (
+            [i for i in seen_raw if isinstance(i, str)]
+            if isinstance(seen_raw, list)
+            else []
+        )
+        if not seen_turn_ids and source_turn_id:
+            seen_turn_ids = [source_turn_id]
         return cls(
             since=since,
             source_session_id=str(data.get("source_session_id", "")),
-            source_turn_id=str(data.get("source_turn_id", "")),
+            source_turn_id=source_turn_id,
             resume_at=resume_at,
             next_check=next_check,
             tz_label=str(data.get("tz_label", "")),
             error_excerpt=str(data.get("error_excerpt", "")),
             david_notified_at=notified_at,
+            seen_turn_ids=seen_turn_ids,
         )
 
 
@@ -515,10 +527,6 @@ class TimbreState:
             if recent:
                 kept_hourly[pid] = recent
         self.hourly_sends = kept_hourly
-
-        self.ignored_failed_turns = {
-            pid: ids[-5:] for pid, ids in self.ignored_failed_turns.items() if ids
-        }
 
 
 @dataclass

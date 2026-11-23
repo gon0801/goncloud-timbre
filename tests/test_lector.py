@@ -1967,6 +1967,38 @@ class TestTurnReading(unittest.TestCase):
         self.assertIsInstance(outcome, FotoOk)
         self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
+    def test_cli_drift_on_session_get_fails_closed(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(returncode=2, stdout="", stderr="unknown option '--cap'")
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, CliContractError)
+
+    def test_missing_turns_is_drift_unless_the_transcript_is_empty(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps({"transcript": {"entries": [{"kind": "message"}]}}),
+            stderr="",
+        )
+        drift = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(drift, CliContractError)
+
+        empty_responses = self._base_responses(self._session())
+        empty_responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps({"transcript": {"entries": []}}),
+            stderr="",
+        )
+        empty = read_foto(runner=FakeRunner(empty_responses), ao_bin="/bin/ao")
+        self.assertIsInstance(empty, FotoOk)
+        self.assertIsNone(empty.foto.sessions[0].last_turn)
+
 
 if __name__ == "__main__":
     unittest.main()
