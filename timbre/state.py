@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 import time
 from typing import Any
+import uuid
 
 from timbre.models import Foto, format_utc_timestamp, parse_utc_timestamp
 
@@ -20,6 +21,15 @@ SILENCE_VERSION = 1
 SENT_KEY_TTL_DAYS = 7
 HOURLY_WINDOW_MINUTES = 60
 DEFAULT_LOCK_STALE_SECONDS = 300.0
+
+
+class StateCorruptionError(RuntimeError):
+    """Raised when a persisted state or silence JSON file exists but cannot be parsed safely."""
+
+    def __init__(self, path: Path, detail: str) -> None:
+        self.path = path
+        self.detail = detail
+        super().__init__(f"corrupt state file {path}: {detail}")
 
 
 def default_state_dir(
@@ -114,24 +124,30 @@ class PidLock:
         path: Path,
         *,
         stale_seconds: float = DEFAULT_LOCK_STALE_SECONDS,
+        reclaim_stale_seconds: float = 10.0,
         is_pid_alive: Callable[[int], bool | None] | None = None,
     ) -> None:
         self.path = path
         self.stale_seconds = stale_seconds
+        self.reclaim_stale_seconds = reclaim_stale_seconds
         self._is_pid_alive = _default_is_pid_alive if is_pid_alive is None else is_pid_alive
+        self._token: str = uuid.uuid4().hex
+        self._owner_payload: str = ""
         self.acquired: bool = False
 
     def _try_create(self) -> bool:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        payload = f"{os.getpid()}:{self._token}\n"
         try:
             fd = os.open(str(self.path), flags, 0o644)
         except FileExistsError:
             return False
         try:
-            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+            os.write(fd, payload.encode("ascii"))
         finally:
             os.close(fd)
+        self._owner_payload = payload
         return True
 
     def _existing_lock_is_stale(self) -> bool:
@@ -144,7 +160,7 @@ class PidLock:
 
         pid: int | None = None
         if raw:
-            first_token = raw.splitlines()[0].strip()
+            first_token = raw.splitlines()[0].strip().split(":", 1)[0].strip()
             try:
                 pid = int(first_token)
             except ValueError:
@@ -163,22 +179,80 @@ class PidLock:
             return False
         return age > self.stale_seconds
 
+    def _acquire_reclaim_mutex(self) -> Path | None:
+        reclaim_path = self.path.with_name(f"{self.path.name}.reclaim")
+        reclaim_path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        payload = f"{os.getpid()}:{self._token}\n"
+
+        for attempt in range(2):
+            try:
+                fd = os.open(str(reclaim_path), flags, 0o644)
+            except FileExistsError:
+                if attempt == 1:
+                    return None
+                try:
+                    age = time.time() - reclaim_path.stat().st_mtime
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return None
+                if age <= self.reclaim_stale_seconds:
+                    return None
+                try:
+                    reclaim_path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return None
+                continue
+            try:
+                os.write(fd, payload.encode("ascii"))
+            finally:
+                os.close(fd)
+            return reclaim_path
+        return None
+
+    def _release_reclaim_mutex(self, reclaim_path: Path) -> None:
+        expected = f"{os.getpid()}:{self._token}\n"
+        try:
+            current = reclaim_path.read_text(encoding="utf-8")
+        except OSError:
+            return
+        if current == expected:
+            try:
+                reclaim_path.unlink()
+            except FileNotFoundError:
+                pass
+
     def acquire(self) -> bool:
         if self._try_create():
             self.acquired = True
             return True
 
-        if self._existing_lock_is_stale():
-            try:
-                self.path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                self.acquired = False
-                return False
-            if self._try_create():
-                self.acquired = True
-                return True
+        if not self._existing_lock_is_stale():
+            self.acquired = False
+            return False
+
+        reclaim_path = self._acquire_reclaim_mutex()
+        if reclaim_path is None:
+            self.acquired = False
+            return False
+
+        try:
+            if self._existing_lock_is_stale():
+                try:
+                    self.path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    self.acquired = False
+                    return False
+                if self._try_create():
+                    self.acquired = True
+                    return True
+        finally:
+            self._release_reclaim_mutex(reclaim_path)
 
         self.acquired = False
         return False
@@ -187,11 +261,18 @@ class PidLock:
         if not self.acquired:
             return
         try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
+            try:
+                current = self.path.read_text(encoding="utf-8")
+            except OSError:
+                return
+            if self._owner_payload and current == self._owner_payload:
+                try:
+                    self.path.unlink()
+                except FileNotFoundError:
+                    pass
         finally:
             self.acquired = False
+            self._owner_payload = ""
 
     def __enter__(self) -> PidLock:
         self.acquire()
@@ -286,10 +367,12 @@ class TimbreState:
             return cls()
         try:
             payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
-        except (OSError, json.JSONDecodeError):
-            return cls()
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise StateCorruptionError(path, str(exc)) from exc
         if not isinstance(payload, Mapping):
-            return cls()
+            raise StateCorruptionError(
+                path, f"expected JSON object, got {type(payload).__name__}"
+            )
         return cls.from_dict(payload)
 
     def save(self, path: Path) -> None:
@@ -357,10 +440,12 @@ class SilenceStore:
             return cls()
         try:
             payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
-        except (OSError, json.JSONDecodeError):
-            return cls()
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise StateCorruptionError(path, str(exc)) from exc
         if not isinstance(payload, Mapping):
-            return cls()
+            raise StateCorruptionError(
+                path, f"expected JSON object, got {type(payload).__name__}"
+            )
         return cls.from_dict(payload)
 
     def save(self, path: Path) -> None:

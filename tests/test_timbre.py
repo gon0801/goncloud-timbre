@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import plistlib
 import tempfile
+import threading
+import time
 import unittest
 from typing import Any
 
@@ -864,7 +866,132 @@ class TestDispatchFlows(unittest.TestCase):
             lock_path.write_text("99999999\n", encoding="utf-8")
             with PidLock(lock_path, is_pid_alive=lambda pid: False) as recovered:
                 self.assertTrue(recovered.acquired)
-                self.assertEqual(lock_path.read_text(encoding="utf-8").strip(), str(os.getpid()))
+                self.assertEqual(
+                    lock_path.read_text(encoding="utf-8").strip().split(":", 1)[0],
+                    str(os.getpid()),
+                )
+            self.assertFalse(lock_path.exists())
+
+    def test_corrupt_state_and_silence_files_raise_state_corruption_error(self) -> None:
+        from timbre.state import StateCorruptionError
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            state_path = state_dir / "state.json"
+            silence_path = state_dir / "silence.json"
+
+            # Missing files still return empty defaults
+            self.assertEqual(TimbreState.load(state_path), TimbreState())
+            self.assertEqual(SilenceStore.load(silence_path), SilenceStore())
+
+            # Truncated JSON in state.json -> StateCorruptionError
+            state_path.write_text("{truncated", encoding="utf-8")
+            with self.assertRaises(StateCorruptionError) as ctx_state:
+                TimbreState.load(state_path)
+            self.assertEqual(ctx_state.exception.path, state_path)
+
+            # Trailing-comma JSON in silence.json -> StateCorruptionError
+            silence_path.write_text(
+                '{"version": 1, "entries": {"proj-a": {"reason": "manual",}}}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(StateCorruptionError) as ctx_sil_comma:
+                SilenceStore.load(silence_path)
+            self.assertEqual(ctx_sil_comma.exception.path, silence_path)
+
+            # Non-mapping JSON array in silence.json -> StateCorruptionError
+            silence_path.write_text("[]", encoding="utf-8")
+            with self.assertRaises(StateCorruptionError) as ctx_sil_arr:
+                SilenceStore.load(silence_path)
+            self.assertEqual(ctx_sil_arr.exception.path, silence_path)
+
+    def test_pidlock_concurrent_stale_recovery_grants_exactly_one_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "timbre.lock"
+            lock_path.write_text("99999999\n", encoding="utf-8")
+
+            barrier = threading.Barrier(2)
+            first_done = threading.Event()
+            results: list[bool] = [False, False]
+            seen_threads: set[int] = set()
+            seen_guard = threading.Lock()
+            owners: list[PidLock] = []
+
+            def run_worker(idx: int) -> None:
+                def is_alive(pid: int) -> bool:
+                    if pid != 99999999:
+                        return True
+                    with seen_guard:
+                        first_call = idx not in seen_threads
+                        if first_call:
+                            seen_threads.add(idx)
+                    if first_call:
+                        barrier.wait(timeout=5.0)
+                        if idx == 1:
+                            first_done.wait(timeout=0.1)
+                    return False
+
+                lock = PidLock(lock_path, is_pid_alive=is_alive)
+                acquired = lock.acquire()
+                results[idx] = acquired
+                if idx == 0:
+                    first_done.set()
+                owners.append(lock)
+
+            t0 = threading.Thread(target=run_worker, args=(0,))
+            t1 = threading.Thread(target=run_worker, args=(1,))
+            t0.start()
+            t1.start()
+            t0.join(timeout=5.0)
+            t1.join(timeout=5.0)
+
+            try:
+                self.assertEqual(sum(results), 1)
+            finally:
+                for lock in owners:
+                    lock.release()
+
+    def test_pidlock_release_never_unlinks_foreign_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "timbre.lock"
+            owner1 = PidLock(lock_path)
+            self.assertTrue(owner1.acquire())
+            lock_path.write_text("54321:foreign\n", encoding="utf-8")
+
+            owner1.release()
+
+            self.assertFalse(owner1.acquired)
+            self.assertTrue(lock_path.exists())
+            self.assertEqual(lock_path.read_text(encoding="utf-8"), "54321:foreign\n")
+
+    def test_pidlock_recovers_stale_reclaim_mutex(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "timbre.lock"
+            reclaim_path = Path(td) / "timbre.lock.reclaim"
+            lock_path.write_text("99999999\n", encoding="utf-8")
+            reclaim_path.write_text("88888:crashed\n", encoding="utf-8")
+
+            # While reclaim mutex is fresh, acquire must back off non-blockingly
+            busy_lock = PidLock(
+                lock_path,
+                reclaim_stale_seconds=60.0,
+                is_pid_alive=lambda _p: False,
+            )
+            self.assertFalse(busy_lock.acquire())
+            self.assertTrue(reclaim_path.exists())
+
+            # Backdate reclaim mutex beyond reclaim_stale_seconds -> recovered and cleaned up
+            old_ts = time.time() - 5.0
+            os.utime(reclaim_path, (old_ts, old_ts))
+
+            lock = PidLock(
+                lock_path,
+                reclaim_stale_seconds=0.1,
+                is_pid_alive=lambda _p: False,
+            )
+            self.assertTrue(lock.acquire())
+            self.assertFalse(reclaim_path.exists())
+            lock.release()
             self.assertFalse(lock_path.exists())
 
     def test_dry_run_and_only_project_filter_do_not_send_or_mutate_state(self) -> None:
