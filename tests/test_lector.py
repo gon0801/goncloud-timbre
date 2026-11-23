@@ -1182,11 +1182,10 @@ class TestReadFoto(unittest.TestCase):
             [(pr.project_id, pr.number) for pr in outcome.foto.open_prs],
             [("orbit-temporada-01", 735)],
         )
+        # Unowned PRs (not in any local session's pr_numbers or reviews) must not trigger F4
+        # so PRs opened on other machines sharing this repo do not fire false alerts.
         hechos = detect(None, outcome.foto)
-        self.assertEqual(
-            [(h.project_id, h.kind) for h in hechos],
-            [("orbit-temporada-01", "F4_orch_terminated")],
-        )
+        self.assertEqual(hechos, ())
 
     def test_shared_repo_unowned_pr_does_not_attribute_to_historical_finished_project(
         self,
@@ -1495,8 +1494,9 @@ class TestReadFoto(unittest.TestCase):
             ("proj-crashed", 735),
             [(pr.project_id, pr.number) for pr in outcome.foto.open_prs],
         )
+        # Unowned PR #735 does not trigger F4 unless owned by a local session/review.
         hechos = detect(None, outcome.foto)
-        self.assertIn(("proj-crashed", "F4_orch_terminated"), [(h.project_id, h.kind) for h in hechos])
+        self.assertEqual(hechos, ())
 
     def test_shared_repo_crashed_pr_attribution_stable_across_24h_wall_clock(self) -> None:
         responses = {
@@ -1596,11 +1596,9 @@ class TestReadFoto(unittest.TestCase):
                     [(pr.project_id, pr.number) for pr in out.foto.open_prs],
                     [("orbit-temporada-01", 735)],
                 )
+                # Unowned PR #735 does not trigger F4 across multi-machine shared repos.
                 hechos = detect(None, out.foto)
-                self.assertEqual(
-                    [(h.project_id, h.kind) for h in hechos],
-                    [("orbit-temporada-01", "F4_orch_terminated")],
-                )
+                self.assertEqual(hechos, ())
 
     def test_standalone_projectless_session_is_skipped_without_blinding_projects(self) -> None:
         runner = FakeRunner(

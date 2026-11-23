@@ -568,13 +568,24 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             updated_at=term_ts,
         )
 
-        # Case 1: terminated orchestrator + open PR -> F4_orch_terminated for david
+        # Case 1: terminated orchestrator + owned open PR -> F4_orch_terminated for david
+        dead_worker_pr = _session(
+            "proj-f4-2",
+            "proj-f4",
+            role="worker",
+            status="terminated",
+            activity="exited",
+            is_terminated=True,
+            last_activity_at=term_ts,
+            updated_at=term_ts,
+            pr_numbers=(40,),
+        )
         hechos_pr = detect(
             None,
             _make_foto(
                 now,
                 projects=projects,
-                sessions=(dead_orch,),
+                sessions=(dead_orch, dead_worker_pr),
                 open_prs=(PrSnapshot("proj-f4", 40, "OPEN", "sha40", "passing", term_ts),),
             ),
         )
@@ -667,7 +678,13 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
         pr_ts = _ts("2026-11-22T10:30:00Z")  # latest move is PR updated_at
         projects = (ProjectInfo(id="proj-f5", github_repo="gon0801/repo"),)
         sessions = (
-            _session("proj-f5-1", "proj-f5", role="orchestrator", last_activity_at=orch_ts),
+            _session(
+                "proj-f5-1",
+                "proj-f5",
+                role="orchestrator",
+                last_activity_at=orch_ts,
+                pr_numbers=(50,),
+            ),
         )
         open_prs = (PrSnapshot("proj-f5", 50, "OPEN", "sha50", "passing", pr_ts),)
 
@@ -714,6 +731,139 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             ),
             (),
         )
+
+    def test_f4_ignores_open_pr_not_owned_by_this_machine(self) -> None:
+        now = _ts("2026-11-22T14:00:00Z")
+        term_ts = _ts("2026-11-22T13:50:00Z")
+        projects = (ProjectInfo(id="goncloud-orbit", github_repo="gon0801/goncloud-Orbit"),)
+        dead_orch = _session(
+            "goncloud-orbit-1",
+            "goncloud-orbit",
+            role="orchestrator",
+            status="terminated",
+            activity="exited",
+            is_terminated=True,
+            last_activity_at=term_ts,
+            updated_at=term_ts,
+        )
+        dead_worker = _session(
+            "goncloud-orbit-2",
+            "goncloud-orbit",
+            role="worker",
+            status="merged",
+            activity="exited",
+            is_terminated=True,
+            last_activity_at=term_ts,
+            updated_at=term_ts,
+            pr_numbers=(738,),
+        )
+        # PR #744 was opened on another machine (or manually) and is not owned by any local session/review
+        hechos = detect(
+            None,
+            _make_foto(
+                now,
+                projects=projects,
+                sessions=(dead_orch, dead_worker),
+                open_prs=(
+                    PrSnapshot("goncloud-orbit", 744, "OPEN", "sha744", "passing", now),
+                ),
+            ),
+        )
+        self.assertEqual(hechos, ())
+
+    def test_f4_triggers_when_owned_pr_remains_open(self) -> None:
+        now = _ts("2026-11-22T14:00:00Z")
+        term_ts = _ts("2026-11-22T13:50:00Z")
+        projects = (ProjectInfo(id="goncloud-orbit", github_repo="gon0801/goncloud-Orbit"),)
+        dead_orch = _session(
+            "goncloud-orbit-1",
+            "goncloud-orbit",
+            role="orchestrator",
+            status="terminated",
+            activity="exited",
+            is_terminated=True,
+            last_activity_at=term_ts,
+            updated_at=term_ts,
+        )
+        dead_worker = _session(
+            "goncloud-orbit-2",
+            "goncloud-orbit",
+            role="worker",
+            status="terminated",
+            activity="exited",
+            is_terminated=True,
+            last_activity_at=term_ts,
+            updated_at=term_ts,
+            pr_numbers=(741,),
+        )
+        hechos = detect(
+            None,
+            _make_foto(
+                now,
+                projects=projects,
+                sessions=(dead_orch, dead_worker),
+                open_prs=(
+                    PrSnapshot("goncloud-orbit", 741, "OPEN", "sha741", "passing", term_ts),
+                ),
+            ),
+        )
+        self.assertEqual([h.kind for h in hechos], ["F4_orch_terminated"])
+
+    def test_f5_ignores_foreign_open_pr_and_its_timestamp(self) -> None:
+        orch_ts = _ts("2026-11-22T10:00:00Z")
+        owned_pr_ts = _ts("2026-11-22T10:30:00Z")
+        foreign_pr_ts = _ts("2026-11-22T12:25:00Z")
+        now = _ts("2026-11-22T12:30:00Z")
+        projects = (ProjectInfo(id="goncloud-orbit", github_repo="gon0801/goncloud-Orbit"),)
+
+        # Case 1: live idle orchestrator with no local pending work + foreign open PR -> no F5
+        idle_only = (
+            _session("goncloud-orbit-1", "goncloud-orbit", role="orchestrator", last_activity_at=orch_ts),
+        )
+        self.assertEqual(
+            detect(
+                None,
+                _make_foto(
+                    now,
+                    projects=projects,
+                    sessions=idle_only,
+                    open_prs=(
+                        PrSnapshot("goncloud-orbit", 744, "OPEN", "sha744", "passing", owned_pr_ts),
+                    ),
+                ),
+            ),
+            (),
+        )
+
+        # Case 2: owned PR stalled >=2h while foreign PR updated 5m ago -> still emits F5 anchored on owned PR
+        sessions_with_owned = (
+            _session("goncloud-orbit-1", "goncloud-orbit", role="orchestrator", last_activity_at=orch_ts),
+            _session(
+                "goncloud-orbit-2",
+                "goncloud-orbit",
+                role="worker",
+                status="terminated",
+                activity="exited",
+                is_terminated=True,
+                last_activity_at=owned_pr_ts,
+                pr_numbers=(741,),
+            ),
+        )
+        hechos = detect(
+            None,
+            _make_foto(
+                now,
+                projects=projects,
+                sessions=sessions_with_owned,
+                open_prs=(
+                    PrSnapshot("goncloud-orbit", 741, "OPEN", "sha741", "passing", owned_pr_ts),
+                    PrSnapshot("goncloud-orbit", 744, "OPEN", "sha744", "passing", foreign_pr_ts),
+                ),
+            ),
+        )
+        self.assertEqual(len(hechos), 1)
+        self.assertEqual(hechos[0].kind, "F5_stalled_2h")
+        self.assertEqual(hechos[0].fact_key, "f5:goncloud-orbit:2026-11-22T10:30:00Z")
 
     def test_f2_pr_approved_blocked_when_ci_state_unknown(self) -> None:
         now = _ts("2026-11-22T12:00:00Z")

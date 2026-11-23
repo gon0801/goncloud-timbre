@@ -10,10 +10,31 @@ from timbre.models import (
 )
 
 
-def _has_pending_work(curr_foto: Foto, project_id: str) -> bool:
-    """Return True if project has an open PR or a live non-merged worker."""
+def _owned_prs(curr_foto: Foto, project_id: str) -> set[int]:
+    """Return PR numbers owned by this project's local AO sessions or reviews."""
+    return {
+        num
+        for session in curr_foto.sessions
+        if session.project_id == project_id
+        for num in session.pr_numbers
+    } | {
+        review.pr_number
+        for review in curr_foto.reviews
+        if review.project_id == project_id
+    }
+
+
+def _has_pending_work(
+    curr_foto: Foto,
+    project_id: str,
+    owned_prs: set[int] | None = None,
+) -> bool:
+    """Return True if project has an owned open PR or a live non-merged worker."""
+    resolved_owned = _owned_prs(curr_foto, project_id) if owned_prs is None else owned_prs
     has_open_pr = any(
-        pr.project_id == project_id and pr.state.upper() == "OPEN"
+        pr.project_id == project_id
+        and pr.state.upper() == "OPEN"
+        and pr.number in resolved_owned
         for pr in curr_foto.open_prs
     )
     if has_open_pr:
@@ -54,8 +75,10 @@ def detect(
             else max(all_orchs, key=lambda s: (s.updated_at, s.id))
         )
 
+        owned_prs = _owned_prs(curr_foto, pid)
+
         if orch.is_terminated:
-            if _has_pending_work(curr_foto, pid):
+            if _has_pending_work(curr_foto, pid, owned_prs):
                 emitted.append(
                     Hecho(
                         kind="F4_orch_terminated",
@@ -168,13 +191,6 @@ def detect(
 
         # F2b: CI transition from pending to passing/failing on a PR owned by this project
         if prev_foto is not None:
-            owned_prs = {
-                num for session in project_sessions for num in session.pr_numbers
-            } | {
-                review.pr_number
-                for review in curr_foto.reviews
-                if review.project_id == pid
-            }
             prev_open_prs = {
                 pr.number: pr
                 for pr in prev_foto.open_prs
@@ -205,9 +221,11 @@ def detect(
                     )
 
         # F5: project stalled >= project_stalled_seconds with pending work
-        if _has_pending_work(curr_foto, pid):
+        if _has_pending_work(curr_foto, pid, owned_prs):
             timestamps = [s.last_activity_at for s in project_sessions if not s.is_terminated]
-            timestamps.extend(pr.updated_at for pr in open_prs.values())
+            timestamps.extend(
+                pr.updated_at for num, pr in open_prs.items() if num in owned_prs
+            )
             last_move = max(timestamps)
             stalled_seconds = (curr_foto.captured_at - last_move).total_seconds()
             if stalled_seconds >= config.project_stalled_seconds:
