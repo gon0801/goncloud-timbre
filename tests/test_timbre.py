@@ -76,6 +76,30 @@ def _make_ao_session_json(
     }
 
 
+def _pr_payload(
+    number: int,
+    head_sha: str,
+    *,
+    status: str,
+    conclusion: str,
+    updated_at: datetime,
+) -> dict[str, Any]:
+    return {
+        "number": number,
+        "state": "OPEN",
+        "headRefOid": head_sha,
+        "updatedAt": format_utc_timestamp(updated_at),
+        "statusCheckRollup": [
+            {
+                "__typename": "CheckRun",
+                "name": "ci",
+                "status": status,
+                "conclusion": conclusion,
+            }
+        ],
+    }
+
+
 class FakeAoWorld:
     """In-memory AO/GH command runner for testing run_tick and CLI without live calls."""
 
@@ -2045,6 +2069,280 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertIn("wake_confirmed", events_r3)
             self.assertIn("sent", events_r3)
             self.assertEqual(len(notifier_c.messages), 1)
+            self.assertEqual(len(world.send_calls), 1)
+
+    def test_f2_ci_done_held_until_the_worker_is_quiet(self) -> None:
+        from timbre.state import load_last_foto
+
+        t0 = _utc(2026, 11, 22, 10, 0, 0)
+        head = "abcdef1234567890"
+        repo = "gon0801/repo-a"
+
+        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+            return run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: at,
+            )
+
+        def worker(activity: str, last_activity_at: datetime) -> dict[str, Any]:
+            return _make_ao_session_json(
+                session_id="w-a",
+                project_id="proj-a",
+                role="worker",
+                status="pr_open",
+                activity=activity,
+                last_activity_at=last_activity_at,
+                pr_numbers=[10],
+            )
+
+        def orchestrator(last_activity_at: datetime) -> dict[str, Any]:
+            return _make_ao_session_json(
+                session_id="orch-a",
+                project_id="proj-a",
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=last_activity_at,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
+                sessions=[
+                    orchestrator(t0 - timedelta(minutes=5)),
+                    worker("active", t0),
+                ],
+                prs_by_repo={
+                    repo: [_pr_payload(10, head, status="IN_PROGRESS", conclusion="", updated_at=t0)]
+                },
+            )
+            tick(world, state_dir, t0)
+
+            # CI finishes while the worker is still pushing: held, nothing sent
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(minutes=1),
+                )
+            ]
+            r2 = tick(world, state_dir, t0 + timedelta(minutes=1))
+            self.assertEqual(r2.actions, ())
+            self.assertEqual(world.send_calls, [])
+            kept = load_last_foto(state_dir / "last_foto.json")
+            assert kept is not None
+            self.assertEqual(
+                [(pr.number, pr.head_sha, pr.ci_state) for pr in kept.open_prs],
+                [(10, head, "pending")],
+            )
+
+            # The worker settles two minutes after its last activity: one notice, on its head
+            world.sessions[1] = worker("idle", t0 + timedelta(minutes=1))
+            world.sessions[0] = orchestrator(t0 + timedelta(minutes=2))
+            r3 = tick(world, state_dir, t0 + timedelta(minutes=3))
+            self.assertEqual(
+                [(a["kind"], a["event"]) for a in r3.actions], [("F2_ci_done", "sent")]
+            )
+            self.assertEqual(len(world.send_calls), 1)
+            self.assertIn("PR #10", " ".join(world.send_calls[0]))
+
+            r4 = tick(world, state_dir, t0 + timedelta(minutes=4))
+            self.assertEqual(r4.actions, ())
+            self.assertEqual(len(world.send_calls), 1)
+
+    def test_f2_ci_done_discards_a_head_the_worker_replaced(self) -> None:
+        t0 = _utc(2026, 11, 22, 10, 0, 0)
+        first_head = "1111111111111111"
+        second_head = "2222222222222222"
+        repo = "gon0801/repo-a"
+
+        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+            return run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: at,
+            )
+
+        def sessions(activity: str, last_activity_at: datetime, orch_at: datetime) -> list[dict[str, Any]]:
+            return [
+                _make_ao_session_json(
+                    session_id="orch-a",
+                    project_id="proj-a",
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=orch_at,
+                ),
+                _make_ao_session_json(
+                    session_id="w-a",
+                    project_id="proj-a",
+                    role="worker",
+                    status="pr_open",
+                    activity=activity,
+                    last_activity_at=last_activity_at,
+                    pr_numbers=[10],
+                ),
+            ]
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
+                sessions=sessions("active", t0, t0 - timedelta(minutes=5)),
+                prs_by_repo={
+                    repo: [
+                        _pr_payload(
+                            10, first_head, status="IN_PROGRESS", conclusion="", updated_at=t0
+                        )
+                    ]
+                },
+            )
+            tick(world, state_dir, t0)
+
+            # CI on the first head finishes while the worker keeps working
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    first_head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(minutes=1),
+                )
+            ]
+            tick(world, state_dir, t0 + timedelta(minutes=1))
+
+            # A new head replaces it before the notice could sound
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    second_head,
+                    status="IN_PROGRESS",
+                    conclusion="",
+                    updated_at=t0 + timedelta(minutes=2),
+                )
+            ]
+            world.sessions = sessions("active", t0 + timedelta(minutes=2), t0 + timedelta(minutes=5))
+            r3 = tick(world, state_dir, t0 + timedelta(minutes=2))
+            self.assertEqual(r3.actions, ())
+            from timbre.state import load_last_foto
+
+            dropped = load_last_foto(state_dir / "last_foto.json")
+            assert dropped is not None
+            self.assertEqual(
+                [(pr.number, pr.head_sha, pr.ci_state) for pr in dropped.open_prs],
+                [(10, second_head, "pending")],
+            )
+
+            # CI on the second head finishes, still held, then the worker settles
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    second_head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(minutes=4),
+                )
+            ]
+            r4 = tick(world, state_dir, t0 + timedelta(minutes=4))
+            self.assertEqual(r4.actions, ())
+            self.assertEqual(world.send_calls, [])
+
+            world.sessions = sessions("idle", t0 + timedelta(minutes=2), t0 + timedelta(minutes=5))
+            r5 = tick(world, state_dir, t0 + timedelta(minutes=6))
+            self.assertEqual(
+                [(a["kind"], a["event"]) for a in r5.actions], [("F2_ci_done", "sent")]
+            )
+            self.assertEqual(len(world.send_calls), 1)
+            message = " ".join(world.send_calls[0])
+            self.assertIn(second_head[:8], message)
+            self.assertNotIn(first_head[:8], message)
+
+    def test_f1_and_f2_ci_done_share_one_notice(self) -> None:
+        t0 = _utc(2026, 11, 22, 10, 0, 0)
+        head = "abcdef1234567890"
+        repo = "gon0801/repo-a"
+
+        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+            return run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: at,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0 - timedelta(minutes=1),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-a",
+                        project_id="proj-a",
+                        role="worker",
+                        status="pr_open",
+                        activity="active",
+                        last_activity_at=t0,
+                        pr_numbers=[10],
+                    ),
+                ],
+                prs_by_repo={
+                    repo: [_pr_payload(10, head, status="IN_PROGRESS", conclusion="", updated_at=t0)]
+                },
+            )
+            tick(world, state_dir, t0)
+
+            # The worker settles and its CI finishes in the same tick: one notice, both facts
+            world.sessions[1] = _make_ao_session_json(
+                session_id="w-a",
+                project_id="proj-a",
+                role="worker",
+                status="pr_open",
+                activity="idle",
+                last_activity_at=t0,
+                pr_numbers=[10],
+            )
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(seconds=150),
+                )
+            ]
+            r2 = tick(world, state_dir, t0 + timedelta(seconds=150))
+            self.assertEqual(len(world.send_calls), 1)
+            self.assertEqual(
+                [(a["kind"], a["event"]) for a in r2.actions],
+                [("F1_worker_idle+F2_ci_done", "sent")],
+            )
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F1_worker_idle+F2_ci_done (proj-a)"))
+            self.assertIn("w-a", message)
+            self.assertIn("PR #10", message)
+
+            r3 = tick(world, state_dir, t0 + timedelta(seconds=180))
+            self.assertEqual(r3.actions, ())
             self.assertEqual(len(world.send_calls), 1)
 
     def test_corrupt_state_or_silence_fails_closed_without_sending_or_overwriting(self) -> None:

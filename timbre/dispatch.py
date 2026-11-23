@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -12,7 +12,7 @@ from pathlib import Path
 import socket
 from typing import Any, Literal
 
-from timbre.detector import detect
+from timbre.detector import detect_with_held
 from timbre.guard import (
     _REMOTE_TG_SCRIPT,
     CmdResult,
@@ -31,6 +31,7 @@ from timbre.models import (
     CliContractError,
     DaemonOffline,
     DetectorConfig,
+    FactTarget,
     Foto,
     FotoOk,
     Hecho,
@@ -210,9 +211,79 @@ def _format_david_hecho_message(hecho: Hecho, machine: str) -> str:
 
 
 def format_timbre_message(hecho: Hecho) -> str:
-    """Format an orchestrator nudge with [TIMBRE] prefix and <= 400 chars."""
-    collapsed_summary = " ".join(hecho.summary.split())
-    raw = f"{ActionGuard.MESSAGE_PREFIX}{hecho.kind} ({hecho.project_id}): {collapsed_summary}"
+    """Format a single fact as a coordinator nudge."""
+    return format_notice_message(Notice(facts=(hecho,)))
+
+
+_CI_NOTICE_KINDS: frozenset[str] = frozenset({"F1_worker_idle", "F2_ci_done"})
+
+
+@dataclass(frozen=True, slots=True)
+class Notice:
+    """One coordinator send: a single fact, or every fact of one quiet occasion."""
+
+    facts: tuple[Hecho, ...]
+
+    @property
+    def lead(self) -> Hecho:
+        return self.facts[0]
+
+    @property
+    def project_id(self) -> str:
+        return self.lead.project_id
+
+    @property
+    def target(self) -> FactTarget:
+        return self.lead.target
+
+    @property
+    def orchestrator_id(self) -> str | None:
+        return self.lead.orchestrator_id
+
+    @property
+    def kind_label(self) -> str:
+        return "+".join(sorted({hecho.kind for hecho in self.facts}))
+
+    @property
+    def fact_key(self) -> str:
+        return "|".join(hecho.fact_key for hecho in self.facts)
+
+
+def _coalesce_hechos(hechos: Sequence[Hecho]) -> tuple[Notice, ...]:
+    """Send one notice per quiet occasion: a worker's F1 and its PRs' F2_ci_done share it."""
+    grouped: dict[tuple[str, str, str | None, str], list[Hecho]] = {}
+    batches: list[list[Hecho]] = []
+    for hecho in hechos:
+        key = (
+            (hecho.project_id, hecho.target, hecho.orchestrator_id, hecho.session_id)
+            if hecho.kind in _CI_NOTICE_KINDS
+            and hecho.target == "orchestrator"
+            and hecho.session_id is not None
+            else None
+        )
+        if key is None:
+            batches.append([hecho])
+            continue
+        batch = grouped.get(key)
+        if batch is None:
+            batch = grouped[key] = []
+            batches.append(batch)
+        batch.append(hecho)
+    return tuple(
+        Notice(facts=tuple(sorted(batch, key=lambda hecho: (hecho.kind, hecho.fact_key))))
+        for batch in batches
+    )
+
+
+def format_notice_message(notice: Notice) -> str:
+    """Format one coordinator nudge with [TIMBRE] prefix and <= 400 chars."""
+    if len(notice.facts) == 1:
+        body = " ".join(notice.facts[0].summary.split())
+    else:
+        body = "; ".join(
+            f"{hecho.kind}: {' '.join(hecho.summary.split())}" for hecho in notice.facts
+        )
+    raw = f"{ActionGuard.MESSAGE_PREFIX}{notice.kind_label} ({notice.project_id}): {body}"
     if len(raw) <= ActionGuard.MAX_MESSAGE_LEN:
         return raw
     return raw[: ActionGuard.MAX_MESSAGE_LEN - 3] + "..."
@@ -721,7 +792,9 @@ def _merge_last_foto(
         if key in seen_keys:
             continue
         if key in deferred_ci_prs and key in prev_prs_by_key:
-            merged_prs.append(prev_prs_by_key[key])
+            # Keep the pending -> done edge alive on the head that exists now, so a
+            # head pushed while the notice waited is discarded instead of reported.
+            merged_prs.append(replace(pr, ci_state=prev_prs_by_key[key].ci_state))
         else:
             merged_prs.append(pr)
         seen_keys.add(key)
@@ -1106,11 +1179,12 @@ def run_tick(
                 )
 
         # 5. Run pure detector and apply project filter
-        hechos = detect(
+        detection = detect_with_held(
             prev_foto,
             curr_foto,
             config=DetectorConfig(worker_idle_seconds=config.idle_seconds),
         )
+        hechos = detection.hechos
         if config.only_projects is not None:
             hechos = tuple(h for h in hechos if h.project_id in config.only_projects)
         if blocked_pids:
@@ -1135,54 +1209,67 @@ def run_tick(
         sessions_by_id = {s.id: s for s in curr_foto.sessions}
         resolved_ao = ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao")
         streak_incremented_this_tick: set[str] = set()
-        deferred_ci_prs: set[tuple[str, int]] = set()
+        deferred_ci_prs: set[tuple[str, int]] = {
+            pr
+            for pr in detection.held_ci_prs
+            if config.only_projects is None or pr[0] in config.only_projects
+        }
 
-        # 5. Dispatch each fact through silence, dedupe, lock, streak, and rate cap
+        # 5. Drop silenced and already-sent facts, then send one notice per quiet occasion
+        pending_hechos: list[Hecho] = []
         for hecho in hechos:
-            pid = hecho.project_id
-
-            if silence.is_silenced(pid):
+            if silence.is_silenced(hecho.project_id):
                 record_event(
                     {
                         "ts": captured_str,
                         "event": "suppressed_silenced",
-                        "project_id": pid,
+                        "project_id": hecho.project_id,
                         "kind": hecho.kind,
                         "fact_key": hecho.fact_key,
                     }
                 )
                 continue
-
             prior = state.sent_keys.get(hecho.fact_key)
             if prior and prior.get("status") == "sent":
                 continue
+            pending_hechos.append(hecho)
 
-            if hecho.target == "david":
-                alert_text = _format_david_hecho_message(hecho, curr_foto.machine)
+        for notice in _coalesce_hechos(pending_hechos):
+            pid = notice.project_id
+            kind_label = notice.kind_label
+            notice_key = notice.fact_key
+            notice_ci_prs = tuple(
+                pr
+                for pr in (_extract_f2_ci_pr(hecho) for hecho in notice.facts)
+                if pr is not None
+            )
+
+            if notice.target == "david":
+                alert_text = _format_david_hecho_message(notice.lead, curr_foto.machine)
                 if config.dry_run:
                     record_event(
                         {
                             "ts": captured_str,
                             "event": "dry_run_notify_david",
                             "project_id": pid,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
+                            "kind": kind_label,
+                            "fact_key": notice_key,
                             "text": alert_text,
                         }
                     )
                     continue
 
-                if _has_pending_alert(state, hecho.fact_key):
+                if _has_pending_alert(state, notice_key):
                     continue
 
                 res = _send_or_queue_david(
                     state=state,
                     state_path=state_path,
                     notifier=active_notifier,
-                    fact_key=hecho.fact_key,
+                    fact_key=notice_key,
                     text=alert_text,
                     now_dt=captured_at,
-                    kind=hecho.kind,
+                    kind=kind_label,
                     project_id=pid,
                 )
                 if res.ok:
@@ -1191,8 +1278,8 @@ def run_tick(
                             "ts": captured_str,
                             "event": "notified_david",
                             "project_id": pid,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
+                            "kind": kind_label,
+                            "fact_key": notice_key,
                         }
                     )
                 else:
@@ -1201,15 +1288,15 @@ def run_tick(
                             "ts": captured_str,
                             "event": "notify_david_failed",
                             "project_id": pid,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
+                            "kind": kind_label,
+                            "fact_key": notice_key,
                             "detail": res.detail,
                         }
                     )
                 continue
 
             # Target is orchestrator
-            orch = sessions_by_id.get(hecho.orchestrator_id or "")
+            orch = sessions_by_id.get(notice.orchestrator_id or "")
             if orch is None:
                 continue
 
@@ -1222,15 +1309,13 @@ def run_tick(
                     "event": event_name,
                     "project_id": pid,
                     "orch_id": orch.id,
-                    "kind": hecho.kind,
-                    "fact_key": hecho.fact_key,
+                    "kind": kind_label,
+                    "fact_key": notice_key,
                 }
                 if event_name == "deferred_not_idle":
                     ev["activity"] = orch.activity
                 record_event(ev)
-                ci_pr = _extract_f2_ci_pr(hecho)
-                if ci_pr is not None:
-                    deferred_ci_prs.add(ci_pr)
+                deferred_ci_prs.update(notice_ci_prs)
                 continue
 
             cutoff = captured_at - timedelta(minutes=60)
@@ -1255,25 +1340,25 @@ def run_tick(
                             "event": "dry_run_rate_limited",
                             "project_id": pid,
                             "orch_id": orch.id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
+                            "kind": kind_label,
+                            "fact_key": notice_key,
                             "reason": reason,
                         }
                     )
                     continue
 
                 window_anchor = min(recent)
-                notice_key = f"rate_cap:{pid}:{window_anchor}"
-                prior_notice = state.sent_keys.get(notice_key)
+                cap_key = f"rate_cap:{pid}:{window_anchor}"
+                prior_cap = state.sent_keys.get(cap_key)
                 notified = False
-                if not (prior_notice and prior_notice.get("status") == "sent") and not _has_pending_alert(
-                    state, notice_key
+                if not (prior_cap and prior_cap.get("status") == "sent") and not _has_pending_alert(
+                    state, cap_key
                 ):
                     notify_res = _send_or_queue_david(
                         state=state,
                         state_path=state_path,
                         notifier=active_notifier,
-                        fact_key=notice_key,
+                        fact_key=cap_key,
                         text=esc_text,
                         now_dt=captured_at,
                         kind="rate_limited",
@@ -1287,19 +1372,26 @@ def run_tick(
                         "event": "rate_limited",
                         "project_id": pid,
                         "orch_id": orch.id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
+                        "kind": kind_label,
+                        "fact_key": notice_key,
                         "reason": reason,
                         "notified": notified,
                     }
                 )
-                ci_pr = _extract_f2_ci_pr(hecho)
-                if ci_pr is not None:
-                    deferred_ci_prs.add(ci_pr)
+                deferred_ci_prs.update(notice_ci_prs)
                 continue
 
-            if prior and prior.get("status") == "pending_send":
-                cid = str(prior.get("client_message_id") or fact_client_message_id(hecho.fact_key))
+            keys = tuple(hecho.fact_key for hecho in notice.facts)
+            pending = [
+                (key, state.sent_keys[key])
+                for key in keys
+                if state.sent_keys.get(key, {}).get("status") == "pending_send"
+            ]
+            if pending:
+                cid = str(
+                    pending[0][1].get("client_message_id")
+                    or fact_client_message_id(notice_key)
+                )
                 argv = guard.build_ao_send_argv(
                     resolved_ao,
                     orch.id,
@@ -1314,8 +1406,8 @@ def run_tick(
                             "event": "dry_run_recover_only",
                             "project_id": pid,
                             "orch_id": orch.id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
+                            "kind": kind_label,
+                            "fact_key": notice_key,
                             "client_message_id": cid,
                             "argv": argv,
                         }
@@ -1324,16 +1416,17 @@ def run_tick(
 
                 res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
                 if res.returncode == 0:
-                    state.sent_keys[hecho.fact_key] = {
-                        "status": "sent",
-                        "updated_at": captured_str,
-                        "client_message_id": cid,
-                        "orch_id": orch.id,
-                    }
+                    for key in keys:
+                        state.sent_keys[key] = {
+                            "status": "sent",
+                            "updated_at": captured_str,
+                            "client_message_id": cid,
+                            "orch_id": orch.id,
+                        }
                     state.hourly_sends.setdefault(pid, []).append(captured_str)
                     state.last_alert_check[pid] = {
                         "orch_last_at": format_utc_timestamp(orch.last_activity_at),
-                        "fact_key": hecho.fact_key,
+                        "fact_key": notice_key,
                         "sent_at": captured_str,
                         "orch_id": orch.id,
                     }
@@ -1347,8 +1440,8 @@ def run_tick(
                             "event": "recovered",
                             "project_id": pid,
                             "orch_id": orch.id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
+                            "kind": kind_label,
+                            "fact_key": notice_key,
                             "client_message_id": cid,
                         }
                     )
@@ -1361,22 +1454,23 @@ def run_tick(
                         "event": "recover_error",
                         "project_id": pid,
                         "orch_id": orch.id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
+                        "kind": kind_label,
+                        "fact_key": notice_key,
                         "client_message_id": cid,
                         "returncode": res.returncode,
                         "detail": detail.splitlines()[0],
                     }
                 )
-                prior["recover_failures"] = int(prior.get("recover_failures", 0)) + 1
-                if _is_cid_not_found(res) or prior["recover_failures"] >= 2:
-                    del state.sent_keys[hecho.fact_key]
+                failures = int(pending[0][1].get("recover_failures", 0)) + 1
+                for _, entry in pending:
+                    entry["recover_failures"] = failures
+                if _is_cid_not_found(res) or failures >= 2:
+                    for key in keys:
+                        state.sent_keys.pop(key, None)
                     state.save(state_path)
                 else:
                     state.save(state_path)
-                    ci_pr = _extract_f2_ci_pr(hecho)
-                    if ci_pr is not None:
-                        deferred_ci_prs.add(ci_pr)
+                    deferred_ci_prs.update(notice_ci_prs)
                     continue
 
             if (
@@ -1399,8 +1493,8 @@ def run_tick(
                             "event": "dry_run_escalated_unresponsive",
                             "project_id": pid,
                             "orch_id": orch.id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
+                            "kind": kind_label,
+                            "fact_key": notice_key,
                             "reason": reason,
                         }
                     )
@@ -1425,16 +1519,16 @@ def run_tick(
                         "event": "escalated_unresponsive",
                         "project_id": pid,
                         "orch_id": orch.id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
+                        "kind": kind_label,
+                        "fact_key": notice_key,
                         "reason": reason,
                         "notified": notify_res.ok,
                     }
                 )
                 continue
 
-            cid = fact_client_message_id(hecho.fact_key)
-            msg = format_timbre_message(hecho)
+            cid = fact_client_message_id(notice_key)
+            msg = format_notice_message(notice)
             argv = guard.build_ao_send_argv(
                 resolved_ao,
                 orch.id,
@@ -1448,8 +1542,8 @@ def run_tick(
                         "event": "dry_run_ao_send",
                         "project_id": pid,
                         "orch_id": orch.id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
+                        "kind": kind_label,
+                        "fact_key": notice_key,
                         "client_message_id": cid,
                         "argv": argv,
                     }
@@ -1457,26 +1551,28 @@ def run_tick(
                 continue
 
             # Write-ahead pending_send before invoking `ao send`
-            state.sent_keys[hecho.fact_key] = {
-                "status": "pending_send",
-                "updated_at": captured_str,
-                "client_message_id": cid,
-                "orch_id": orch.id,
-            }
-            state.save(state_path)
-
-            res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
-            if res.returncode == 0:
-                state.sent_keys[hecho.fact_key] = {
-                    "status": "sent",
+            for key in keys:
+                state.sent_keys[key] = {
+                    "status": "pending_send",
                     "updated_at": captured_str,
                     "client_message_id": cid,
                     "orch_id": orch.id,
                 }
+            state.save(state_path)
+
+            res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
+            if res.returncode == 0:
+                for key in keys:
+                    state.sent_keys[key] = {
+                        "status": "sent",
+                        "updated_at": captured_str,
+                        "client_message_id": cid,
+                        "orch_id": orch.id,
+                    }
                 state.hourly_sends.setdefault(pid, []).append(captured_str)
                 state.last_alert_check[pid] = {
                     "orch_last_at": format_utc_timestamp(orch.last_activity_at),
-                    "fact_key": hecho.fact_key,
+                    "fact_key": notice_key,
                     "sent_at": captured_str,
                     "orch_id": orch.id,
                 }
@@ -1490,8 +1586,8 @@ def run_tick(
                         "event": "sent",
                         "project_id": pid,
                         "orch_id": orch.id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
+                        "kind": kind_label,
+                        "fact_key": notice_key,
                         "client_message_id": cid,
                     }
                 )
@@ -1503,17 +1599,14 @@ def run_tick(
                         "event": "send_error",
                         "project_id": pid,
                         "orch_id": orch.id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
+                        "kind": kind_label,
+                        "fact_key": notice_key,
                         "client_message_id": cid,
                         "returncode": res.returncode,
                         "detail": detail.splitlines()[0],
                     }
                 )
-                ci_pr = _extract_f2_ci_pr(hecho)
-                if ci_pr is not None:
-                    deferred_ci_prs.add(ci_pr)
-
+                deferred_ci_prs.update(notice_ci_prs)
         if not config.dry_run:
             _finalize_quota_backs(
                 state,

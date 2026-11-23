@@ -19,6 +19,7 @@ from timbre import (
     ReviewSnapshot,
     SessionSnapshot,
     detect,
+    detect_with_held,
     parse_utc_timestamp,
 )
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
@@ -430,7 +431,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
 
     def test_f2_ci_done_transitions_and_non_transitions(self) -> None:
         t0 = _ts("2026-11-22T12:00:00Z")
-        t1 = _ts("2026-11-22T12:01:00Z")
+        t1 = _ts("2026-11-22T12:05:00Z")
         sha = "abcdef1234567890"
         projects = (ProjectInfo(id="proj-ci", github_repo="gon0801/repo"),)
         sessions = (
@@ -440,8 +441,8 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 "proj-ci",
                 role="worker",
                 status="working",
-                activity="active",
-                last_activity_at=t1,
+                activity="idle",
+                last_activity_at=t0,
                 pr_numbers=(10, 11, 12),
             ),
         )
@@ -485,6 +486,84 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             ],
         )
         self.assertTrue(all(h.target == "orchestrator" for h in hechos))
+        self.assertTrue(all(h.session_id == "proj-ci-2" for h in hechos))
+
+    def test_f2_ci_done_waits_until_the_owning_worker_settles(self) -> None:
+        t0 = _ts("2026-11-22T12:00:00Z")
+        projects = (ProjectInfo(id="proj-hold", github_repo="gon0801/repo"),)
+        prev = _make_foto(
+            t0,
+            projects=projects,
+            sessions=(
+                _session("proj-hold-1", "proj-hold", role="orchestrator", last_activity_at=t0),
+            ),
+            open_prs=(PrSnapshot("proj-hold", 40, "OPEN", "sha40", "pending", t0),),
+        )
+
+        def at(seconds: int, activity: str) -> Foto:
+            now = t0 + timedelta(seconds=seconds)
+            return _make_foto(
+                now,
+                projects=projects,
+                sessions=(
+                    _session(
+                        "proj-hold-1", "proj-hold", role="orchestrator", last_activity_at=t0
+                    ),
+                    _session(
+                        "proj-hold-2",
+                        "proj-hold",
+                        role="worker",
+                        status="pr_open",
+                        activity=activity,
+                        last_activity_at=t0,
+                        pr_numbers=(40,),
+                    ),
+                ),
+                open_prs=(PrSnapshot("proj-hold", 40, "OPEN", "sha40", "passing", now),),
+            )
+
+        active = detect_with_held(prev, at(60, "active"))
+        self.assertEqual(active.hechos, ())
+        self.assertEqual(active.held_ci_prs, frozenset({("proj-hold", 40)}))
+
+        moving = detect_with_held(prev, at(119, "idle"))
+        self.assertEqual(moving.hechos, ())
+        self.assertEqual(moving.held_ci_prs, frozenset({("proj-hold", 40)}))
+
+        settled = detect_with_held(prev, at(120, "idle"))
+        self.assertEqual([h.kind for h in settled.hechos], ["F2_ci_done"])
+        self.assertEqual(
+            settled.hechos[0].fact_key, "f2b:proj-hold:pr40:sha40:passing"
+        )
+        self.assertEqual(settled.hechos[0].session_id, "proj-hold-2")
+        self.assertEqual(settled.held_ci_prs, frozenset())
+
+    def test_f2_pr_approved_is_not_held_by_an_active_worker(self) -> None:
+        t0 = _ts("2026-11-22T12:00:00Z")
+        foto = _make_foto(
+            t0,
+            projects=(ProjectInfo(id="proj-ok", github_repo="gon0801/repo"),),
+            sessions=(
+                _session("proj-ok-1", "proj-ok", role="orchestrator", last_activity_at=t0),
+                _session(
+                    "proj-ok-2",
+                    "proj-ok",
+                    role="worker",
+                    status="pr_open",
+                    activity="active",
+                    last_activity_at=t0,
+                    pr_numbers=(50,),
+                ),
+            ),
+            reviews=(
+                ReviewSnapshot(
+                    "proj-ok-2", "proj-ok", 50, "sha50", "run-1", "complete", "approved", t0
+                ),
+            ),
+            open_prs=(PrSnapshot("proj-ok", 50, "OPEN", "sha50", "passing", t0),),
+        )
+
+        self.assertEqual([h.kind for h in detect(None, foto)], ["F2_pr_approved"])
 
     def test_f3_review_cancelled_and_failed_open_vs_closed_pr(self) -> None:
         now = _ts("2026-11-22T12:10:00Z")

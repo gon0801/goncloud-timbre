@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
+
 from timbre.models import (
     DetectorConfig,
     Foto,
     Hecho,
+    SessionSnapshot,
     format_utc_timestamp,
 )
 
@@ -48,6 +52,40 @@ def _has_pending_work(
     )
 
 
+def _pr_owner_workers(
+    curr_foto: Foto,
+    project_id: str,
+    pr_number: int,
+) -> tuple[SessionSnapshot, ...]:
+    """Return the project's worker sessions that own this PR."""
+    return tuple(
+        session
+        for session in curr_foto.sessions
+        if session.project_id == project_id
+        and session.role == "worker"
+        and pr_number in session.pr_numbers
+    )
+
+
+def _worker_settled(
+    session: SessionSnapshot,
+    captured_at: datetime,
+    idle_seconds: int,
+) -> bool:
+    """Return True once the worker cannot push a new head without showing activity first."""
+    if session.activity == "active":
+        return False
+    return (captured_at - session.last_activity_at).total_seconds() >= idle_seconds
+
+
+@dataclass(frozen=True, slots=True)
+class Detection:
+    """This tick's facts, plus the CI-done PRs held until their worker settles."""
+
+    hechos: tuple[Hecho, ...]
+    held_ci_prs: frozenset[tuple[str, int]] = frozenset()
+
+
 def detect(
     prev_foto: Foto | None,
     curr_foto: Foto,
@@ -55,12 +93,23 @@ def detect(
     config: DetectorConfig = DetectorConfig(),
 ) -> tuple[Hecho, ...]:
     """Detect deterministic F1-F5 facts from previous and current Foto snapshots."""
+    return detect_with_held(prev_foto, curr_foto, config=config).hechos
+
+
+def detect_with_held(
+    prev_foto: Foto | None,
+    curr_foto: Foto,
+    *,
+    config: DetectorConfig = DetectorConfig(),
+) -> Detection:
+    """Detect facts and report which finished-CI PRs wait for their worker to settle."""
     project_ids = sorted(
         {project.id for project in curr_foto.projects}
         | {session.project_id for session in curr_foto.sessions}
     )
 
     emitted: list[Hecho] = []
+    held: set[tuple[str, int]] = set()
 
     for pid in project_ids:
         project_sessions = [s for s in curr_foto.sessions if s.project_id == pid]
@@ -119,6 +168,7 @@ def detect(
                                 f"worker {session.id} idle for {int(idle_seconds)}s "
                                 f"(last activity after orchestrator {orch.id})"
                             ),
+                            session_id=session.id,
                         )
                     )
 
@@ -205,6 +255,15 @@ def detect(
                     and prev_pr.ci_state == "pending"
                     and pr.ci_state in ("passing", "failing")
                 ):
+                    owners = _pr_owner_workers(curr_foto, pid, num)
+                    if not all(
+                        _worker_settled(
+                            session, curr_foto.captured_at, config.worker_idle_seconds
+                        )
+                        for session in owners
+                    ):
+                        held.add((pid, num))
+                        continue
                     emitted.append(
                         Hecho(
                             kind="F2_ci_done",
@@ -217,6 +276,7 @@ def detect(
                                 f"PR #{num} CI pending -> {pr.ci_state} "
                                 f"on {pr.head_sha[:8]}"
                             ),
+                            session_id=owners[0].id if len(owners) == 1 else None,
                         )
                     )
 
@@ -267,9 +327,12 @@ def detect(
         if hecho.fact_key not in deduped:
             deduped[hecho.fact_key] = hecho
 
-    return tuple(
-        sorted(
-            deduped.values(),
-            key=lambda h: (h.project_id, h.kind, h.fact_key),
-        )
+    return Detection(
+        hechos=tuple(
+            sorted(
+                deduped.values(),
+                key=lambda h: (h.project_id, h.kind, h.fact_key),
+            )
+        ),
+        held_ci_prs=frozenset(held),
     )
