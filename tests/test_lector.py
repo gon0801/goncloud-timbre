@@ -1776,7 +1776,6 @@ class TestReadFoto(unittest.TestCase):
             ("standalone_leading_dash_id", {**base_session, "id": "-standalone"}),
             ("standalone_whitespace_id", {**base_session, "id": "   "}),
             ("standalone_invalid_role", {**base_session, "role": "unknown"}),
-            ("standalone_invalid_activity", {**base_session, "activity": "paused"}),
             ("standalone_invalid_timestamp", {**base_session, "lastActivityAt": "not-a-date"}),
             ("standalone_invalid_prs", {**base_session, "prs": "not-a-list"}),
         ]
@@ -1963,6 +1962,83 @@ class TestTurnReading(unittest.TestCase):
             outcome.command,
             "ao session get s-1 --transcript 20 --cap 200 --json",
         )
+
+    def test_waiting_input_and_unknown_activities_are_tolerated(self) -> None:
+        cases = (
+            ("waiting_input", "waiting_input", None),
+            ("paused", "unknown", "paused"),
+        )
+        for activity, expected, detail in cases:
+            with self.subTest(activity=activity):
+                outcome = read_foto(
+                    runner=FakeRunner(
+                        self._base_responses({**self._session(), "activity": activity})
+                    ),
+                    ao_bin="/bin/ao",
+                )
+                self.assertIsInstance(outcome, FotoOk)
+                session = outcome.foto.sessions[0]
+                self.assertEqual(session.activity, expected)
+                self.assertEqual(session.activity_detail, detail)
+
+    def test_unknown_turn_state_is_skipped_not_fatal(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "t-1",
+                                "state": "interrupted",
+                                "requestedAt": "2026-11-23T10:18:17Z",
+                            },
+                            {
+                                "id": "t-2",
+                                "state": "completed",
+                                "requestedAt": "2026-11-23T10:19:17Z",
+                                "completedAt": "2026-11-23T10:19:17Z",
+                            },
+                        ]
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        session = outcome.foto.sessions[0]
+        self.assertIsNotNone(session.last_turn)
+        assert session.last_turn is not None
+        self.assertEqual(session.last_turn.id, "t-2")
+
+    def test_only_unknown_turn_states_leave_the_turn_unknown(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "t-1",
+                                "state": "interrupted",
+                                "requestedAt": "2026-11-23T10:18:17Z",
+                            }
+                        ]
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
     def test_session_without_transcript_keeps_turn_unknown(self) -> None:
         responses = self._base_responses(self._session())

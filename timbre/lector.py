@@ -25,7 +25,7 @@ from timbre.guard import (
 
 from timbre.models import (
     SCHEMA_VERSION,
-    VALID_ACTIVITY_STATES,
+    RAW_ACTIVITY_STATES,
     VALID_REVIEW_STATUSES,
     VALID_SESSION_ROLES,
     VALID_TURN_STATES,
@@ -373,9 +373,13 @@ def _parse_session_item(item: Any) -> SessionSnapshot | None | str:
     if role not in VALID_SESSION_ROLES:
         return f"unsupported session role {role!r}"
 
-    activity = item["activity"]
-    if activity not in VALID_ACTIVITY_STATES:
-        return f"unsupported session activity {activity!r}"
+    raw_activity = item["activity"]
+    if raw_activity in RAW_ACTIVITY_STATES:
+        activity = raw_activity
+        activity_detail = None
+    else:
+        activity = "unknown"
+        activity_detail = raw_activity
 
     try:
         last_activity_at = parse_utc_timestamp(item["lastActivityAt"])
@@ -416,6 +420,7 @@ def _parse_session_item(item: Any) -> SessionSnapshot | None | str:
         last_activity_at=last_activity_at,
         updated_at=updated_at,
         pr_numbers=pr_numbers,
+        activity_detail=activity_detail,
     )
 
 
@@ -622,7 +627,7 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
             return "turn item missing string 'id'"
         state = item.get("state")
         if not isinstance(state, str) or state not in VALID_TURN_STATES:
-            return f"turn item has invalid 'state': {state!r}"
+            continue
         if state not in _FINISHED_TURN_STATES:
             continue
         started_raw = item.get("requestedAt") or item.get("startedAt")
@@ -672,6 +677,16 @@ def _read_last_turn(
     leave the turn unknown so one session cannot stop the whole tick.
     """
     windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
+
+    def contract(detail: str) -> CliContractError:
+        return CliContractError(
+            ao_version=ao_version,
+            command=turn_cmd,
+            detail=detail,
+            project_id=session.project_id,
+            session_id=session.id,
+        )
+
     for index, window in enumerate(windows):
         turn_cmd = (
             f"ao session get {session.id} --transcript {window} "
@@ -699,48 +714,24 @@ def _read_last_turn(
             combined = f"{turn_res.stderr}\n{turn_res.stdout}".lower()
             if any(marker in combined for marker in _NO_TRANSCRIPT_MARKERS):
                 return None
-            return CliContractError(
-                ao_version=ao_version,
-                command=turn_cmd,
-                detail=_format_cmd_error(turn_res),
-            )
+            return contract(_format_cmd_error(turn_res))
         turn_payload, json_err = _parse_json(turn_res.stdout)
         if json_err is not None:
-            return CliContractError(
-                ao_version=ao_version,
-                command=turn_cmd,
-                detail=json_err,
-            )
+            return contract(json_err)
         if not isinstance(turn_payload, dict):
-            return CliContractError(
-                ao_version=ao_version,
-                command=turn_cmd,
-                detail="session get payload is not a JSON object",
-            )
+            return contract("session get payload is not a JSON object")
         transcript = turn_payload.get("transcript")
         if not isinstance(transcript, dict):
-            return CliContractError(
-                ao_version=ao_version,
-                command=turn_cmd,
-                detail="session get payload is missing the 'transcript' object",
-            )
+            return contract("session get payload is missing the 'transcript' object")
         if "turns" not in transcript:
             if index + 1 < len(windows):
                 continue
             return None
         if not isinstance(transcript.get("turns"), list):
-            return CliContractError(
-                ao_version=ao_version,
-                command=turn_cmd,
-                detail="field 'turns' must be a list",
-            )
+            return contract("field 'turns' must be a list")
         parsed_turn = _parse_last_turn(turn_payload)
         if isinstance(parsed_turn, str):
-            return CliContractError(
-                ao_version=ao_version,
-                command=turn_cmd,
-                detail=parsed_turn,
-            )
+            return contract(parsed_turn)
         return parsed_turn
     return None
 

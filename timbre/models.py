@@ -11,7 +11,7 @@ from typing import Any, Literal
 SCHEMA_VERSION = 1
 
 SessionRole = Literal["orchestrator", "worker"]
-ActivityState = Literal["active", "idle", "exited"]
+ActivityState = Literal["active", "idle", "exited", "waiting_input", "unknown"]
 TurnState = Literal["completed", "failed", "running", "queued", "recovered"]
 CiState = Literal["passing", "failing", "pending", "unknown", "none"]
 ReviewStatus = Literal["complete", "running", "pending", "cancelled", "failed", "ineligible"]
@@ -28,7 +28,10 @@ FactKind = Literal[
 FactTarget = Literal["orchestrator", "david"]
 
 VALID_SESSION_ROLES: frozenset[str] = frozenset({"orchestrator", "worker"})
-VALID_ACTIVITY_STATES: frozenset[str] = frozenset({"active", "idle", "exited"})
+VALID_ACTIVITY_STATES: frozenset[str] = frozenset(
+    {"active", "idle", "exited", "waiting_input", "unknown"}
+)
+RAW_ACTIVITY_STATES: frozenset[str] = frozenset({"active", "idle", "exited", "waiting_input"})
 VALID_TURN_STATES: frozenset[str] = frozenset(
     {"completed", "failed", "running", "queued", "recovered"}
 )
@@ -182,6 +185,7 @@ class SessionSnapshot:
     updated_at: datetime
     pr_numbers: tuple[int, ...]
     last_turn: TurnSnapshot | None = None
+    activity_detail: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -195,6 +199,7 @@ class SessionSnapshot:
             "updated_at": format_utc_timestamp(self.updated_at),
             "pr_numbers": list(self.pr_numbers),
             "last_turn": self.last_turn.to_dict() if self.last_turn is not None else None,
+            "activity_detail": self.activity_detail,
         }
 
     @classmethod
@@ -207,6 +212,9 @@ class SessionSnapshot:
         raw_turn = data.get("last_turn")
         if raw_turn is not None and not isinstance(raw_turn, Mapping):
             raise ValueError("field 'last_turn' must be an object or null")
+        raw_detail = data.get("activity_detail")
+        if raw_detail is not None and not isinstance(raw_detail, str):
+            raise ValueError("field 'activity_detail' must be str or null")
         return cls(
             id=_require_str(data, "id"),
             project_id=_require_str(data, "project_id"),
@@ -220,6 +228,7 @@ class SessionSnapshot:
             last_turn=(
                 TurnSnapshot.from_dict(raw_turn) if isinstance(raw_turn, Mapping) else None
             ),
+            activity_detail=raw_detail,
         )
 
 
@@ -375,6 +384,8 @@ class CliContractError:
     ao_version: str
     command: str
     detail: str
+    project_id: str | None = None
+    session_id: str | None = None
 
 
 ReadOutcome = FotoOk | DaemonOffline | CliContractError
