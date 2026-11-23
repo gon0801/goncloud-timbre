@@ -27,6 +27,7 @@ from timbre.models import (
     DaemonOffline,
     Foto,
     FotoOk,
+    format_utc_timestamp,
 )
 
 
@@ -1896,6 +1897,11 @@ class TestCliExitCodes(unittest.TestCase):
 
 
 class TestTurnReading(unittest.TestCase):
+    FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+    def _fixture(self, name: str) -> str:
+        return (self.FIXTURES / name).read_text(encoding="utf-8")
+
     def _base_responses(self, session_payload: dict[str, object]) -> dict[tuple[str, ...], CmdResult]:
         return {
             ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
@@ -1975,29 +1981,85 @@ class TestTurnReading(unittest.TestCase):
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
         self.assertIsInstance(outcome, CliContractError)
 
-    def test_missing_turns_is_drift_unless_the_transcript_is_empty(self) -> None:
+    def test_real_0153_window_without_turns_retries_with_60_and_uses_its_turn(self) -> None:
         responses = self._base_responses(self._session())
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
         ] = CmdResult(
             returncode=0,
-            stdout=json.dumps({"transcript": {"entries": [{"kind": "message"}]}}),
+            stdout=self._fixture("ao_0153_session_get_20_no_turns.json"),
             stderr="",
         )
-        drift = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
-        self.assertIsInstance(drift, CliContractError)
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=self._fixture("ao_0153_session_get_60_with_turns.json"),
+            stderr="",
+        )
+        runner = FakeRunner(responses)
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        turn = outcome.foto.sessions[0].last_turn
+        self.assertIsNotNone(turn)
+        assert turn is not None
+        self.assertEqual(turn.state, "completed")
+        self.assertEqual(format_utc_timestamp(turn.completed_at), "2026-11-23T18:12:11Z")
+        self.assertIn(
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json"),
+            runner.calls,
+        )
+        self.assertIn(
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "200", "--json"),
+            runner.calls,
+        )
 
-        empty_responses = self._base_responses(self._session())
-        empty_responses[
+    def test_real_0153_window_without_turns_in_both_windows_leaves_turn_unknown(self) -> None:
+        responses = self._base_responses(self._session())
+        for window in ("20", "60"):
+            responses[
+                ("/bin/ao", "session", "get", "s-1", "--transcript", window, "--cap", "200", "--json")
+            ] = CmdResult(
+                returncode=0,
+                stdout=self._fixture("ao_0153_session_get_20_no_turns.json"),
+                stderr="",
+            )
+        runner = FakeRunner(responses)
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        self.assertIsNone(outcome.foto.sessions[0].last_turn)
+        self.assertEqual(len([c for c in runner.calls if c[1:3] == ("session", "get")]), 2)
+
+    def test_turns_present_but_not_a_list_fails_closed_without_retry(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
         ] = CmdResult(
             returncode=0,
-            stdout=json.dumps({"transcript": {"entries": []}}),
+            stdout=json.dumps({"transcript": {"turns": "nope", "entries": []}}),
             stderr="",
         )
-        empty = read_foto(runner=FakeRunner(empty_responses), ao_bin="/bin/ao")
-        self.assertIsInstance(empty, FotoOk)
-        self.assertIsNone(empty.foto.sessions[0].last_turn)
+        runner = FakeRunner(responses)
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, CliContractError)
+        self.assertFalse(
+            any(c[5:6] == ("60",) for c in runner.calls if c[1:3] == ("session", "get"))
+        )
+
+    def test_retry_window_with_unknown_option_still_fails_closed(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=self._fixture("ao_0153_session_get_20_no_turns.json"),
+            stderr="",
+        )
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "200", "--json")
+        ] = CmdResult(returncode=2, stdout="", stderr="unknown option '--cap'")
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, CliContractError)
 
 
     def test_recovered_turn_from_ao_0154_is_accepted_but_not_healthy(self) -> None:

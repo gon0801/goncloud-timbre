@@ -52,6 +52,7 @@ DEFAULT_AO_TIMEOUT = 10.0
 DEFAULT_GH_TIMEOUT = 15.0
 POST_CRASH_PR_GRACE_SECONDS = 86400.0
 TURN_TRANSCRIPT_ENTRIES = 20
+TURN_TRANSCRIPT_RETRY_ENTRIES = 60
 TURN_TRANSCRIPT_CAP = 200
 _FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed", "recovered"})
 _NO_TRANSCRIPT_MARKERS: tuple[str, ...] = (
@@ -608,9 +609,6 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
         return "session get payload is missing the 'transcript' object"
     raw_turns = transcript.get("turns")
     if raw_turns is None:
-        raw_entries = transcript.get("entries")
-        if isinstance(raw_entries, list) and not raw_entries:
-            return None
         return "missing required field 'turns'"
     if not isinstance(raw_turns, list):
         return "field 'turns' must be a list"
@@ -657,6 +655,94 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
     if not finished:
         return None
     return max(finished, key=lambda turn: (turn.started_at, turn.id))
+
+
+def _read_last_turn(
+    resolved_ao: str,
+    session: SessionSnapshot,
+    *,
+    runner: CommandRunner,
+    ao_timeout: float,
+    ao_version: str,
+) -> TurnSnapshot | None | DaemonOffline | CliContractError:
+    """Read the newest finished turn, retrying once when the window omits `turns`.
+
+    AO 0.15.3 omits `turns` when the requested entry window does not cross a turn
+    boundary. That is not a contract error: retry once with a wider window, then
+    leave the turn unknown so one session cannot stop the whole tick.
+    """
+    windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
+    for index, window in enumerate(windows):
+        turn_cmd = (
+            f"ao session get {session.id} --transcript {window} "
+            f"--cap {TURN_TRANSCRIPT_CAP} --json"
+        )
+        turn_res = run_guarded(
+            runner,
+            [
+                resolved_ao,
+                "session",
+                "get",
+                session.id,
+                "--transcript",
+                str(window),
+                "--cap",
+                str(TURN_TRANSCRIPT_CAP),
+                "--json",
+            ],
+            ao_timeout,
+            scope="read",
+        )
+        if turn_res.returncode != 0:
+            if _is_daemon_unreachable(turn_res):
+                return DaemonOffline(reason=_format_cmd_error(turn_res))
+            combined = f"{turn_res.stderr}\n{turn_res.stdout}".lower()
+            if any(marker in combined for marker in _NO_TRANSCRIPT_MARKERS):
+                return None
+            return CliContractError(
+                ao_version=ao_version,
+                command=turn_cmd,
+                detail=_format_cmd_error(turn_res),
+            )
+        turn_payload, json_err = _parse_json(turn_res.stdout)
+        if json_err is not None:
+            return CliContractError(
+                ao_version=ao_version,
+                command=turn_cmd,
+                detail=json_err,
+            )
+        if not isinstance(turn_payload, dict):
+            return CliContractError(
+                ao_version=ao_version,
+                command=turn_cmd,
+                detail="session get payload is not a JSON object",
+            )
+        transcript = turn_payload.get("transcript")
+        if not isinstance(transcript, dict):
+            return CliContractError(
+                ao_version=ao_version,
+                command=turn_cmd,
+                detail="session get payload is missing the 'transcript' object",
+            )
+        if "turns" not in transcript:
+            if index + 1 < len(windows):
+                continue
+            return None
+        if not isinstance(transcript.get("turns"), list):
+            return CliContractError(
+                ao_version=ao_version,
+                command=turn_cmd,
+                detail="field 'turns' must be a list",
+            )
+        parsed_turn = _parse_last_turn(turn_payload)
+        if isinstance(parsed_turn, str):
+            return CliContractError(
+                ao_version=ao_version,
+                command=turn_cmd,
+                detail=parsed_turn,
+            )
+        return parsed_turn
+    return None
 
 
 def read_foto(
@@ -903,54 +989,16 @@ def read_foto(
         if session.is_terminated or session.activity == "active":
             enriched_sessions.append(session)
             continue
-        turn_cmd = (
-            f"ao session get {session.id} --transcript {TURN_TRANSCRIPT_ENTRIES} "
-            f"--cap {TURN_TRANSCRIPT_CAP} --json"
+        turn = _read_last_turn(
+            resolved_ao,
+            session,
+            runner=runner,
+            ao_timeout=ao_timeout,
+            ao_version=ao_version,
         )
-        turn_res = run_guarded(
-            runner,
-            [
-                resolved_ao,
-                "session",
-                "get",
-                session.id,
-                "--transcript",
-                str(TURN_TRANSCRIPT_ENTRIES),
-                "--cap",
-                str(TURN_TRANSCRIPT_CAP),
-                "--json",
-            ],
-            ao_timeout,
-            scope="read",
-        )
-        if turn_res.returncode != 0:
-            if _is_daemon_unreachable(turn_res):
-                return DaemonOffline(reason=_format_cmd_error(turn_res))
-            combined = f"{turn_res.stderr}\n{turn_res.stdout}".lower()
-            if any(marker in combined for marker in _NO_TRANSCRIPT_MARKERS):
-                # A Terminal UI session has no durable transcript; leave the turn unknown.
-                enriched_sessions.append(session)
-                continue
-            return CliContractError(
-                ao_version=ao_version,
-                command=turn_cmd,
-                detail=_format_cmd_error(turn_res),
-            )
-        turn_payload, json_err = _parse_json(turn_res.stdout)
-        if json_err is not None:
-            return CliContractError(
-                ao_version=ao_version,
-                command=turn_cmd,
-                detail=json_err,
-            )
-        parsed_turn = _parse_last_turn(turn_payload)
-        if isinstance(parsed_turn, str):
-            return CliContractError(
-                ao_version=ao_version,
-                command=turn_cmd,
-                detail=parsed_turn,
-            )
-        enriched_sessions.append(replace(session, last_turn=parsed_turn))
+        if isinstance(turn, (DaemonOffline, CliContractError)):
+            return turn
+        enriched_sessions.append(replace(session, last_turn=turn))
     sessions = enriched_sessions
 
     # 5. Read reviews for live non-terminated workers only
