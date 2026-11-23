@@ -810,15 +810,15 @@ def run_tick(
             if len(recent) >= config.rate_cap_per_hour:
                 reason = "rate_cap_6_per_hour"
                 esc_text = (
-                    f"[TIMBRE] Escalation ({curr_foto.machine} / {pid}): "
-                    f"rate cap reached ({len(recent)}/{config.rate_cap_per_hour} in 60m); "
-                    f"project silenced ({reason}). Trigger: {hecho.summary}"
+                    f"[TIMBRE] Rate limit ({curr_foto.machine} / {pid}): "
+                    f"{len(recent)}/{config.rate_cap_per_hour} sends in 60m; "
+                    f"pausing sends until rolling window clears. Trigger: {hecho.summary}"
                 )
                 if config.dry_run:
                     record_event(
                         {
                             "ts": captured_str,
-                            "event": "dry_run_escalated_cap",
+                            "event": "dry_run_rate_limited",
                             "project_id": pid,
                             "orch_id": orch.id,
                             "kind": hecho.kind,
@@ -828,31 +828,40 @@ def run_tick(
                     )
                     continue
 
-                esc_key = f"escalate_cap:{pid}:{captured_str}"
-                notify_res = _send_or_queue_david(
-                    state=state,
-                    state_path=state_path,
-                    notifier=active_notifier,
-                    fact_key=esc_key,
-                    text=esc_text,
-                    now_dt=captured_at,
-                    kind="escalated_cap",
-                    project_id=pid,
-                )
-                silence.add(pid, reason, captured_at)
-                silence.save(silence_path)
+                window_anchor = min(recent)
+                notice_key = f"rate_cap:{pid}:{window_anchor}"
+                prior_notice = state.sent_keys.get(notice_key)
+                notified = False
+                if not (prior_notice and prior_notice.get("status") == "sent") and not _has_pending_alert(
+                    state, notice_key
+                ):
+                    notify_res = _send_or_queue_david(
+                        state=state,
+                        state_path=state_path,
+                        notifier=active_notifier,
+                        fact_key=notice_key,
+                        text=esc_text,
+                        now_dt=captured_at,
+                        kind="rate_limited",
+                        project_id=pid,
+                    )
+                    notified = notify_res.ok
+
                 record_event(
                     {
                         "ts": captured_str,
-                        "event": "escalated_cap",
+                        "event": "rate_limited",
                         "project_id": pid,
                         "orch_id": orch.id,
                         "kind": hecho.kind,
                         "fact_key": hecho.fact_key,
                         "reason": reason,
-                        "notified": notify_res.ok,
+                        "notified": notified,
                     }
                 )
+                ci_pr = _extract_f2_ci_pr(hecho)
+                if ci_pr is not None:
+                    deferred_ci_prs.add(ci_pr)
                 continue
 
             if prior and prior.get("status") == "pending_send":

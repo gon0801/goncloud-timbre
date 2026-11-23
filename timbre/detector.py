@@ -166,14 +166,23 @@ def detect(
                         )
                     )
 
-        # F2b: CI transition from pending to passing/failing on an open PR
+        # F2b: CI transition from pending to passing/failing on a PR owned by this project
         if prev_foto is not None:
+            owned_prs = {
+                num for session in project_sessions for num in session.pr_numbers
+            } | {
+                review.pr_number
+                for review in curr_foto.reviews
+                if review.project_id == pid
+            }
             prev_open_prs = {
                 pr.number: pr
                 for pr in prev_foto.open_prs
                 if pr.project_id == pid and pr.state.upper() == "OPEN"
             }
             for num, pr in open_prs.items():
+                if num not in owned_prs:
+                    continue
                 prev_pr = prev_open_prs.get(num)
                 if (
                     prev_pr is not None

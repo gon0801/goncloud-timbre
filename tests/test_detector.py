@@ -435,6 +435,15 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
         projects = (ProjectInfo(id="proj-ci", github_repo="gon0801/repo"),)
         sessions = (
             _session("proj-ci-1", "proj-ci", role="orchestrator", last_activity_at=t1),
+            _session(
+                "proj-ci-2",
+                "proj-ci",
+                role="worker",
+                status="working",
+                activity="active",
+                last_activity_at=t1,
+                pr_numbers=(10, 11, 12),
+            ),
         )
 
         prev_pending = _make_foto(
@@ -445,6 +454,8 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 PrSnapshot("proj-ci", 10, "OPEN", sha, "pending", t0),
                 PrSnapshot("proj-ci", 11, "OPEN", sha, "pending", t0),
                 PrSnapshot("proj-ci", 12, "OPEN", sha, "passing", t0),
+                # PR #99 is not owned by any session or review in proj-ci (e.g., opened on another machine)
+                PrSnapshot("proj-ci", 99, "OPEN", sha, "pending", t0),
             ),
         )
         curr = _make_foto(
@@ -455,6 +466,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 PrSnapshot("proj-ci", 10, "OPEN", sha, "passing", t1),
                 PrSnapshot("proj-ci", 11, "OPEN", sha, "failing", t1),
                 PrSnapshot("proj-ci", 12, "OPEN", sha, "passing", t1),
+                PrSnapshot("proj-ci", 99, "OPEN", sha, "passing", t1),
             ),
         )
 
@@ -820,6 +832,7 @@ class TestHechoSerializationAndDetectCli(unittest.TestCase):
                     status="merged",
                     activity="idle",
                     last_activity_at=_ts("2026-11-22T12:00:30Z"),
+                    pr_numbers=(712,),
                 ),
             ),
             open_prs=(PrSnapshot("orbit-temporada-01", 712, "OPEN", sha, "passing", t1),),

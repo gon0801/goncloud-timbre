@@ -552,7 +552,7 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(len(world.send_calls), 1)
             self.assertEqual(r2.actions[0]["event"], "sent")
 
-    def test_rate_cap_allows_six_and_escalates_and_silences_on_seventh(self) -> None:
+    def test_rate_cap_allows_six_and_pauses_until_rolling_window_clears(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             base = _utc(2026, 11, 22, 10, 0, 0)
@@ -623,12 +623,38 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 6)
             self.assertEqual(len(notifier.messages), 1)
-            self.assertIn("rate_cap_6_per_hour", notifier.messages[0])
-            self.assertTrue(any(a["event"] == "escalated_cap" for a in rep7.actions))
+            self.assertIn("6/6", notifier.messages[0])
+            self.assertTrue(any(a["event"] == "rate_limited" for a in rep7.actions))
 
+            # Must NOT permanently silence the project in silence.json
             silence = SilenceStore.load(state_dir / "silence.json")
-            self.assertTrue(silence.is_silenced("proj-a"))
-            self.assertEqual(silence.entries["proj-a"]["reason"], "rate_cap_6_per_hour")
+            self.assertFalse(silence.is_silenced("proj-a"))
+
+            # Another tick inside the same 60-minute window stays throttled without duplicate Telegram
+            rep7_repeat = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t_tick7 + timedelta(minutes=1),
+            )
+            self.assertEqual(len(world.send_calls), 6)
+            self.assertEqual(len(notifier.messages), 1)
+            self.assertTrue(any(a["event"] == "rate_limited" for a in rep7_repeat.actions))
+
+            # Once the oldest send ages past 60m, dispatching resumes automatically
+            t_tick_recovered = base + timedelta(minutes=66)
+            rep8 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t_tick_recovered,
+            )
+            self.assertEqual(len(world.send_calls), 7)
+            self.assertTrue(any(a["event"] == "sent" for a in rep8.actions))
 
     def test_two_unanswered_alerts_escalates_and_silences_on_third(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1549,9 +1575,10 @@ class TestDispatchFlows(unittest.TestCase):
                 ao_bin="ao",
                 now=lambda: t_tick,
             )
-            self.assertEqual([a["event"] for a in rep.actions], ["escalated_cap"])
+            self.assertEqual([a["event"] for a in rep.actions], ["rate_limited"])
             self.assertEqual(world.send_calls, [])
             self.assertEqual(len(TimbreState.load(state_dir / "state.json").hourly_sends["proj-a"]), 6)
+            self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
 
     def test_pending_send_recovers_from_transient_pre_daemon_failure(self) -> None:
         t_orch = _utc(2026, 11, 22, 10, 0, 0)
@@ -1719,6 +1746,7 @@ class TestDispatchFlows(unittest.TestCase):
                         role="orchestrator",
                         activity="idle",
                         last_activity_at=t0,
+                        pr_numbers=[10],
                     )
                 ],
                 prs_by_repo={"gon0801/repo-a": [pr_payload(10, "IN_PROGRESS", "", t0)]},
@@ -1740,6 +1768,7 @@ class TestDispatchFlows(unittest.TestCase):
                 role="orchestrator",
                 activity="active",
                 last_activity_at=t0 + timedelta(minutes=1),
+                pr_numbers=[10],
             )
             world.prs_by_repo["gon0801/repo-a"] = [
                 pr_payload(10, "COMPLETED", "FAILURE", t0 + timedelta(minutes=1))
@@ -1763,6 +1792,7 @@ class TestDispatchFlows(unittest.TestCase):
                 role="orchestrator",
                 activity="idle",
                 last_activity_at=t0 + timedelta(minutes=1),
+                pr_numbers=[10],
             )
             r3 = run_tick(
                 state_dir=state_dir,
@@ -1792,6 +1822,7 @@ class TestDispatchFlows(unittest.TestCase):
                         role="orchestrator",
                         activity="idle",
                         last_activity_at=t0,
+                        pr_numbers=[10],
                     ),
                     _make_ao_session_json(
                         session_id="orch-b",
@@ -1799,6 +1830,7 @@ class TestDispatchFlows(unittest.TestCase):
                         role="orchestrator",
                         activity="idle",
                         last_activity_at=t0,
+                        pr_numbers=[20],
                     ),
                 ],
                 prs_by_repo={
@@ -1877,6 +1909,7 @@ class TestDispatchFlows(unittest.TestCase):
                         role="orchestrator",
                         activity="idle",
                         last_activity_at=t0,
+                        pr_numbers=[10],
                     ),
                     _make_ao_session_json(
                         session_id="orch-b",
@@ -1884,6 +1917,7 @@ class TestDispatchFlows(unittest.TestCase):
                         role="orchestrator",
                         activity="idle",
                         last_activity_at=t0,
+                        pr_numbers=[20],
                     ),
                 ],
                 prs_by_repo={
@@ -1928,6 +1962,7 @@ class TestDispatchFlows(unittest.TestCase):
                 role="orchestrator",
                 activity="idle",
                 last_activity_at=t0 + timedelta(minutes=1),
+                pr_numbers=[30],
             )
             world.prs_by_repo["gon0801/repo-b"] = [
                 pr_payload(30, "COMPLETED", "SUCCESS", t0 + timedelta(minutes=1))
