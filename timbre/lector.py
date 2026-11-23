@@ -331,20 +331,26 @@ def _save_repo_cache(path: Path, entries: Mapping[str, tuple[str | None, datetim
                 pass
 
 
-def _parse_session_item(item: Any) -> SessionSnapshot | str:
+def _parse_session_item(item: Any) -> SessionSnapshot | None | str:
     if not isinstance(item, dict):
         return "session item is not an object"
 
-    required_str_keys = ("id", "projectId", "role", "status", "activity", "lastActivityAt", "updatedAt")
+    required_str_keys = ("id", "role", "status", "activity", "lastActivityAt", "updatedAt")
     for key in required_str_keys:
         val = item.get(key)
         if not isinstance(val, str) or not val:
             return f"missing or invalid required field {key!r}"
 
-    for id_key in ("id", "projectId"):
-        id_val = item[id_key]
-        if not id_val.strip() or id_val.startswith("-"):
-            return f"invalid required field {id_key!r}: {id_val!r}"
+    project_id = item.get("projectId")
+    if not isinstance(project_id, str):
+        return "missing or invalid required field 'projectId'"
+
+    session_id = item["id"]
+    if not session_id.strip() or session_id.startswith("-"):
+        return f"invalid required field 'id': {session_id!r}"
+
+    if project_id and (not project_id.strip() or project_id.startswith("-")):
+        return f"invalid required field 'projectId': {project_id!r}"
 
     if "isTerminated" not in item or not isinstance(item["isTerminated"], bool):
         return "missing or invalid required field 'isTerminated'"
@@ -383,9 +389,12 @@ def _parse_session_item(item: Any) -> SessionSnapshot | str:
     else:
         return "field 'prs' must be a list"
 
+    if project_id == "":
+        return None
+
     return SessionSnapshot(
-        id=item["id"],
-        project_id=item["projectId"],
+        id=session_id,
+        project_id=project_id,
         role=role,
         status=item["status"],
         activity=activity,
@@ -811,6 +820,8 @@ def read_foto(
                 command=sess_ls_cmd,
                 detail=parsed,
             )
+        if parsed is None:
+            continue
         sessions.append(parsed)
 
     # 4. Read reviews for live non-terminated workers only
