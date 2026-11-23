@@ -112,11 +112,12 @@ def detect(
             pr = open_prs.get(review.pr_number)
             if pr is None:
                 continue
+            if review.target_sha != pr.head_sha:
+                continue
 
             if (
                 review.status == "complete"
                 and review.verdict == "approved"
-                and review.target_sha == pr.head_sha
                 and pr.ci_state in ("passing", "none")
             ):
                 emitted.append(

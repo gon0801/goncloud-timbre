@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
+from timbre.detector import detect
 from timbre.lector import (
     MACOS_AO_FALLBACK,
     CmdResult,
@@ -168,6 +169,32 @@ class TestTimestampAndParsing(unittest.TestCase):
                 ),
                 "failing",
             )
+
+    def test_reduce_ci_rollup_stale_or_empty_conclusion_returns_unknown(self) -> None:
+        self.assertEqual(reduce_ci_rollup(None), "none")
+        self.assertEqual(reduce_ci_rollup([]), "none")
+
+        self.assertEqual(
+            reduce_ci_rollup(
+                [
+                    {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                    {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "STALE"},
+                ]
+            ),
+            "unknown",
+        )
+        self.assertEqual(
+            reduce_ci_rollup(
+                [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": ""}]
+            ),
+            "unknown",
+        )
+        self.assertEqual(
+            reduce_ci_rollup(
+                [{"__typename": "StatusContext", "context": "ci/check", "state": "STALE"}]
+            ),
+            "unknown",
+        )
 
 
 class TestBinaryResolution(unittest.TestCase):
@@ -808,6 +835,344 @@ class TestReadFoto(unittest.TestCase):
         self.assertEqual(len(outcome.foto.open_prs), 1)
         self.assertEqual(outcome.foto.open_prs[0].number, 735)
         self.assertEqual(outcome.foto.open_prs[0].project_id, "orbit-temporada-01")
+
+    def test_status_contract_drift_returns_cli_contract_error(self) -> None:
+        drift_runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): CmdResult(
+                    returncode=1, stdout="", stderr="Error: unknown flag: --json\n"
+                ),
+                ("/bin/ao", "--version"): CmdResult(
+                    returncode=0, stdout="ao version 0.16.0\n", stderr=""
+                ),
+            }
+        )
+        out_drift = read_foto(runner=drift_runner, ao_bin="/bin/ao")
+        self.assertIsInstance(out_drift, CliContractError)
+        assert isinstance(out_drift, CliContractError)
+        self.assertEqual(out_drift.ao_version, "0.16.0")
+        self.assertEqual(out_drift.command, "ao status --json")
+        self.assertIn("unknown flag", out_drift.detail)
+
+        for msg in ("connection refused", "daemon not running"):
+            offline_runner = FakeRunner(
+                {
+                    ("/bin/ao", "status", "--json"): CmdResult(
+                        returncode=1, stdout="", stderr=msg
+                    )
+                }
+            )
+            out_off = read_foto(runner=offline_runner, ao_bin="/bin/ao")
+            self.assertIsInstance(out_off, DaemonOffline)
+
+    def test_leading_dash_project_or_session_id_and_bad_repo_cache(self) -> None:
+        # 1. Malformed project ID starting with '-' -> CliContractError (never LockViolationError)
+        bad_proj_runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {"projects": [{"id": "-malformed-project"}]}
+                ),
+            }
+        )
+        out_proj = read_foto(runner=bad_proj_runner, ao_bin="/bin/ao")
+        self.assertIsInstance(out_proj, CliContractError)
+
+        # 2. Malformed worker session ID starting with '-' -> CliContractError (never LockViolationError)
+        bad_sess_runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok({"projects": []}),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "-bad-worker",
+                                "projectId": "proj-a",
+                                "role": "worker",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T20:00:00Z",
+                                "updatedAt": "2026-11-22T20:00:00Z",
+                            }
+                        ]
+                    }
+                ),
+            }
+        )
+        out_sess = read_foto(runner=bad_sess_runner, ao_bin="/bin/ao")
+        self.assertIsInstance(out_sess, CliContractError)
+
+        # 3. Poisoned repo_cache.json entry -> ignored, falls back to `ao project get`
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = Path(tmpdir) / "repo_cache.json"
+            t0 = datetime(2026, 11, 22, 20, 0, 0, tzinfo=timezone.utc)
+            cache_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "entries": {
+                            "proj-a": {
+                                "github_repo": "--evil-flag",
+                                "cached_at": "2026-11-22T19:59:00Z",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cache_runner = FakeRunner(
+                {
+                    ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                    ("/bin/ao", "--version"): _ao_version_ok(),
+                    ("/bin/ao", "project", "ls", "--json"): _ok(
+                        {"projects": [{"id": "proj-a"}]}
+                    ),
+                    ("/bin/ao", "project", "get", "proj-a", "--json"): _ok(
+                        {
+                            "status": "ok",
+                            "project": {
+                                "id": "proj-a",
+                                "repo": "https://github.com/gon0801/good-repo",
+                            },
+                        }
+                    ),
+                    ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                        {"data": []}
+                    ),
+                    (
+                        "/bin/gh",
+                        "pr",
+                        "list",
+                        "--repo",
+                        "gon0801/good-repo",
+                        "--state",
+                        "open",
+                        "--json",
+                        "number,state,headRefOid,updatedAt,statusCheckRollup",
+                    ): _ok([]),
+                }
+            )
+            out_cache = read_foto(
+                runner=cache_runner,
+                ao_bin="/bin/ao",
+                gh_bin="/bin/gh",
+                repo_cache_path=cache_path,
+                now=lambda: t0,
+            )
+            self.assertIsInstance(out_cache, FotoOk)
+            assert isinstance(out_cache, FotoOk)
+            self.assertEqual(out_cache.foto.projects[0].github_repo, "gon0801/good-repo")
+
+    def test_case_insensitive_github_repo_dedupe_prevents_pr_leak(self) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {
+                        "projects": [
+                            {"id": "goncloud-orbit"},
+                            {"id": "orbit-temporada-01"},
+                        ]
+                    }
+                ),
+                ("/bin/ao", "project", "get", "goncloud-orbit", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "goncloud-orbit",
+                            "repo": "git@github.com:gon0801/goncloud-orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "project", "get", "orbit-temporada-01", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "orbit-temporada-01",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "goncloud-orbit-1",
+                                "projectId": "goncloud-orbit",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T10:00:00Z",
+                                "updatedAt": "2026-11-22T10:00:00Z",
+                            },
+                            {
+                                "id": "orbit-temporada-01-1",
+                                "projectId": "orbit-temporada-01",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T20:00:00Z",
+                                "updatedAt": "2026-11-22T20:00:00Z",
+                            },
+                            {
+                                "id": "orbit-temporada-01-2",
+                                "projectId": "orbit-temporada-01",
+                                "role": "worker",
+                                "status": "working",
+                                "activity": "active",
+                                "prs": [{"number": 712}],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T20:05:00Z",
+                                "updatedAt": "2026-11-22T20:05:00Z",
+                            },
+                        ]
+                    }
+                ),
+                ("/bin/ao", "review", "ls", "orbit-temporada-01-2", "--json"): _ok(
+                    {"reviews": []}
+                ),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/goncloud-orbit",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): _ok(
+                    [
+                        {
+                            "number": 712,
+                            "state": "OPEN",
+                            "headRefOid": "sha712",
+                            "updatedAt": "2026-11-22T20:04:00Z",
+                            "statusCheckRollup": [],
+                        }
+                    ]
+                ),
+            }
+        )
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        gh_calls = [c for c in runner.calls if c[0] == "/bin/gh"]
+        self.assertEqual(len(gh_calls), 1)
+        self.assertEqual(
+            [(pr.project_id, pr.number) for pr in outcome.foto.open_prs],
+            [("orbit-temporada-01", 712)],
+        )
+
+    def test_shared_repo_unowned_pr_attributes_to_crashed_project_not_finished_idle_project(
+        self,
+    ) -> None:
+        captured = datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc)
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {
+                        "projects": [
+                            {"id": "goncloud-orbit"},
+                            {"id": "orbit-temporada-01"},
+                        ]
+                    }
+                ),
+                ("/bin/ao", "project", "get", "goncloud-orbit", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "goncloud-orbit",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "project", "get", "orbit-temporada-01", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "orbit-temporada-01",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "goncloud-orbit-1",
+                                "projectId": "goncloud-orbit",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T10:00:00Z",
+                                "updatedAt": "2026-11-22T10:00:00Z",
+                            },
+                            {
+                                "id": "orbit-temporada-01-1",
+                                "projectId": "orbit-temporada-01",
+                                "role": "orchestrator",
+                                "status": "terminated",
+                                "activity": "exited",
+                                "prs": [],
+                                "isTerminated": True,
+                                "lastActivityAt": "2026-11-22T17:50:00Z",
+                                "updatedAt": "2026-11-22T17:50:00Z",
+                            },
+                        ]
+                    }
+                ),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/goncloud-Orbit",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): _ok(
+                    [
+                        {
+                            "number": 735,
+                            "state": "OPEN",
+                            "headRefOid": "sha735",
+                            "updatedAt": "2026-11-22T12:00:00Z",
+                            "statusCheckRollup": [],
+                        }
+                    ]
+                ),
+            }
+        )
+        outcome = read_foto(
+            runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: captured
+        )
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(
+            [(pr.project_id, pr.number) for pr in outcome.foto.open_prs],
+            [("orbit-temporada-01", 735)],
+        )
+        hechos = detect(None, outcome.foto)
+        self.assertEqual(
+            [(h.project_id, h.kind) for h in hechos],
+            [("orbit-temporada-01", "F4_orch_terminated")],
+        )
 
 
 class TestCliExitCodes(unittest.TestCase):
