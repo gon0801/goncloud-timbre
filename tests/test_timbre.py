@@ -709,7 +709,8 @@ class TestDispatchFlows(unittest.TestCase):
 
             self.assertEqual(len(world.send_calls), 2)
             self.assertEqual(len(notifier.messages), 1)
-            self.assertIn("orch_unresponsive_2_alerts", notifier.messages[0])
+            self.assertIn("2 avisos seguidos", notifier.messages[0])
+            self.assertIn("timbre silence rm proj-a", notifier.messages[0])
 
             silence = SilenceStore.load(state_dir / "silence.json")
             self.assertTrue(silence.is_silenced("proj-a"))
@@ -2652,6 +2653,42 @@ class TestStateAndCli(unittest.TestCase):
             self.assertEqual(rc_strict, EXIT_OK)
             strict_parsed = json.loads("".join(strict_stream.chunks))
             self.assertEqual(strict_parsed["orchestrator_rules"], "Regla: 🚀 ✅ verificar PR")
+
+    def test_david_telegram_alerts_use_plain_spanish_and_friendly_machine_names(self) -> None:
+        from timbre.dispatch import _format_david_hecho_message, _friendly_machine_name
+        from timbre.models import Hecho
+
+        self.assertEqual(_friendly_machine_name("Mac.lan"), "MacBook Pro")
+        self.assertEqual(_friendly_machine_name("Gons-Mac-Mini-2.local"), "Mac Mini")
+        self.assertEqual(_friendly_machine_name("Gon-PC"), "Gon-PC")
+
+        f4 = Hecho(
+            kind="F4_orch_terminated",
+            project_id="goncloud-orbit",
+            target="david",
+            orchestrator_id="orch-1",
+            fact_key="f4:goncloud-orbit:orch-1:2026-11-22T10:00:00Z",
+            detected_at=_utc(2026, 11, 22, 10, 0, 0),
+            summary="orchestrator orch-1 terminated with pending work in goncloud-orbit",
+        )
+        msg_f4 = _format_david_hecho_message(f4, "Mac.lan")
+        self.assertIn("MacBook Pro", msg_f4)
+        self.assertIn("Se cerró el coordinador", msg_f4)
+        self.assertNotIn("F4_orch_terminated", msg_f4)
+
+        f5 = Hecho(
+            kind="F5_stalled_2h",
+            project_id="orbit-temporada-01",
+            target="david",
+            orchestrator_id="orch-1",
+            fact_key="f5:orbit-temporada-01:2026-11-22T08:00:00Z",
+            detected_at=_utc(2026, 11, 22, 10, 0, 0),
+            summary="project orbit-temporada-01 stalled for 7200s with pending work",
+        )
+        msg_f5 = _format_david_hecho_message(f5, "Gons-Mac-Mini-2.local")
+        self.assertIn("Mac Mini", msg_f5)
+        self.assertIn("más de 2 horas sin avance", msg_f5)
+        self.assertNotIn("F5_stalled_2h", msg_f5)
 
 
 if __name__ == "__main__":

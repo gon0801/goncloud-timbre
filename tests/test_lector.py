@@ -1848,6 +1848,19 @@ class TestCliExitCodes(unittest.TestCase):
         self.assertEqual(payload["ao_version"], "0.15.3")
         self.assertEqual(payload["command"], "ao project ls --json")
 
+    def test_windows_ctrl_c_exit_code_treated_as_daemon_offline(self) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): CmdResult(
+                    returncode=3221225786, stdout="", stderr=""
+                ),
+            }
+        )
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, DaemonOffline)
+
 
 if __name__ == "__main__":
     unittest.main()

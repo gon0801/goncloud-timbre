@@ -241,6 +241,9 @@ def reduce_ci_rollup(rollup: list[dict[str, Any]] | None) -> CiState:
 
 
 def _is_daemon_unreachable(result: CmdResult) -> bool:
+    # 124 = command timeout; 3221225786 / -1073741510 = Windows STATUS_CONTROL_C_EXIT (transient interrupt)
+    if result.returncode in (124, 3221225786, -1073741510):
+        return True
     combined = f"{result.stderr}\n{result.stdout}".lower()
     return any(marker in combined for marker in _DAEMON_OFFLINE_PATTERNS)
 

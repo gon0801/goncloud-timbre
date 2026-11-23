@@ -169,6 +169,37 @@ def fact_client_message_id(fact_key: str) -> str:
     return hashlib.sha256(fact_key.encode("utf-8")).hexdigest()[:24]
 
 
+_FRIENDLY_MACHINES: dict[str, str] = {
+    "mac.lan": "MacBook Pro",
+    "gons-mac-mini-2.local": "Mac Mini",
+    "gons-mac-mini.local": "Mac Mini",
+    "gons-mac-mini-2": "Mac Mini",
+    "gon-pc": "Gon-PC",
+}
+
+
+def _friendly_machine_name(machine: str) -> str:
+    return _FRIENDLY_MACHINES.get(machine.strip().lower(), machine)
+
+
+def _format_david_hecho_message(hecho: Hecho, machine: str) -> str:
+    friendly = _friendly_machine_name(machine)
+    pid = hecho.project_id
+    if hecho.kind == "F4_orch_terminated":
+        return (
+            f"Timbre ({friendly} / {pid})\n"
+            f"Se cerró el coordinador de este proyecto y todavía queda trabajo pendiente.\n"
+            f"Qué hacer: abre Agent Orchestrator en {friendly} para reanudarlo."
+        )
+    if hecho.kind == "F5_stalled_2h":
+        return (
+            f"Timbre ({friendly} / {pid})\n"
+            f"Este proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente.\n"
+            f"Qué hacer: revisa Agent Orchestrator en {friendly} para ver si quedó trabado."
+        )
+    return f"Timbre ({friendly} / {pid})\n{hecho.summary}"
+
+
 def format_timbre_message(hecho: Hecho) -> str:
     """Format an orchestrator nudge with [TIMBRE] prefix and <= 400 chars."""
     collapsed_summary = " ".join(hecho.summary.split())
@@ -470,9 +501,12 @@ def run_tick(
             state = TimbreState.load(state_path)
             silence = SilenceStore.load(silence_path)
         except StateCorruptionError as exc:
+            friendly_machine = _friendly_machine_name(resolved_machine)
             alert_text = (
-                f"[TIMBRE] State corruption on {resolved_machine}: "
-                f"{exc.path.name} -> {exc.detail}"
+                f"Timbre ({friendly_machine})\n"
+                f"Un archivo interno de Timbre ({exc.path.name}) quedó dañado y se detuvo por seguridad "
+                f"para evitar avisos repetidos.\n"
+                f"Qué hacer: avisa a Neon para revisarlo."
             )
             fingerprint = _corrupt_file_fingerprint(exc.path)
             notified = False
@@ -600,9 +634,13 @@ def run_tick(
             drift_key = f"cli_drift:{resolved_machine}:{outcome.ao_version}:{outcome.command}"
             prior = state.sent_keys.get(drift_key)
             notified = False
+            friendly_machine = _friendly_machine_name(resolved_machine)
             alert_text = (
-                f"[TIMBRE] CLI contract error on {resolved_machine} "
-                f"(ao {outcome.ao_version}): {outcome.command} -> {outcome.detail}"
+                f"Timbre ({friendly_machine})\n"
+                f"Agent Orchestrator (versión {outcome.ao_version}) respondió de una forma inesperada "
+                f"y Timbre se detuvo en este ciclo por seguridad.\n"
+                f"Qué hacer: avisa a Neon si este mensaje se repite "
+                f"(detalle técnico: {outcome.command} -> {outcome.detail})."
             )
             if not (prior and prior.get("status") == "sent"):
                 if config.dry_run:
@@ -723,9 +761,7 @@ def run_tick(
                 continue
 
             if hecho.target == "david":
-                alert_text = (
-                    f"[TIMBRE] {hecho.kind} ({curr_foto.machine} / {pid}): {hecho.summary}"
-                )
+                alert_text = _format_david_hecho_message(hecho, curr_foto.machine)
                 if config.dry_run:
                     record_event(
                         {
@@ -809,10 +845,12 @@ def run_tick(
             state.hourly_sends[pid] = recent
             if len(recent) >= config.rate_cap_per_hour:
                 reason = f"rate_cap_{config.rate_cap_per_hour}_per_hour"
+                friendly_machine = _friendly_machine_name(curr_foto.machine)
                 esc_text = (
-                    f"[TIMBRE] Rate limit ({curr_foto.machine} / {pid}): "
-                    f"{len(recent)}/{config.rate_cap_per_hour} sends in 60m; "
-                    f"pausing sends until rolling window clears. Trigger: {hecho.summary}"
+                    f"Timbre ({friendly_machine} / {pid})\n"
+                    f"Mucha actividad en poco tiempo ({len(recent)}/{config.rate_cap_per_hour} avisos en la última hora). "
+                    f"Pausé los avisos temporalmente y se reanudan solos al pasar la hora.\n"
+                    f"No necesitas hacer nada, salvo que veas algo raro en {friendly_machine}."
                 )
                 if config.dry_run:
                     record_event(
@@ -950,10 +988,14 @@ def run_tick(
                 and state.unanswered_streak.get(pid, 0) >= config.max_unanswered_alerts
             ):
                 reason = "orch_unresponsive_2_alerts"
+                friendly_machine = _friendly_machine_name(curr_foto.machine)
+                streak_count = state.unanswered_streak.get(pid, 0)
                 esc_text = (
-                    f"[TIMBRE] Escalation ({curr_foto.machine} / {pid}): "
-                    f"orchestrator {orch.id} unanswered after {state.unanswered_streak.get(pid, 0)} alerts; "
-                    f"project silenced ({reason}). Trigger: {hecho.summary}"
+                    f"Timbre ({friendly_machine} / {pid})\n"
+                    f"El coordinador no respondió después de {streak_count} avisos seguidos. "
+                    f"Pausé las alertas de este proyecto para no repetir mensajes.\n"
+                    f"Qué hacer: revisa Agent Orchestrator en {friendly_machine} y cuando vuelva a estar bien "
+                    f"reactívalo con: timbre silence rm {pid}"
                 )
                 if config.dry_run:
                     record_event(
