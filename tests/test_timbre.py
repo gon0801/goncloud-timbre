@@ -28,9 +28,11 @@ from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_OK, main
 from timbre.dispatch import (
     ActionGuard,
     LockViolationError,
+    Notice,
     NotifyResult,
     TickConfig,
     _build_ssh_telegram_argv,
+    _notice_text,
     fact_client_message_id,
     format_timbre_message,
     run_tick,
@@ -48,6 +50,16 @@ from timbre.state import (
 
 def _utc(year: int, month: int, day: int, hour: int, minute: int, second: int = 0) -> datetime:
     return datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
+
+
+def _f1_summary(session: str, idle_seconds: int) -> str:
+    return (
+        f"{session} quieto {idle_seconds}s. "
+        f"Lee el último reporte: ao session get {session} --transcript 20. "
+        "Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y "
+        "reportar al acabar (no esperes sin turno). "
+        "Si llegan reportes viejos, compáralos con el estado actual."
+    )
 
 
 def _make_ao_session_json(
@@ -361,6 +373,61 @@ class TestActionGuard(unittest.TestCase):
         self.assertTrue(msg.startswith("[TIMBRE] "))
         self.assertLessEqual(len(msg), 400)
         self.assertTrue(msg.endswith("..."))
+
+    def test_f1_notice_carries_the_report_reading_instructions(self) -> None:
+        hecho = Hecho(
+            kind="F1_worker_idle",
+            project_id="goncloud-orbit",
+            target="orchestrator",
+            orchestrator_id="goncloud-orbit-32",
+            fact_key="f1:goncloud-orbit:goncloud-orbit-34:2026-11-23T19:36:16Z",
+            detected_at=_utc(2026, 11, 23, 19, 40, 0),
+            summary=_f1_summary("goncloud-orbit-34", 226),
+            session_id="goncloud-orbit-34",
+        )
+        msg = format_timbre_message(hecho)
+        self.assertLessEqual(len(msg), 400)
+        self.assertIn("ao session get goncloud-orbit-34 --transcript 20", msg)
+        self.assertIn("lote en segundo plano", msg)
+        self.assertIn("reportes viejos", msg)
+
+    def test_f1_notice_stays_within_the_cap_with_a_four_digit_idle(self) -> None:
+        hecho = Hecho(
+            kind="F1_worker_idle",
+            project_id="comparativa-encargos-1g3jgj4r",
+            target="orchestrator",
+            orchestrator_id="comparativa-encargos-1g3jgj4r-2",
+            fact_key="f1:comparativa-encargos-1g3jgj4r:comparativa-encargos-1g3jgj4r-3:x",
+            detected_at=_utc(2026, 11, 23, 19, 40, 0),
+            summary=_f1_summary("comparativa-encargos-1g3jgj4r-3", 7200),
+            session_id="comparativa-encargos-1g3jgj4r-3",
+        )
+        self.assertLessEqual(len(format_timbre_message(hecho)), 400)
+
+    def test_coalesced_f1_and_ci_notice_fits_the_cap_with_production_ids(self) -> None:
+        detected_at = _utc(2026, 11, 23, 19, 40, 0)
+        common = {
+            "project_id": "goncloud-orbit",
+            "target": "orchestrator",
+            "orchestrator_id": "goncloud-orbit-32",
+            "detected_at": detected_at,
+            "session_id": "goncloud-orbit-34",
+        }
+        f1 = Hecho(
+            kind="F1_worker_idle",
+            fact_key="f1:k",
+            summary=_f1_summary("goncloud-orbit-34", 226),
+            **common,
+        )
+        f2 = Hecho(
+            kind="F2_ci_done",
+            fact_key="f2:k",
+            summary="PR #746 CI pending -> passing on d9281fe0",
+            **common,
+        )
+        text = _notice_text(Notice(facts=(f1, f2)))
+        self.assertLessEqual(len(text), 400)
+        self.assertIn("ao session get goncloud-orbit-34 --transcript 20", text)
 
 
 class TestDispatchFlows(unittest.TestCase):
@@ -2341,6 +2408,7 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertTrue(message.startswith("[TIMBRE] F1_worker_idle+F2_ci_done (proj-a)"))
             self.assertIn("w-a", message)
             self.assertIn("PR #10", message)
+            self.assertIn("ao session get w-a --transcript 20", message)
 
             r3 = tick(world, state_dir, t0 + timedelta(seconds=180))
             self.assertEqual(r3.actions, ())

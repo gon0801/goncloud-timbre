@@ -13,6 +13,13 @@ from timbre.models import (
     format_utc_timestamp,
 )
 
+_F1_ACTION = (
+    "Lee el último reporte: ao session get {session} --transcript 20. "
+    "Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y "
+    "reportar al acabar (no esperes sin turno). "
+    "Si llegan reportes viejos, compáralos con el estado actual."
+)
+
 
 def _owned_prs(curr_foto: Foto, project_id: str) -> set[int]:
     """Return PR numbers owned by this project's local AO sessions or reviews."""
@@ -170,8 +177,8 @@ def detect_with_held(
                             ),
                             detected_at=curr_foto.captured_at,
                             summary=(
-                                f"worker {session.id} idle for {int(idle_seconds)}s "
-                                f"(last activity after orchestrator {orch.id})"
+                                f"{session.id} quieto {int(idle_seconds)}s. "
+                                + _F1_ACTION.format(session=session.id)
                             ),
                             session_id=session.id,
                         )

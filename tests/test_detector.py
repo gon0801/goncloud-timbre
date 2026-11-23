@@ -127,6 +127,16 @@ class TestFourRealStops(unittest.TestCase):
             fact.fact_key,
             "f1:orbit-temporada-01:orbit-temporada-01-11:2026-11-22T09:42:21Z",
         )
+        self.assertEqual(
+            fact.summary,
+            "orbit-temporada-01-11 quieto 120s. "
+            "Lee el último reporte: ao session get orbit-temporada-01-11 "
+            "--transcript 20. "
+            "Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y "
+            "reportar al acabar (no esperes sin turno). "
+            "Si llegan reportes viejos, compáralos con el estado actual.",
+        )
+        self.assertEqual(fact.session_id, "orbit-temporada-01-11")
 
         # Simulate worst-case 60s tick alignment (+59s, +119s, +179s): detects by <= 179s
         tick_59 = detect(None, build_foto(worker_ts + timedelta(seconds=59)))
