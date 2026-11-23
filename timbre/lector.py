@@ -619,6 +619,7 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
         return "field 'turns' must be a list"
 
     finished: list[TurnSnapshot] = []
+    unknown_positions: list[datetime] = []
     for item in raw_turns:
         if not isinstance(item, dict):
             return "turn item is not an object"
@@ -627,6 +628,12 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
             return "turn item missing string 'id'"
         state = item.get("state")
         if not isinstance(state, str) or state not in VALID_TURN_STATES:
+            unknown_raw = item.get("requestedAt") or item.get("startedAt")
+            if isinstance(unknown_raw, str) and unknown_raw:
+                try:
+                    unknown_positions.append(parse_utc_timestamp(unknown_raw))
+                except ValueError:
+                    pass
             continue
         if state not in _FINISHED_TURN_STATES:
             continue
@@ -659,7 +666,10 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
 
     if not finished:
         return None
-    return max(finished, key=lambda turn: (turn.started_at, turn.id))
+    newest = max(finished, key=lambda turn: (turn.started_at, turn.id))
+    if unknown_positions and max(unknown_positions) >= newest.started_at:
+        return None
+    return newest
 
 
 def _read_last_turn(
@@ -881,6 +891,7 @@ def read_foto(
                 ao_version=ao_version,
                 command=proj_get_cmd,
                 detail=_format_cmd_error(proj_get_res),
+                project_id=project_id,
             )
 
         proj_get_payload, json_err = _parse_json(proj_get_res.stdout)
@@ -889,6 +900,7 @@ def read_foto(
                 ao_version=ao_version,
                 command=proj_get_cmd,
                 detail=json_err or "project get payload is not a JSON object",
+                project_id=project_id,
             )
         project_obj = proj_get_payload.get("project")
         if not isinstance(project_obj, dict):
@@ -896,12 +908,14 @@ def read_foto(
                 ao_version=ao_version,
                 command=proj_get_cmd,
                 detail="missing or invalid required field 'project'",
+                project_id=project_id,
             )
         if not isinstance(project_obj.get("id"), str) or not project_obj["id"]:
             return CliContractError(
                 ao_version=ao_version,
                 command=proj_get_cmd,
                 detail="project object missing string 'id'",
+                project_id=project_id,
             )
         repo_raw = project_obj.get("repo")
         if repo_raw is not None and not isinstance(repo_raw, str):
@@ -962,13 +976,23 @@ def read_foto(
         )
 
     sessions: list[SessionSnapshot] = []
+
+    def _known_identifier(value: Any) -> str | None:
+        if isinstance(value, str) and value and not value.startswith("-"):
+            return value
+        return None
+
     for item in raw_sessions:
         parsed = _parse_session_item(item)
         if isinstance(parsed, str):
+            raw_pid = item.get("projectId") if isinstance(item, dict) else None
+            raw_sid = item.get("id") if isinstance(item, dict) else None
             return CliContractError(
                 ao_version=ao_version,
                 command=sess_ls_cmd,
                 detail=parsed,
+                project_id=_known_identifier(raw_pid),
+                session_id=_known_identifier(raw_sid),
             )
         if parsed is None:
             continue
@@ -1011,6 +1035,8 @@ def read_foto(
                 ao_version=ao_version,
                 command=review_cmd,
                 detail=_format_cmd_error(review_res),
+                project_id=session.project_id,
+                session_id=session.id,
             )
         review_payload, json_err = _parse_json(review_res.stdout)
         if json_err is not None:
@@ -1018,6 +1044,8 @@ def read_foto(
                 ao_version=ao_version,
                 command=review_cmd,
                 detail=json_err,
+                project_id=session.project_id,
+                session_id=session.id,
             )
         parsed_reviews = _parse_review_list(review_payload, session)
         if isinstance(parsed_reviews, str):
@@ -1025,6 +1053,8 @@ def read_foto(
                 ao_version=ao_version,
                 command=review_cmd,
                 detail=parsed_reviews,
+                project_id=session.project_id,
+                session_id=session.id,
             )
         reviews.extend(parsed_reviews)
 

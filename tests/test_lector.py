@@ -2040,6 +2040,58 @@ class TestTurnReading(unittest.TestCase):
         self.assertIsInstance(outcome, FotoOk)
         self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
+    def test_newer_unknown_turn_hides_an_older_failed_turn(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "t-failed",
+                                "state": "failed",
+                                "requestedAt": "2026-11-23T10:18:17Z",
+                                "completedAt": "2026-11-23T10:18:18Z",
+                                "errorMessage": "Usage limit reached",
+                            },
+                            {
+                                "id": "t-interrupted",
+                                "state": "interrupted",
+                                "requestedAt": "2026-11-23T10:20:17Z",
+                            },
+                        ]
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        self.assertIsNone(outcome.foto.sessions[0].last_turn)
+
+    def test_contract_error_keeps_known_session_and_project(self) -> None:
+        bad_session = {**self._session(), "activity": 123}
+        outcome = read_foto(
+            runner=FakeRunner(self._base_responses(bad_session)), ao_bin="/bin/ao"
+        )
+        self.assertIsInstance(outcome, CliContractError)
+        assert isinstance(outcome, CliContractError)
+        self.assertEqual(outcome.project_id, "proj-t")
+        self.assertEqual(outcome.session_id, "s-1")
+
+    def test_project_get_error_keeps_known_project(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[("/bin/ao", "project", "get", "proj-t", "--json")] = CmdResult(
+            returncode=1, stdout="", stderr="project lookup failed"
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, CliContractError)
+        assert isinstance(outcome, CliContractError)
+        self.assertEqual(outcome.project_id, "proj-t")
+
     def test_session_without_transcript_keeps_turn_unknown(self) -> None:
         responses = self._base_responses(self._session())
         responses[
