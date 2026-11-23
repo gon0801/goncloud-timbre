@@ -416,6 +416,7 @@ def _merge_last_foto(
         reviews=curr_foto.reviews,
         open_prs=tuple(merged_prs),
         gh_errors=curr_foto.gh_errors,
+        failed_gh_repos=curr_foto.failed_gh_repos,
     )
 
 

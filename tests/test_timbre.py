@@ -1836,6 +1836,12 @@ class TestDispatchFlows(unittest.TestCase):
                 [(a["project_id"], a["kind"], a["event"]) for a in r2.actions],
                 [("proj-a", "F2_ci_done", "sent")],
             )
+            from timbre.state import load_last_foto
+
+            saved_tick2 = load_last_foto(state_dir / "last_foto.json")
+            self.assertIsNotNone(saved_tick2)
+            assert saved_tick2 is not None
+            self.assertEqual(saved_tick2.failed_gh_repos, ("gon0801/repo-b",))
 
             # Tick 3: repo-b recovers as passing -> proj-b alerted, proj-a NOT re-alerted
             world.gh_errors_by_repo.clear()
