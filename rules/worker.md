@@ -6,6 +6,12 @@
 - Ante un bloqueo real que no puedas resolver solo, reporta con `ao report --stuck` indicando qué falló, qué intentaste y qué necesitas para destrabarlo.
 - No termines un turno dejando trabajo sin commit ni sin reporte.
 
+## Lotes largos
+
+- Si lanzas un lote largo (pruebas, builds, scripts), no termines tu turno mientras corre. Vigílalo dentro del turno, revisando su avance cada 5 minutos o menos, para que haya salida (AO corta a los 15 minutos sin salida).
+- Termina el turno cuando el lote acabe, con `ao report` del resultado.
+- Si no puedes seguir vigilando dentro del turno, usa `ao report --stuck` y di qué falta.
+
 ## Continuidad y relevo
 
 - Si el plan tiene bloques siguientes autorizados por el coordinador, encadena el siguiente bloque sin esperar orden manual.
