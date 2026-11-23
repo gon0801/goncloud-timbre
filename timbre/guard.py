@@ -31,6 +31,10 @@ _ALLOWED_RULES_SYNC_FLAGS: frozenset[str] = frozenset(
     {"--orchestrator-rules", "--agent-rules"}
 )
 ALLOWED_SSH_HOSTS: frozenset[str] = frozenset({"goncloud", "claw@goncloud"})
+ALLOWED_LAUNCHD_LABELS: frozenset[str] = frozenset({"ai.goncloud.timbre"})
+ALLOWED_WINDOWS_TASKS: frozenset[str] = frozenset({"GoncloudTimbre"})
+_ALLOWED_PYTHON_BINS: frozenset[str] = frozenset({"pyw", "pythonw", "python", "python3"})
+_FORBIDDEN_TR_CHARS: frozenset[str] = frozenset("&|;><`\r\n\x00")
 
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _CONNECT_TIMEOUT_RE = re.compile(r"^ConnectTimeout=\d+$")
@@ -204,15 +208,58 @@ def _is_non_empty_not_flag(value: str) -> bool:
     return bool(value.strip()) and not value.startswith("-")
 
 
-def _is_valid_github_repo(value: str) -> bool:
+def is_valid_github_repo(value: str) -> bool:
     if not _GITHUB_REPO_RE.fullmatch(value) or value.startswith("-"):
         return False
     owner, repo = value.split("/", 1)
     return owner not in {".", ".."} and repo not in {".", ".."}
 
 
-def _is_valid_task_name(value: str) -> bool:
-    return bool(value.strip()) and not value.startswith(("-", "/"))
+def _parse_windows_tr(tr_value: str) -> list[str] | None:
+    if not tr_value or not tr_value.strip():
+        return None
+    if any(ch in _FORBIDDEN_TR_CHARS for ch in tr_value):
+        return None
+    tokens: list[str] = []
+    buf: list[str] = []
+    in_quotes = False
+    token_started = False
+    for ch in tr_value:
+        if ch == '"':
+            in_quotes = not in_quotes
+            token_started = True
+        elif ch in (" ", "\t") and not in_quotes:
+            if token_started:
+                tokens.append("".join(buf))
+                buf = []
+                token_started = False
+        else:
+            buf.append(ch)
+            token_started = True
+    if in_quotes:
+        return None
+    if token_started:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def _is_valid_schtasks_tr(tr_value: str) -> bool:
+    tokens = _parse_windows_tr(tr_value)
+    if tokens is None or len(tokens) not in (2, 4):
+        return False
+    if (
+        not _is_non_empty_not_flag(tokens[0])
+        or _normalize_binary(tokens[0]) not in _ALLOWED_PYTHON_BINS
+    ):
+        return False
+    if (
+        not _is_non_empty_not_flag(tokens[1])
+        or ntpath.basename(tokens[1]).lower() != "run_tick.py"
+    ):
+        return False
+    if len(tokens) == 4:
+        return tokens[2] == "--state-dir" and _is_non_empty_not_flag(tokens[3])
+    return True
 
 
 def _validate_read(bin_name: str, args: list[str]) -> None:
@@ -247,7 +294,7 @@ def _validate_read(bin_name: str, args: list[str]) -> None:
         if (
             len(args) == 8
             and args[:3] == ["pr", "list", "--repo"]
-            and _is_valid_github_repo(args[3])
+            and is_valid_github_repo(args[3])
             and args[4:] == ["--state", "open", "--json", _GH_PR_JSON_FIELDS]
         ):
             return
@@ -350,16 +397,22 @@ def _validate_autostart(bin_name: str, args: list[str]) -> None:
             len(args) == 2
             and args[0] == "bootout"
             and _LAUNCHCTL_BOOTOUT_RE.fullmatch(args[1]) is not None
-            and not args[1].rsplit("/", 1)[1].startswith("-")
+            and args[1].rsplit("/", 1)[1] in ALLOWED_LAUNCHD_LABELS
         ):
             return
         if (
             len(args) == 3
             and args[0] == "bootstrap"
             and _LAUNCHCTL_BOOTSTRAP_DOMAIN_RE.fullmatch(args[1]) is not None
-            and bool(args[2].strip())
-            and not args[2].startswith("-")
-            and args[2].endswith(".plist")
+            and args[2].startswith("/")
+            and ".." not in args[2].split("/")
+            and "\r" not in args[2]
+            and "\n" not in args[2]
+            and "\x00" not in args[2]
+            and any(
+                args[2].endswith(f"/Library/LaunchAgents/{label}.plist")
+                for label in ALLOWED_LAUNCHD_LABELS
+            )
         ):
             return
         raise LockViolationError(f"forbidden launchctl command in 'autostart' scope: {args!r}")
@@ -369,16 +422,15 @@ def _validate_autostart(bin_name: str, args: list[str]) -> None:
             len(args) == 12
             and args[:9]
             == ["/Create", "/F", "/SC", "MINUTE", "/MO", "1", "/RL", "LIMITED", "/TN"]
-            and _is_valid_task_name(args[9])
+            and args[9] in ALLOWED_WINDOWS_TASKS
             and args[10] == "/TR"
-            and bool(args[11].strip())
-            and "run_tick.py" in args[11]
+            and _is_valid_schtasks_tr(args[11])
         ):
             return
         if (
             len(args) == 4
             and args[:3] == ["/Delete", "/F", "/TN"]
-            and _is_valid_task_name(args[3])
+            and args[3] in ALLOWED_WINDOWS_TASKS
         ):
             return
         raise LockViolationError(f"forbidden schtasks command in 'autostart' scope: {args!r}")

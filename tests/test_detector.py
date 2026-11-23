@@ -703,6 +703,74 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             (),
         )
 
+    def test_f2_pr_approved_blocked_when_ci_state_unknown(self) -> None:
+        now = _ts("2026-11-22T12:00:00Z")
+        head_sha = "abcdef1234567890"
+        foto = _make_foto(
+            now,
+            projects=(ProjectInfo(id="proj-u", github_repo="gon0801/repo"),),
+            sessions=(_session("proj-u-1", "proj-u", role="orchestrator", last_activity_at=now),),
+            reviews=(
+                ReviewSnapshot(
+                    "proj-u-2", "proj-u", 77, head_sha, "run-77", "complete", "approved", now
+                ),
+            ),
+            open_prs=(
+                PrSnapshot("proj-u", 77, "OPEN", head_sha, "unknown", now),  # type: ignore[arg-type]
+            ),
+        )
+        # Round-trip serialization must accept ci_state="unknown"
+        self.assertEqual(Foto.from_dict(foto.to_dict()), foto)
+        self.assertEqual(detect(None, foto), ())
+
+    def test_f3_ignores_cancelled_and_stalled_reviews_on_obsolete_target_sha(self) -> None:
+        now = _ts("2026-11-22T13:00:00Z")
+        old_sha = "1111111111111111"
+        new_sha = "2222222222222222"
+        foto = _make_foto(
+            now,
+            projects=(ProjectInfo(id="proj-sha", github_repo="gon0801/repo"),),
+            sessions=(
+                _session("proj-sha-1", "proj-sha", role="orchestrator", last_activity_at=now),
+            ),
+            reviews=(
+                ReviewSnapshot(
+                    "proj-sha-2",
+                    "proj-sha",
+                    88,
+                    old_sha,
+                    "run-old-cancelled",
+                    "cancelled",
+                    "",
+                    now - timedelta(minutes=70),
+                ),
+                ReviewSnapshot(
+                    "proj-sha-2",
+                    "proj-sha",
+                    88,
+                    old_sha,
+                    "run-old-stalled",
+                    "running",
+                    "",
+                    now - timedelta(minutes=60),
+                ),
+                ReviewSnapshot(
+                    "proj-sha-2",
+                    "proj-sha",
+                    88,
+                    new_sha,
+                    "run-new-approved",
+                    "complete",
+                    "approved",
+                    now - timedelta(minutes=2),
+                ),
+            ),
+            open_prs=(PrSnapshot("proj-sha", 88, "OPEN", new_sha, "passing", now),),
+        )
+        hechos = detect(None, foto)
+        self.assertEqual([h.kind for h in hechos], ["F2_pr_approved"])
+        self.assertEqual(hechos[0].fact_key, f"f2a:proj-sha:pr88:{new_sha}")
+
 
 class TestHechoSerializationAndDetectCli(unittest.TestCase):
     def test_hecho_round_trip_and_validation(self) -> None:

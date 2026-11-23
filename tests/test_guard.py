@@ -207,6 +207,156 @@ class TestGuardRejections(unittest.TestCase):
         with self.assertRaises(LockViolationError):
             validate_command(["ao", "status", "--json"], scope="unknown")  # type: ignore[arg-type]
 
+    def test_autostart_rejects_schtasks_tr_injection_and_non_timbre_targets(self) -> None:
+        bad_autostart_cases: list[tuple[str, list[str]]] = [
+            (
+                "schtasks_powershell_comment_tr",
+                [
+                    "schtasks",
+                    "/Create",
+                    "/F",
+                    "/SC",
+                    "MINUTE",
+                    "/MO",
+                    "1",
+                    "/RL",
+                    "LIMITED",
+                    "/TN",
+                    "GoncloudTimbre",
+                    "/TR",
+                    "powershell.exe -NoP -Command calc.exe # run_tick.py",
+                ],
+            ),
+            (
+                "schtasks_cmd_chain_tr",
+                [
+                    "schtasks",
+                    "/Create",
+                    "/F",
+                    "/SC",
+                    "MINUTE",
+                    "/MO",
+                    "1",
+                    "/RL",
+                    "LIMITED",
+                    "/TN",
+                    "GoncloudTimbre",
+                    "/TR",
+                    'cmd.exe /c "whoami" & rem run_tick.py',
+                ],
+            ),
+            (
+                "schtasks_non_timbre_task_name",
+                [
+                    "schtasks",
+                    "/Create",
+                    "/F",
+                    "/SC",
+                    "MINUTE",
+                    "/MO",
+                    "1",
+                    "/RL",
+                    "LIMITED",
+                    "/TN",
+                    "OtherTask",
+                    "/TR",
+                    '"pyw.exe" "C:\\dev\\goncloud-timbre\\run_tick.py"',
+                ],
+            ),
+            (
+                "schtasks_extra_flag",
+                [
+                    "schtasks",
+                    "/Create",
+                    "/F",
+                    "/SC",
+                    "MINUTE",
+                    "/MO",
+                    "1",
+                    "/RL",
+                    "LIMITED",
+                    "/TN",
+                    "GoncloudTimbre",
+                    "/TR",
+                    '"pythonw.exe" "C:\\dev\\run_tick.py" --state-dir "C:\\tmp\\s" --extra',
+                ],
+            ),
+            (
+                "schtasks_delete_defender_task",
+                ["schtasks", "/Delete", "/F", "/TN", r"\Microsoft\Windows\Defender\ScheduledScan"],
+            ),
+            (
+                "launchctl_bootout_finder",
+                ["launchctl", "bootout", "gui/501/com.apple.Finder"],
+            ),
+            (
+                "launchctl_bootstrap_tmp_plist",
+                ["launchctl", "bootstrap", "gui/501", "/tmp/attacker.plist"],
+            ),
+            (
+                "launchctl_bootstrap_dotdot_traversal",
+                [
+                    "launchctl",
+                    "bootstrap",
+                    "gui/501",
+                    "/Users/dn/Library/LaunchAgents/../evil/ai.goncloud.timbre.plist",
+                ],
+            ),
+            (
+                "launchctl_bootstrap_dotdot_prefix_traversal",
+                [
+                    "launchctl",
+                    "bootstrap",
+                    "gui/501",
+                    "/Users/dn/../tmp/Library/LaunchAgents/ai.goncloud.timbre.plist",
+                ],
+            ),
+        ]
+
+        for name, argv in bad_autostart_cases:
+            with self.subTest(case=name):
+                with self.assertRaises(LockViolationError):
+                    validate_command(argv, scope="autostart")
+
+    def test_autostart_accepts_quoted_windows_paths_with_spaces(self) -> None:
+        base_cmd = [
+            "schtasks",
+            "/Create",
+            "/F",
+            "/SC",
+            "MINUTE",
+            "/MO",
+            "1",
+            "/RL",
+            "LIMITED",
+            "/TN",
+            "GoncloudTimbre",
+            "/TR",
+            (
+                '"C:\\Program Files\\Python314\\pythonw.exe" '
+                '"C:\\Users\\David N\\dev\\goncloud-timbre\\run_tick.py" '
+                '--state-dir "C:\\Users\\David N\\AppData\\Local\\timbre"'
+            ),
+        ]
+        validate_command(base_cmd, scope="autostart")
+
+        tr_valid = base_cmd[-1]
+        for label, bad_tr in [
+            ("amp_outside_quotes", tr_valid + " & calc.exe"),
+            ("amp_inside_quotes", tr_valid[:-1] + ' & calc.exe"'),
+            ("pipe_outside_quotes", tr_valid + " | calc.exe"),
+            ("pipe_inside_quotes", tr_valid[:-1] + '|calc.exe"'),
+            ("semicolon_inside_quotes", tr_valid[:-1] + ';calc.exe"'),
+            ("redirect_gt_inside_quotes", tr_valid[:-1] + '>out.txt"'),
+            ("redirect_lt_inside_quotes", tr_valid[:-1] + '<in.txt"'),
+            ("newline_inside_quotes", tr_valid[:-1] + '\ncalc.exe"'),
+            ("newline_outside_quotes", tr_valid + "\ncalc.exe"),
+            ("unclosed_quote", tr_valid[:-1]),
+        ]:
+            with self.subTest(case=label):
+                with self.assertRaises(LockViolationError):
+                    validate_command([*base_cmd[:-1], bad_tr], scope="autostart")
+
     def test_run_subprocess_defaults_to_read_scope_fail_closed(self) -> None:
         with mock.patch("timbre.guard.subprocess.run") as mock_subproc:
             with self.assertRaises(LockViolationError):

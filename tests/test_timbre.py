@@ -8,8 +8,13 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 from typing import Any
 
 from timbre.autostart import (
@@ -83,6 +88,7 @@ class FakeAoWorld:
         sessions: list[dict[str, Any]] | None = None,
         reviews_by_session: dict[str, list[dict[str, Any]]] | None = None,
         prs_by_repo: dict[str, list[dict[str, Any]]] | None = None,
+        gh_errors_by_repo: dict[str, CmdResult] | None = None,
         send_returncode: int = 0,
         send_stderr: str = "",
         on_send: Any = None,
@@ -94,6 +100,7 @@ class FakeAoWorld:
         self.sessions = sessions if sessions is not None else []
         self.reviews_by_session = reviews_by_session or {}
         self.prs_by_repo = prs_by_repo or {}
+        self.gh_errors_by_repo = gh_errors_by_repo or {}
         self.send_returncode = send_returncode
         self.send_stderr = send_stderr
         self.on_send = on_send
@@ -108,6 +115,8 @@ class FakeAoWorld:
         if exe.endswith("gh") or exe == "gh":
             repo_idx = args.index("--repo") + 1
             repo = args[repo_idx]
+            if repo in self.gh_errors_by_repo:
+                return self.gh_errors_by_repo[repo]
             return CmdResult(0, json.dumps(self.prs_by_repo.get(repo, [])), "")
 
         if args == ["--version"]:
@@ -152,7 +161,9 @@ class FakeAoWorld:
         if args and args[0] == "send":
             self.send_calls.append(list(cmd))
             if self.on_send is not None:
-                self.on_send(cmd)
+                override = self.on_send(cmd)
+                if isinstance(override, CmdResult):
+                    return override
             return CmdResult(self.send_returncode, "ok\n" if self.send_returncode == 0 else "", self.send_stderr)
 
         return CmdResult(1, "", f"unexpected command: {cmd}")
@@ -864,8 +875,183 @@ class TestDispatchFlows(unittest.TestCase):
             lock_path.write_text("99999999\n", encoding="utf-8")
             with PidLock(lock_path, is_pid_alive=lambda pid: False) as recovered:
                 self.assertTrue(recovered.acquired)
-                self.assertEqual(lock_path.read_text(encoding="utf-8").strip(), str(os.getpid()))
+                self.assertEqual(
+                    lock_path.read_text(encoding="utf-8").strip().split(":", 1)[0],
+                    str(os.getpid()),
+                )
             self.assertFalse(lock_path.exists())
+
+    def test_corrupt_state_and_silence_files_raise_state_corruption_error(self) -> None:
+        from timbre.state import StateCorruptionError
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            state_path = state_dir / "state.json"
+            silence_path = state_dir / "silence.json"
+
+            # Missing files still return empty defaults
+            self.assertEqual(TimbreState.load(state_path), TimbreState())
+            self.assertEqual(SilenceStore.load(silence_path), SilenceStore())
+
+            # Truncated JSON in state.json -> StateCorruptionError
+            state_path.write_text("{truncated", encoding="utf-8")
+            with self.assertRaises(StateCorruptionError) as ctx_state:
+                TimbreState.load(state_path)
+            self.assertEqual(ctx_state.exception.path, state_path)
+
+            # Trailing-comma JSON in silence.json -> StateCorruptionError
+            silence_path.write_text(
+                '{"version": 1, "entries": {"proj-a": {"reason": "manual",}}}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(StateCorruptionError) as ctx_sil_comma:
+                SilenceStore.load(silence_path)
+            self.assertEqual(ctx_sil_comma.exception.path, silence_path)
+
+            # Non-mapping JSON array in silence.json -> StateCorruptionError
+            silence_path.write_text("[]", encoding="utf-8")
+            with self.assertRaises(StateCorruptionError) as ctx_sil_arr:
+                SilenceStore.load(silence_path)
+            self.assertEqual(ctx_sil_arr.exception.path, silence_path)
+
+    def test_pidlock_concurrent_stale_recovery_grants_exactly_one_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "timbre.lock"
+            lock_path.write_text("99999999\n", encoding="utf-8")
+
+            barrier = threading.Barrier(2)
+            first_done = threading.Event()
+            results: list[bool] = [False, False]
+            seen_threads: set[int] = set()
+            seen_guard = threading.Lock()
+            owners: list[PidLock] = []
+
+            def run_worker(idx: int) -> None:
+                def is_alive(pid: int) -> bool:
+                    if pid != 99999999:
+                        return True
+                    with seen_guard:
+                        first_call = idx not in seen_threads
+                        if first_call:
+                            seen_threads.add(idx)
+                    if first_call:
+                        barrier.wait(timeout=5.0)
+                        if idx == 1:
+                            first_done.wait(timeout=0.1)
+                    return False
+
+                lock = PidLock(lock_path, is_pid_alive=is_alive)
+                acquired = lock.acquire()
+                results[idx] = acquired
+                if idx == 0:
+                    first_done.set()
+                owners.append(lock)
+
+            t0 = threading.Thread(target=run_worker, args=(0,))
+            t1 = threading.Thread(target=run_worker, args=(1,))
+            t0.start()
+            t1.start()
+            t0.join(timeout=5.0)
+            t1.join(timeout=5.0)
+
+            try:
+                self.assertEqual(sum(results), 1)
+            finally:
+                for lock in owners:
+                    lock.release()
+
+    def test_pidlock_release_never_unlinks_foreign_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "timbre.lock"
+            owner1 = PidLock(lock_path)
+            self.assertTrue(owner1.acquire())
+            lock_path.write_text("54321:foreign\n", encoding="utf-8")
+
+            owner1.release()
+
+            self.assertFalse(owner1.acquired)
+            self.assertTrue(lock_path.exists())
+            self.assertEqual(lock_path.read_text(encoding="utf-8"), "54321:foreign\n")
+
+    def test_pidlock_recovers_stale_reclaim_mutex(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "timbre.lock"
+            reclaim_path = Path(td) / "timbre.lock.reclaim"
+            lock_path.write_text("99999999\n", encoding="utf-8")
+            reclaim_path.write_text("88888:crashed\n", encoding="utf-8")
+
+            # While reclaim mutex is fresh, acquire must back off non-blockingly
+            busy_lock = PidLock(
+                lock_path,
+                reclaim_stale_seconds=60.0,
+                is_pid_alive=lambda _p: False,
+            )
+            self.assertFalse(busy_lock.acquire())
+            self.assertTrue(reclaim_path.exists())
+
+            # Backdate reclaim mutex beyond reclaim_stale_seconds -> recovered and cleaned up
+            old_ts = time.time() - 5.0
+            os.utime(reclaim_path, (old_ts, old_ts))
+
+            lock = PidLock(
+                lock_path,
+                reclaim_stale_seconds=0.1,
+                is_pid_alive=lambda _p: False,
+            )
+            self.assertTrue(lock.acquire())
+            self.assertFalse(reclaim_path.exists())
+            lock.release()
+            self.assertFalse(lock_path.exists())
+
+    def test_pidlock_concurrent_expired_reclaim_recovery_grants_exactly_one_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "timbre.lock"
+            reclaim_path = Path(td) / "timbre.lock.reclaim"
+            lock_path.write_text("99999999\n", encoding="utf-8")
+            reclaim_path.write_text("88888:crashed\n", encoding="utf-8")
+            old_ts = time.time() - 60.0
+            os.utime(reclaim_path, (old_ts, old_ts))
+
+            barrier = threading.Barrier(2)
+            results: list[bool] = [False, False]
+            owners: list[PidLock] = []
+            call_counts = [0, 0]
+
+            def run_contender(idx: int) -> None:
+                def is_alive(pid: int) -> bool:
+                    if pid != 99999999:
+                        return True
+                    call_counts[idx] += 1
+                    if call_counts[idx] == 1:
+                        barrier.wait(timeout=5.0)
+                        if idx == 1:
+                            time.sleep(0.02)
+                    elif idx == 0 and call_counts[idx] == 2:
+                        # Hold the recovery section longer than reclaim_stale_seconds
+                        time.sleep(0.05)
+                    return False
+
+                lock = PidLock(
+                    lock_path,
+                    reclaim_stale_seconds=0.01,
+                    is_pid_alive=is_alive,
+                )
+                results[idx] = lock.acquire()
+                owners.append(lock)
+
+            t0 = threading.Thread(target=run_contender, args=(0,))
+            t1 = threading.Thread(target=run_contender, args=(1,))
+            t0.start()
+            t1.start()
+            t0.join(timeout=5.0)
+            t1.join(timeout=5.0)
+
+            try:
+                self.assertEqual(sum(results), 1)
+                self.assertFalse(reclaim_path.exists())
+            finally:
+                for lock in owners:
+                    lock.release()
 
     def test_dry_run_and_only_project_filter_do_not_send_or_mutate_state(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -925,6 +1111,1091 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(report.actions[0]["project_id"], "proj-a")
             self.assertFalse((state_dir / "state.json").exists())
             self.assertFalse((state_dir / "last_foto.json").exists())
+
+    def test_three_facts_in_single_tick_do_not_auto_silence_healthy_orchestrator(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            t_orch = _utc(2026, 11, 22, 10, 0, 0)
+            t_worker = _utc(2026, 11, 22, 10, 2, 0)
+            t_tick1 = _utc(2026, 11, 22, 10, 5, 0)
+
+            world = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-2",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-3",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ]
+            )
+            notifier = FakeNotifier()
+
+            r1 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t_tick1,
+            )
+            self.assertEqual(len(world.send_calls), 3)
+            self.assertEqual([a["event"] for a in r1.actions], ["sent", "sent", "sent"])
+            self.assertEqual(notifier.messages, [])
+            self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+            self.assertEqual(TimbreState.load(state_dir / "state.json").unanswered_streak["proj-a"], 1)
+
+            # Tick 2: still no wake, 4th fact -> sent, streak == 2
+            world.sessions.append(
+                _make_ao_session_json(
+                    session_id="w-4",
+                    project_id="proj-a",
+                    role="worker",
+                    activity="idle",
+                    last_activity_at=_utc(2026, 11, 22, 10, 3, 0),
+                )
+            )
+            r2 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 22, 10, 6, 0),
+            )
+            self.assertEqual([a["event"] for a in r2.actions], ["sent"])
+            self.assertEqual(TimbreState.load(state_dir / "state.json").unanswered_streak["proj-a"], 2)
+
+            # Tick 3: still no wake, 5th fact -> escalated_unresponsive and silenced
+            world.sessions.append(
+                _make_ao_session_json(
+                    session_id="w-5",
+                    project_id="proj-a",
+                    role="worker",
+                    activity="idle",
+                    last_activity_at=_utc(2026, 11, 22, 10, 4, 0),
+                )
+            )
+            r3 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 22, 10, 7, 0),
+            )
+            self.assertEqual([a["event"] for a in r3.actions], ["escalated_unresponsive"])
+            self.assertTrue(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+
+    def test_silence_rm_resets_unanswered_streak_and_allows_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            t_orch = _utc(2026, 11, 22, 10, 0, 0)
+            world = FakeAoWorld()
+            notifier = FakeNotifier()
+
+            for idx in range(1, 4):
+                t_worker = t_orch + timedelta(minutes=idx)
+                t_tick = t_worker + timedelta(minutes=3)
+                world.sessions = [
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id=f"w-{idx}",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ]
+                run_tick(
+                    state_dir=state_dir,
+                    machine="mac-test",
+                    runner=world,
+                    notifier=notifier,
+                    ao_bin="ao",
+                    now=lambda t=t_tick: t,
+                )
+
+            self.assertTrue(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+            self.assertEqual(len(notifier.messages), 1)
+
+            buf = io.StringIO()
+            rc = main(["silence", "rm", "proj-a", "--state-dir", td], stdout=buf)
+            self.assertEqual(rc, EXIT_OK)
+            state_after_rm = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(state_after_rm.unanswered_streak["proj-a"], 0)
+            self.assertNotIn("proj-a", state_after_rm.last_alert_check)
+
+            # Next tick with new fact dispatches ao send without re-silencing
+            t_worker4 = t_orch + timedelta(minutes=4)
+            t_tick4 = t_worker4 + timedelta(minutes=3)
+            world.sessions = [
+                _make_ao_session_json(
+                    session_id="orch-a",
+                    project_id="proj-a",
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=t_orch,
+                ),
+                _make_ao_session_json(
+                    session_id="w-4",
+                    project_id="proj-a",
+                    role="worker",
+                    activity="idle",
+                    last_activity_at=t_worker4,
+                ),
+            ]
+            r4 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t_tick4,
+            )
+            self.assertEqual([a["event"] for a in r4.actions], ["sent"])
+            self.assertEqual(len(notifier.messages), 1)
+            self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+
+        # Review Focus #5: silence rm when silence.json exists but state.json does NOT exist
+        with tempfile.TemporaryDirectory() as td_no_state:
+            sdir = Path(td_no_state)
+            sil = SilenceStore()
+            sil.add("proj-only-sil", "manual", _utc(2026, 11, 22, 10, 0, 0))
+            sil.save(sdir / "silence.json")
+            self.assertFalse((sdir / "state.json").exists())
+
+            buf_rm = io.StringIO()
+            rc_rm = main(["silence", "rm", "proj-only-sil", "--state-dir", td_no_state], stdout=buf_rm)
+            self.assertEqual(rc_rm, EXIT_OK)
+            self.assertFalse(SilenceStore.load(sdir / "silence.json").is_silenced("proj-only-sil"))
+            self.assertFalse((sdir / "state.json").exists())
+
+    def test_silence_mutations_respect_tick_pidlock_without_overwriting_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            t_orch = _utc(2026, 11, 22, 10, 0, 0)
+            t_worker = _utc(2026, 11, 22, 10, 2, 0)
+            t_tick = _utc(2026, 11, 22, 10, 5, 0)
+
+            # Seed silenced project with unanswered_streak == 2
+            TimbreState(
+                unanswered_streak={"proj-a": 2},
+                last_alert_check={
+                    "proj-a": {
+                        "orch_last_at": format_utc_timestamp(t_orch),
+                        "fact_key": "f1:proj-a:w-old",
+                        "sent_at": format_utc_timestamp(t_orch),
+                        "orch_id": "orch-a",
+                    }
+                },
+            ).save(state_dir / "state.json")
+            sil = SilenceStore()
+            sil.add("proj-a", "orch_unresponsive_2_alerts", t_orch)
+            sil.save(state_dir / "silence.json")
+
+            tick_loaded_state = threading.Event()
+            allow_tick_finish = threading.Event()
+            tick_reports: list[Any] = []
+
+            base_world = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ]
+            )
+
+            def pausing_runner(cmd: list[str], timeout: float) -> CmdResult:
+                if cmd[1:] == ["status", "--json"]:
+                    tick_loaded_state.set()
+                    allow_tick_finish.wait(timeout=5.0)
+                return base_world(cmd, timeout)
+
+            def run_bg_tick() -> None:
+                tick_reports.append(
+                    run_tick(
+                        state_dir=state_dir,
+                        machine="mac-test",
+                        runner=pausing_runner,
+                        notifier=FakeNotifier(),
+                        ao_bin="ao",
+                        now=lambda: t_tick,
+                    )
+                )
+
+            t = threading.Thread(target=run_bg_tick)
+            t.start()
+            self.assertTrue(tick_loaded_state.wait(timeout=5.0))
+
+            try:
+                # While tick holds PidLock after loading state, silence rm must return busy without mutating files
+                buf_rm_busy = io.StringIO()
+                rc_rm_busy = main(
+                    ["silence", "rm", "proj-a", "--state-dir", td, "--json"],
+                    stdout=buf_rm_busy,
+                )
+                self.assertEqual(rc_rm_busy, 1)
+                rm_payload = json.loads(buf_rm_busy.getvalue())
+                self.assertEqual(rm_payload["status"], "busy")
+                self.assertTrue(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+                self.assertEqual(
+                    TimbreState.load(state_dir / "state.json").unanswered_streak["proj-a"], 2
+                )
+
+                # silence add must also return busy without mutating silence.json
+                buf_add_busy = io.StringIO()
+                rc_add_busy = main(
+                    ["silence", "add", "proj-b", "--state-dir", td],
+                    stdout=buf_add_busy,
+                )
+                self.assertEqual(rc_add_busy, 1)
+                self.assertIn("busy", buf_add_busy.getvalue().lower())
+                self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-b"))
+            finally:
+                allow_tick_finish.set()
+                t.join(timeout=5.0)
+
+            self.assertEqual(len(tick_reports), 1)
+            self.assertEqual(tick_reports[0].status, "ok")
+
+            # After tick finishes and releases PidLock, silence rm succeeds and resets streak cleanly
+            buf_rm_ok = io.StringIO()
+            rc_rm_ok = main(
+                ["silence", "rm", "proj-a", "--state-dir", td, "--json"],
+                stdout=buf_rm_ok,
+            )
+            self.assertEqual(rc_rm_ok, EXIT_OK)
+            self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+            state_after = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(state_after.unanswered_streak["proj-a"], 0)
+            self.assertNotIn("proj-a", state_after.last_alert_check)
+
+            # Next tick dispatches without re-silencing
+            rep_next = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=base_world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: t_tick + timedelta(minutes=1),
+            )
+            self.assertEqual([a["event"] for a in rep_next.actions], ["sent"])
+            self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+
+    def test_exited_orch_deferred_and_recover_only_respects_idle_and_rate_cap(self) -> None:
+        t_orch = _utc(2026, 11, 22, 10, 0, 0)
+        t_worker = _utc(2026, 11, 22, 10, 2, 0)
+        t_tick = _utc(2026, 11, 22, 10, 5, 0)
+        fk = f"f1:proj-a:w-1:{format_utc_timestamp(t_worker)}"
+        cid = fact_client_message_id(fk)
+
+        # 1. Non-terminated orchestrator with activity="exited" -> deferred_not_idle
+        with tempfile.TemporaryDirectory() as td:
+            world = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="exited",
+                        is_terminated=False,
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ]
+            )
+            rep = run_tick(
+                state_dir=Path(td),
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: t_tick,
+            )
+            self.assertEqual([a["event"] for a in rep.actions], ["deferred_not_idle"])
+            self.assertEqual(rep.actions[0]["activity"], "exited")
+            self.assertEqual(world.send_calls, [])
+
+        # 2. pending_send with active orchestrator -> deferred_active, zero sends
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            TimbreState(
+                sent_keys={
+                    fk: {
+                        "status": "pending_send",
+                        "updated_at": format_utc_timestamp(t_tick - timedelta(minutes=1)),
+                        "client_message_id": cid,
+                        "orch_id": "orch-a",
+                    }
+                }
+            ).save(state_dir / "state.json")
+            world = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="active",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ]
+            )
+            rep = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: t_tick,
+            )
+            self.assertEqual([a["event"] for a in rep.actions], ["deferred_active"])
+            self.assertEqual(world.send_calls, [])
+
+        # 3. pending_send with idle orchestrator and 6 sends in last 60m -> escalated_cap
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            six_sends = [
+                format_utc_timestamp(t_tick - timedelta(minutes=m))
+                for m in (50, 40, 30, 20, 10, 5)
+            ]
+            TimbreState(
+                sent_keys={
+                    fk: {
+                        "status": "pending_send",
+                        "updated_at": format_utc_timestamp(t_tick - timedelta(minutes=1)),
+                        "client_message_id": cid,
+                        "orch_id": "orch-a",
+                    }
+                },
+                hourly_sends={"proj-a": six_sends},
+            ).save(state_dir / "state.json")
+            world = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ]
+            )
+            notifier = FakeNotifier()
+            rep = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t_tick,
+            )
+            self.assertEqual([a["event"] for a in rep.actions], ["escalated_cap"])
+            self.assertEqual(world.send_calls, [])
+            self.assertEqual(len(TimbreState.load(state_dir / "state.json").hourly_sends["proj-a"]), 6)
+
+    def test_pending_send_recovers_from_transient_pre_daemon_failure(self) -> None:
+        t_orch = _utc(2026, 11, 22, 10, 0, 0)
+        t_worker = _utc(2026, 11, 22, 10, 2, 0)
+        t_tick1 = _utc(2026, 11, 22, 10, 5, 0)
+        fk = f"f1:proj-a:w-1:{format_utc_timestamp(t_worker)}"
+        cid = fact_client_message_id(fk)
+
+        # Case 1: not found in daemon -> clears pending_send and falls through to normal ao send
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            responses = [
+                CmdResult(1, "", "transient ipc write error"),
+                CmdResult(1, "", f"client-message-id {cid} not found in daemon"),
+                CmdResult(0, "ok\n", ""),
+            ]
+            delivered_to_daemon = False
+
+            def handle_send(cmd: list[str]) -> CmdResult:
+                nonlocal delivered_to_daemon
+                res = responses.pop(0)
+                if res.returncode == 0 and "--message" in cmd:
+                    delivered_to_daemon = True
+                return res
+
+            world = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ],
+                on_send=handle_send,
+            )
+            r1 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: t_tick1,
+            )
+            self.assertEqual([a["event"] for a in r1.actions], ["send_error"])
+            self.assertEqual(TimbreState.load(state_dir / "state.json").sent_keys[fk]["status"], "pending_send")
+
+            r2 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: t_tick1 + timedelta(minutes=1),
+            )
+            self.assertTrue(delivered_to_daemon)
+            self.assertEqual([a["event"] for a in r2.actions], ["recover_error", "sent"])
+            self.assertEqual(TimbreState.load(state_dir / "state.json").sent_keys[fk]["status"], "sent")
+            # Both recover-only and fallback normal send used the exact same deterministic cid
+            self.assertIn(cid, world.send_calls[1])
+            self.assertIn("--recover-only", world.send_calls[1])
+            self.assertIn(cid, world.send_calls[2])
+            self.assertIn("--message", world.send_calls[2])
+
+        # Case 2: 2 consecutive non-"not found" recover errors clear pending_send and retry normal send
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            TimbreState(
+                sent_keys={
+                    fk: {
+                        "status": "pending_send",
+                        "updated_at": format_utc_timestamp(t_tick1),
+                        "client_message_id": cid,
+                        "orch_id": "orch-a",
+                    }
+                }
+            ).save(state_dir / "state.json")
+            responses2 = [
+                CmdResult(1, "", "temporary rpc timeout"),
+                CmdResult(1, "", "temporary rpc timeout"),
+                CmdResult(0, "ok\n", ""),
+            ]
+            world2 = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ],
+                on_send=lambda _cmd: responses2.pop(0),
+            )
+            ra = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world2,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: t_tick1 + timedelta(minutes=1),
+            )
+            self.assertEqual([a["event"] for a in ra.actions], ["recover_error"])
+            self.assertEqual(
+                TimbreState.load(state_dir / "state.json").sent_keys[fk]["recover_failures"], 1
+            )
+
+            rb = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world2,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: t_tick1 + timedelta(minutes=2),
+            )
+            self.assertEqual([a["event"] for a in rb.actions], ["recover_error", "sent"])
+            self.assertEqual(TimbreState.load(state_dir / "state.json").sent_keys[fk]["status"], "sent")
+            self.assertIn(cid, world2.send_calls[-1])
+            self.assertIn("--message", world2.send_calls[-1])
+
+    def test_f2_ci_done_preserved_on_defer_transient_gh_and_only_project(self) -> None:
+        t0 = _utc(2026, 11, 22, 10, 0, 0)
+        sha = "abcdef1234567890"
+
+        def pr_payload(num: int, status: str, conclusion: str, updated_at: datetime) -> dict[str, Any]:
+            return {
+                "number": num,
+                "state": "OPEN",
+                "headRefOid": sha,
+                "updatedAt": format_utc_timestamp(updated_at),
+                "statusCheckRollup": [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "ci",
+                        "status": status,
+                        "conclusion": conclusion,
+                    }
+                ],
+            }
+
+        # Subcase A: deferred_active preserves F2_ci_done until orchestrator is idle
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": "git@github.com:gon0801/repo-a.git"}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0,
+                    )
+                ],
+                prs_by_repo={"gon0801/repo-a": [pr_payload(10, "IN_PROGRESS", "", t0)]},
+            )
+            run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0,
+            )
+
+            # Tick 2: CI failing while orchestrator is active -> deferred_active
+            world.sessions[0] = _make_ao_session_json(
+                session_id="orch-a",
+                project_id="proj-a",
+                role="orchestrator",
+                activity="active",
+                last_activity_at=t0 + timedelta(minutes=1),
+            )
+            world.prs_by_repo["gon0801/repo-a"] = [
+                pr_payload(10, "COMPLETED", "FAILURE", t0 + timedelta(minutes=1))
+            ]
+            r2 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0 + timedelta(minutes=1),
+            )
+            self.assertEqual([a["event"] for a in r2.actions], ["deferred_active"])
+            self.assertEqual(len(world.send_calls), 0)
+
+            # Tick 3: orchestrator becomes idle -> F2_ci_done fires and sends 1 ao send
+            world.sessions[0] = _make_ao_session_json(
+                session_id="orch-a",
+                project_id="proj-a",
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=t0 + timedelta(minutes=1),
+            )
+            r3 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0 + timedelta(minutes=2),
+            )
+            self.assertEqual([a["event"] for a in r3.actions], ["sent"])
+            self.assertEqual(r3.actions[0]["kind"], "F2_ci_done")
+            self.assertEqual(len(world.send_calls), 1)
+
+        # Subcase B (Review Focus #4): partial gh error keeps failed repo snapshot while updating healthy repo
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[
+                    {"id": "proj-a", "repo": "git@github.com:gon0801/repo-a.git"},
+                    {"id": "proj-b", "repo": "git@github.com:gon0801/repo-b.git"},
+                ],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0,
+                    ),
+                    _make_ao_session_json(
+                        session_id="orch-b",
+                        project_id="proj-b",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0,
+                    ),
+                ],
+                prs_by_repo={
+                    "gon0801/repo-a": [pr_payload(10, "IN_PROGRESS", "", t0)],
+                    "gon0801/repo-b": [pr_payload(20, "IN_PROGRESS", "", t0)],
+                },
+            )
+            run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0,
+            )
+
+            # Tick 2: repo-a passes, repo-b times out
+            world.prs_by_repo["gon0801/repo-a"] = [
+                pr_payload(10, "COMPLETED", "SUCCESS", t0 + timedelta(minutes=1))
+            ]
+            world.gh_errors_by_repo["gon0801/repo-b"] = CmdResult(
+                124, "", "command timed out after 15s"
+            )
+            r2 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0 + timedelta(minutes=1),
+            )
+            self.assertEqual(
+                [(a["project_id"], a["kind"], a["event"]) for a in r2.actions],
+                [("proj-a", "F2_ci_done", "sent")],
+            )
+            from timbre.state import load_last_foto
+
+            saved_tick2 = load_last_foto(state_dir / "last_foto.json")
+            self.assertIsNotNone(saved_tick2)
+            assert saved_tick2 is not None
+            self.assertEqual(saved_tick2.failed_gh_repos, ("gon0801/repo-b",))
+
+            # Tick 3: repo-b recovers as passing -> proj-b alerted, proj-a NOT re-alerted
+            world.gh_errors_by_repo.clear()
+            world.prs_by_repo["gon0801/repo-b"] = [
+                pr_payload(20, "COMPLETED", "SUCCESS", t0 + timedelta(minutes=2))
+            ]
+            r3 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0 + timedelta(minutes=2),
+            )
+            self.assertEqual(
+                [(a["project_id"], a["kind"], a["event"]) for a in r3.actions],
+                [("proj-b", "F2_ci_done", "sent")],
+            )
+
+        # Subcase C: --only-project proj-a isolates proj-b retries, wake checks, and last_foto
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[
+                    {"id": "proj-a", "repo": "git@github.com:gon0801/repo-a.git"},
+                    {"id": "proj-b", "repo": "git@github.com:gon0801/repo-b.git"},
+                ],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0,
+                    ),
+                    _make_ao_session_json(
+                        session_id="orch-b",
+                        project_id="proj-b",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0,
+                    ),
+                ],
+                prs_by_repo={
+                    "gon0801/repo-a": [],
+                    "gon0801/repo-b": [pr_payload(30, "IN_PROGRESS", "", t0)],
+                },
+            )
+            run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0,
+            )
+
+            # Seed proj-b pending David retry + last_alert_check + unanswered_streak=1
+            st = TimbreState.load(state_dir / "state.json")
+            st.pending_david_alerts.append(
+                {
+                    "fact_key": "f4:proj-b:old",
+                    "text": "[TIMBRE] pending for proj-b",
+                    "queued_at": format_utc_timestamp(t0),
+                    "kind": "F4_orch_terminated",
+                    "project_id": "proj-b",
+                }
+            )
+            st.unanswered_streak["proj-b"] = 1
+            st.last_alert_check["proj-b"] = {
+                "orch_last_at": format_utc_timestamp(t0),
+                "fact_key": "f1:proj-b:old",
+                "sent_at": format_utc_timestamp(t0),
+                "orch_id": "orch-b",
+            }
+            st.save(state_dir / "state.json")
+
+            # Tick 2 with --only-project proj-a while orch-b wakes and proj-b CI finishes
+            world.sessions[1] = _make_ao_session_json(
+                session_id="orch-b",
+                project_id="proj-b",
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=t0 + timedelta(minutes=1),
+            )
+            world.prs_by_repo["gon0801/repo-b"] = [
+                pr_payload(30, "COMPLETED", "SUCCESS", t0 + timedelta(minutes=1))
+            ]
+            notifier_c = FakeNotifier()
+            r2 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier_c,
+                ao_bin="ao",
+                gh_bin="gh",
+                config=TickConfig(only_projects=frozenset({"proj-a"})),
+                now=lambda: t0 + timedelta(minutes=1),
+            )
+            self.assertEqual(r2.actions, ())
+            self.assertEqual(notifier_c.messages, [])
+            st_mid = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(len(st_mid.pending_david_alerts), 1)
+            self.assertEqual(st_mid.unanswered_streak["proj-b"], 1)
+            self.assertIn("proj-b", st_mid.last_alert_check)
+
+            # Tick 3 (unfiltered): proj-b retry sends, wake_confirmed fires, and F2_ci_done dispatches
+            r3 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier_c,
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0 + timedelta(minutes=2),
+            )
+            events_r3 = [a["event"] for a in r3.actions]
+            self.assertIn("david_retry_sent", events_r3)
+            self.assertIn("wake_confirmed", events_r3)
+            self.assertIn("sent", events_r3)
+            self.assertEqual(len(notifier_c.messages), 1)
+            self.assertEqual(len(world.send_calls), 1)
+
+    def test_corrupt_state_or_silence_fails_closed_without_sending_or_overwriting(self) -> None:
+        from timbre.cli import EXIT_STATE_ERROR
+
+        t_orch = _utc(2026, 11, 22, 10, 0, 0)
+        t_worker = _utc(2026, 11, 22, 10, 2, 0)
+        t_tick = _utc(2026, 11, 22, 10, 5, 0)
+
+        for filename, raw_corrupt in (
+            ("silence.json", '{"version": 1, "entries": {"proj-a": {"reason": "x",}}}'),
+            ("state.json", "{truncated"),
+        ):
+            with self.subTest(corrupt_file=filename):
+                with tempfile.TemporaryDirectory() as td:
+                    state_dir = Path(td)
+                    corrupt_path = state_dir / filename
+                    corrupt_path.write_text(raw_corrupt, encoding="utf-8")
+
+                    world = FakeAoWorld(
+                        sessions=[
+                            _make_ao_session_json(
+                                session_id="orch-a",
+                                project_id="proj-a",
+                                role="orchestrator",
+                                activity="idle",
+                                last_activity_at=t_orch,
+                            ),
+                            _make_ao_session_json(
+                                session_id="w-1",
+                                project_id="proj-a",
+                                role="worker",
+                                activity="idle",
+                                last_activity_at=t_worker,
+                            ),
+                        ]
+                    )
+                    notifier = FakeNotifier()
+
+                    rep = run_tick(
+                        state_dir=state_dir,
+                        machine="mac-test",
+                        runner=world,
+                        notifier=notifier,
+                        ao_bin="ao",
+                        now=lambda: t_tick,
+                    )
+                    self.assertEqual(rep.status, "state_error")
+                    self.assertEqual(world.send_calls, [])
+                    self.assertEqual(len(notifier.messages), 1)
+                    self.assertEqual(corrupt_path.read_text(encoding="utf-8"), raw_corrupt)
+
+                    # CLI tick returns EXIT_STATE_ERROR (5)
+                    buf = io.StringIO()
+                    rc = main(
+                        ["tick", "--state-dir", td, "--machine", "mac-test"],
+                        runner=world,
+                        notifier=FakeNotifier(),
+                        ao_bin="ao",
+                        stdout=buf,
+                    )
+                    self.assertEqual(rc, EXIT_STATE_ERROR)
+                    self.assertEqual(EXIT_STATE_ERROR, 5)
+                    self.assertEqual(corrupt_path.read_text(encoding="utf-8"), raw_corrupt)
+
+    def test_corrupt_state_telegram_alert_deduped_across_ticks_and_clears_on_recovery(
+        self,
+    ) -> None:
+        t1 = _utc(2026, 11, 22, 10, 0, 0)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            state_path = state_dir / "state.json"
+            state_path.write_text("{truncated", encoding="utf-8")
+
+            world = FakeAoWorld()
+            notifier = FakeNotifier()
+
+            # Dry-run must neither notify nor create a dedupe marker
+            r_dry = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                config=TickConfig(dry_run=True),
+                now=lambda: t1,
+            )
+            self.assertEqual(r_dry.status, "state_error")
+            self.assertEqual(len(notifier.messages), 0)
+            self.assertEqual(sorted(p.name for p in state_dir.iterdir()), ["state.json"])
+
+            # Tick 1 notifies once
+            r1 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1,
+            )
+            self.assertEqual(r1.status, "state_error")
+            self.assertEqual(len(notifier.messages), 1)
+            self.assertEqual(state_path.read_text(encoding="utf-8"), "{truncated")
+
+            # Tick 2 on identical corrupt file must NOT spam Telegram
+            r2 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1 + timedelta(minutes=1),
+            )
+            self.assertEqual(r2.status, "state_error")
+            self.assertEqual(len(notifier.messages), 1)
+
+            # Changed corrupt content sends a new alert
+            state_path.write_text("{different-corruption", encoding="utf-8")
+            r3 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1 + timedelta(minutes=2),
+            )
+            self.assertEqual(r3.status, "state_error")
+            self.assertEqual(len(notifier.messages), 2)
+
+            # Repair state.json -> tick succeeds and clears dedupe marker
+            TimbreState().save(state_path)
+            r4 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1 + timedelta(minutes=3),
+            )
+            self.assertEqual(r4.status, "ok")
+
+            # If corruption recurs later with the original bytes, David is notified again
+            state_path.write_text("{truncated", encoding="utf-8")
+            r5 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t1 + timedelta(minutes=4),
+            )
+            self.assertEqual(r5.status, "state_error")
+            self.assertEqual(len(notifier.messages), 3)
+
+    def test_silence_cli_handles_corrupt_files_with_exit_state_error(self) -> None:
+        from timbre.cli import EXIT_STATE_ERROR
+
+        # 1. Corrupt silence.json across ls / add / rm (human and JSON)
+        with tempfile.TemporaryDirectory() as td:
+            sdir = Path(td)
+            sil_path = sdir / "silence.json"
+            raw_bad = '{"version": 1, "entries": {"proj-a": {"reason": "x",}}}'
+            sil_path.write_text(raw_bad, encoding="utf-8")
+
+            for argv in (
+                ["silence", "ls", "--state-dir", td],
+                ["silence", "ls", "--state-dir", td, "--json"],
+                ["silence", "add", "proj-b", "--state-dir", td],
+                ["silence", "add", "proj-b", "--state-dir", td, "--json"],
+                ["silence", "rm", "proj-a", "--state-dir", td],
+                ["silence", "rm", "proj-a", "--state-dir", td, "--json"],
+            ):
+                with self.subTest(argv=argv):
+                    buf = io.StringIO()
+                    rc = main(argv, stdout=buf)
+                    self.assertEqual(rc, EXIT_STATE_ERROR)
+                    if "--json" in argv:
+                        payload = json.loads(buf.getvalue())
+                        self.assertEqual(payload["status"], "state_error")
+                        self.assertEqual(payload["path"], str(sil_path))
+                    else:
+                        self.assertIn("state_error", buf.getvalue())
+                    self.assertEqual(sil_path.read_text(encoding="utf-8"), raw_bad)
+
+        # 2. Valid silence.json + corrupt state.json on silence rm -> leaves both untouched
+        with tempfile.TemporaryDirectory() as td:
+            sdir = Path(td)
+            sil = SilenceStore()
+            sil.add("proj-a", "manual", _utc(2026, 11, 22, 10, 0, 0))
+            sil.save(sdir / "silence.json")
+            state_path = sdir / "state.json"
+            state_path.write_text("{broken-state", encoding="utf-8")
+
+            buf = io.StringIO()
+            rc = main(["silence", "rm", "proj-a", "--state-dir", td, "--json"], stdout=buf)
+            self.assertEqual(rc, EXIT_STATE_ERROR)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["status"], "state_error")
+            self.assertEqual(payload["path"], str(state_path))
+            self.assertTrue(SilenceStore.load(sdir / "silence.json").is_silenced("proj-a"))
+            self.assertEqual(state_path.read_text(encoding="utf-8"), "{broken-state")
+
+    def test_is_cid_not_found_does_not_treat_session_not_found_as_missing_cid(self) -> None:
+        from timbre.dispatch import _is_cid_not_found
+
+        self.assertFalse(_is_cid_not_found(CmdResult(1, "", "Error: session orch-a not found")))
+        self.assertFalse(_is_cid_not_found(CmdResult(1, "", "Error: project proj-a not found")))
+        self.assertTrue(
+            _is_cid_not_found(CmdResult(1, "", "client-message-id abc123 not found in daemon"))
+        )
+        self.assertTrue(_is_cid_not_found(CmdResult(1, "", "unknown client-message-id: abc123")))
+
+    def test_tick_dry_run_does_not_create_repo_cache_json(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fresh_dir = Path(td) / "fresh-state"
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": "git@github.com:gon0801/repo-a.git"}],
+                prs_by_repo={"gon0801/repo-a": []},
+            )
+            buf = io.StringIO()
+            rc = main(
+                ["tick", "--dry-run", "--state-dir", str(fresh_dir), "--machine", "mac-test"],
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                stdout=buf,
+            )
+            self.assertEqual(rc, EXIT_OK)
+            self.assertFalse((fresh_dir / "repo_cache.json").exists())
+            self.assertFalse(fresh_dir.exists())
 
 
 class TestStateAndCli(unittest.TestCase):
@@ -1097,6 +2368,243 @@ class TestStateAndCli(unittest.TestCase):
         remote_cmd = argv[-1]
         self.assertNotIn("\n", remote_cmd)
         self.assertIn("base64.b64decode", remote_cmd)
+
+    def test_run_tick_pythonw_silent_on_offline_and_logs_uncaught_traceback(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        run_tick_path = repo_root / "run_tick.py"
+
+        # 1. Offline 3 times with sys.stdout=sys.stderr=None -> rc=0 and empty task.stdout.log
+        with tempfile.TemporaryDirectory() as td:
+            offline_driver = (
+                "import runpy, sys\n"
+                "import timbre.lector as lector\n"
+                "lector.resolve_ao_binary = lambda **kw: None\n"
+                f"sys.argv = [{str(run_tick_path)!r}, '--state-dir', {td!r}]\n"
+                "sys.stdout = None\n"
+                "sys.stderr = None\n"
+                f"runpy.run_path({str(run_tick_path)!r}, run_name='__main__')\n"
+            )
+            for _ in range(3):
+                completed = subprocess.run(
+                    [sys.executable, "-c", offline_driver],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(completed.returncode, 0, msg=completed.stderr)
+
+            stdout_log = (Path(td) / "task.stdout.log").read_text(encoding="utf-8")
+            self.assertEqual(stdout_log, "")
+
+        # 2. Uncaught RuntimeError with sys.stdout=sys.stderr=None -> rc=1 and traceback in task.stderr.log
+        with tempfile.TemporaryDirectory() as td:
+            crash_driver = (
+                "import runpy, sys\n"
+                "import timbre.cli as cli\n"
+                "def _boom(*a, **kw):\n"
+                "    raise RuntimeError('BOOM_TRACEBACK')\n"
+                "cli.main = _boom\n"
+                f"sys.argv = [{str(run_tick_path)!r}, '--state-dir', {td!r}]\n"
+                "sys.stdout = None\n"
+                "sys.stderr = None\n"
+                f"runpy.run_path({str(run_tick_path)!r}, run_name='__main__')\n"
+            )
+            completed = subprocess.run(
+                [sys.executable, "-c", crash_driver],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 1)
+            stderr_log = (Path(td) / "task.stderr.log").read_text(encoding="utf-8")
+            self.assertIn("Traceback", stderr_log)
+            self.assertIn("RuntimeError: BOOM_TRACEBACK", stderr_log)
+
+    def test_autostart_render_matches_install_windows_cross_render_and_relative_state_dir(
+        self,
+    ) -> None:
+        # 1. Mocked win32 host with sibling pythonw.exe: render and install --dry-run match /TR
+        with tempfile.TemporaryDirectory() as td:
+            py_dir = Path(td) / "py"
+            py_dir.mkdir()
+            fake_python = py_dir / "python.exe"
+            fake_pythonw = py_dir / "pythonw.exe"
+            fake_python.write_text("", encoding="utf-8")
+            fake_pythonw.write_text("", encoding="utf-8")
+            repo_dir = Path(td) / "repo"
+            state_dir = Path(td) / "state"
+
+            with (
+                mock.patch("timbre.autostart.sys.platform", "win32"),
+                mock.patch("timbre.autostart.sys.executable", str(fake_python)),
+                mock.patch("timbre.cli.sys.platform", "win32"),
+            ):
+                buf_render = io.StringIO()
+                rc_render = main(
+                    [
+                        "autostart",
+                        "render",
+                        "--platform",
+                        "win32",
+                        "--repo-dir",
+                        str(repo_dir),
+                        "--state-dir",
+                        str(state_dir),
+                        "--json",
+                    ],
+                    stdout=buf_render,
+                )
+                buf_install = io.StringIO()
+                rc_install = main(
+                    [
+                        "autostart",
+                        "install",
+                        "--dry-run",
+                        "--platform",
+                        "win32",
+                        "--repo-dir",
+                        str(repo_dir),
+                        "--state-dir",
+                        str(state_dir),
+                        "--json",
+                    ],
+                    stdout=buf_install,
+                )
+            self.assertEqual(rc_render, EXIT_OK)
+            self.assertEqual(rc_install, EXIT_OK)
+            render_args = json.loads(buf_render.getvalue())["args"]
+            install_args = json.loads(buf_install.getvalue())["commands"][0]
+            render_tr = render_args[render_args.index("/TR") + 1]
+            install_tr = install_args[install_args.index("/TR") + 1]
+            self.assertEqual(render_tr, install_tr)
+            self.assertTrue(render_tr.startswith(f'"{fake_pythonw}"'))
+
+        # 2. Cross-OS render on macOS for win32 keeps Windows paths without macOS CWD prefix
+        with mock.patch("timbre.cli.sys.platform", "darwin"), mock.patch(
+            "timbre.autostart.sys.platform", "darwin"
+        ):
+            buf_cross = io.StringIO()
+            rc_cross = main(
+                [
+                    "autostart",
+                    "render",
+                    "--platform",
+                    "win32",
+                    "--repo-dir",
+                    r"C:\Users\gon\dev\goncloud-timbre",
+                    "--state-dir",
+                    r"C:\Users\gon\AppData\Local\timbre",
+                    "--json",
+                ],
+                stdout=buf_cross,
+            )
+            self.assertEqual(rc_cross, EXIT_OK)
+            cross_args = json.loads(buf_cross.getvalue())["args"]
+            cross_tr = cross_args[cross_args.index("/TR") + 1]
+            self.assertTrue(
+                cross_tr.startswith(
+                    '"pyw.exe" "C:\\Users\\gon\\dev\\goncloud-timbre\\run_tick.py"'
+                ),
+                msg=f"unexpected cross_tr={cross_tr!r}",
+            )
+            self.assertIn(r'--state-dir "C:\Users\gon\AppData\Local\timbre"', cross_tr)
+
+            # 3. Same-OS render on macOS with relative --state-dir resolves absolute paths in plist
+            buf_rel = io.StringIO()
+            rc_rel = main(
+                [
+                    "autostart",
+                    "render",
+                    "--platform",
+                    "darwin",
+                    "--state-dir",
+                    "rel/state",
+                ],
+                stdout=buf_rel,
+            )
+            self.assertEqual(rc_rel, EXIT_OK)
+            parsed = plistlib.loads(buf_rel.getvalue().encode("utf-8"))
+            expected_abs = str(Path("rel/state").resolve())
+            self.assertTrue(Path(expected_abs).is_absolute())
+            prog_args = parsed["ProgramArguments"]
+            self.assertEqual(prog_args[prog_args.index("--state-dir") + 1], expected_abs)
+            self.assertEqual(
+                parsed["StandardOutPath"],
+                str(Path(expected_abs) / "launchd.stdout.log"),
+            )
+
+    def test_cli_handles_ascii_and_cp1252_stdout_without_unicode_encode_error(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+
+        env_ascii = dict(os.environ)
+        env_ascii["PYTHONIOENCODING"] = "ascii"
+        env_ascii["PYTHONUTF8"] = "0"
+        res_ascii = subprocess.run(
+            [sys.executable, "-m", "timbre", "rules", "show"],
+            cwd=str(repo_root),
+            env=env_ascii,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(res_ascii.returncode, 0, msg=res_ascii.stderr.decode("utf-8", "replace"))
+
+        with tempfile.TemporaryDirectory() as td:
+            rules_dir = Path(td)
+            (rules_dir / "orchestrator.md").write_text(
+                "Regla: 🚀 ✅ verificar PR\n", encoding="utf-8"
+            )
+            (rules_dir / "worker.md").write_text("Regla worker: acción\n", encoding="utf-8")
+
+            env_cp1252 = dict(os.environ)
+            env_cp1252["PYTHONIOENCODING"] = "cp1252"
+            env_cp1252["PYTHONUTF8"] = "0"
+            res_cp1252 = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "timbre",
+                    "rules",
+                    "show",
+                    "--rules-dir",
+                    td,
+                    "--json",
+                ],
+                cwd=str(repo_root),
+                env=env_cp1252,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(
+                res_cp1252.returncode, 0, msg=res_cp1252.stderr.decode("utf-8", "replace")
+            )
+            parsed = json.loads(res_cp1252.stdout.decode("utf-8"))
+            self.assertEqual(parsed["orchestrator_rules"], "Regla: 🚀 ✅ verificar PR")
+
+            # Also verify non-reconfigurable narrow-encoding stream emits valid JSON for non-BMP emojis
+            class _StrictCp1252Stream:
+                encoding = "cp1252"
+
+                def __init__(self) -> None:
+                    self.chunks: list[str] = []
+
+                def write(self, text: str) -> int:
+                    text.encode("cp1252")  # raises UnicodeEncodeError on 🚀 and ✅
+                    self.chunks.append(text)
+                    return len(text)
+
+                def flush(self) -> None:
+                    pass
+
+            strict_stream = _StrictCp1252Stream()
+            rc_strict = main(
+                ["rules", "show", "--rules-dir", td, "--json"],
+                stdout=strict_stream,  # type: ignore[arg-type]
+            )
+            self.assertEqual(rc_strict, EXIT_OK)
+            strict_parsed = json.loads("".join(strict_stream.chunks))
+            self.assertEqual(strict_parsed["orchestrator_rules"], "Regla: 🚀 ✅ verificar PR")
 
 
 if __name__ == "__main__":

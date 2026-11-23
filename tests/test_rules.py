@@ -148,6 +148,67 @@ class TestMergeManagedBlock(unittest.TestCase):
         self.assertEqual(replaced, f"{BLOCK_BEGIN}\nSolo Timbre\n{BLOCK_END}")
         self.assertEqual(merge_managed_block(replaced, "Solo Timbre", replace_all=True), replaced)
 
+    def test_merge_managed_block_rejects_malformed_markers_unless_replace_all(self) -> None:
+        unclosed = f"{BLOCK_BEGIN}\nstale\nCRITICAL RULE"
+        orphan_end = f"CRITICAL RULE\n{BLOCK_END}"
+        reversed_markers = f"{BLOCK_END}\nfoo\n{BLOCK_BEGIN}"
+        duplicated = (
+            f"{BLOCK_BEGIN}\nfirst\n{BLOCK_END}\nmiddle\n{BLOCK_BEGIN}\nsecond\n{BLOCK_END}"
+        )
+
+        for label, bad_text in (
+            ("unclosed_begin", unclosed),
+            ("orphan_end", orphan_end),
+            ("reversed_markers", reversed_markers),
+            ("duplicated_markers", duplicated),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError):
+                    merge_managed_block(bad_text, "Reglas limpias")
+
+        expected_clean = f"{BLOCK_BEGIN}\nReglas limpias\n{BLOCK_END}"
+        self.assertEqual(
+            merge_managed_block(unclosed, "Reglas limpias", replace_all=True),
+            expected_clean,
+        )
+        self.assertEqual(
+            merge_managed_block(reversed_markers, "Reglas limpias", replace_all=True),
+            expected_clean,
+        )
+        self.assertEqual(
+            merge_managed_block(duplicated, "Reglas limpias", replace_all=True),
+            expected_clean,
+        )
+
+    def test_rules_reject_reserved_markers_in_managed_body_and_bundle(self) -> None:
+        wrapped_body = f"{BLOCK_BEGIN}\nRegla copiada\n{BLOCK_END}"
+        for replace_flag in (False, True):
+            with self.subTest(case="wrapped_body", replace_all=replace_flag):
+                with self.assertRaises(ValueError):
+                    merge_managed_block("", wrapped_body, replace_all=replace_flag)
+            with self.subTest(case="end_marker_only", replace_all=replace_flag):
+                with self.assertRaises(ValueError):
+                    merge_managed_block("existing", f"Regla\n{BLOCK_END}", replace_all=replace_flag)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            custom_dir = Path(tmpdir)
+            (custom_dir / "orchestrator.md").write_text(wrapped_body, encoding="utf-8")
+            (custom_dir / "worker.md").write_text("Reglas worker limpias", encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                load_rules_bundle(custom_dir)
+
+            runner = FakeProjectRunner(project_id="proj-bad-bundle")
+            with self.assertRaises(ValueError):
+                sync_project_rules(
+                    "proj-bad-bundle",
+                    rules_dir=custom_dir,
+                    replace_all=True,
+                    runner=runner,
+                    ao_bin="/bin/ao",
+                )
+            self.assertFalse(any("set-config" in c for c in runner.calls))
+
 
 class TestLoadRulesBundle(unittest.TestCase):
     def test_loads_real_versioned_rules_with_required_directives(self) -> None:
@@ -317,6 +378,69 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         self.assertNotIn("--config-json", res.argv)
         self.assertNotIn("--clear", res.argv)
         self.assertFalse(any("set-config" in c for c in runner.calls))
+
+    def test_rules_check_and_sync_treat_crlf_as_in_sync(self) -> None:
+        bundle = load_rules_bundle()
+        orch_crlf = merge_managed_block("Custom orch.", bundle.orchestrator_rules).replace(
+            "\n", "\r\n"
+        )
+        agent_crlf = merge_managed_block("Custom worker.", bundle.agent_rules).replace(
+            "\n", "\r\n"
+        )
+        runner = FakeProjectRunner(
+            project_id="proj-win",
+            orchestrator_rules=orch_crlf,
+            agent_rules=agent_crlf,
+        )
+
+        checked = check_project_rules("proj-win", runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(checked, RulesCheckResult)
+        assert isinstance(checked, RulesCheckResult)
+        self.assertTrue(checked.in_sync)
+        self.assertTrue(checked.orchestrator_in_sync)
+        self.assertTrue(checked.agent_in_sync)
+        self.assertEqual(checked.orchestrator_hash, checked.expected_orchestrator_hash)
+        self.assertEqual(checked.agent_hash, checked.expected_agent_hash)
+
+        synced = sync_project_rules("proj-win", runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(synced, RulesSyncResult)
+        assert isinstance(synced, RulesSyncResult)
+        self.assertFalse(synced.changed)
+        self.assertFalse(any("set-config" in c for c in runner.calls))
+
+    def test_rules_status_contract_drift_returns_cli_contract_error(self) -> None:
+        drift_runner = FakeProjectRunner(
+            project_id="proj-drift",
+            status_result=CmdResult(
+                returncode=1, stdout="", stderr="Error: unknown flag: --json\n"
+            ),
+        )
+        checked = check_project_rules("proj-drift", runner=drift_runner, ao_bin="/bin/ao")
+        self.assertIsInstance(checked, CliContractError)
+        assert isinstance(checked, CliContractError)
+        self.assertEqual(checked.command, "ao status --json")
+
+        synced = sync_project_rules("proj-drift", runner=drift_runner, ao_bin="/bin/ao")
+        self.assertIsInstance(synced, CliContractError)
+        assert isinstance(synced, CliContractError)
+        self.assertEqual(synced.command, "ao status --json")
+
+        timeout_runner = FakeProjectRunner(
+            project_id="proj-timeout",
+            status_result=CmdResult(
+                returncode=124,
+                stdout="",
+                stderr="command timed out after 10s: /bin/ao status --json",
+            ),
+        )
+        self.assertIsInstance(
+            check_project_rules("proj-timeout", runner=timeout_runner, ao_bin="/bin/ao"),
+            DaemonOffline,
+        )
+        self.assertIsInstance(
+            sync_project_rules("proj-timeout", runner=timeout_runner, ao_bin="/bin/ao"),
+            DaemonOffline,
+        )
 
 
 class TestRulesCli(unittest.TestCase):

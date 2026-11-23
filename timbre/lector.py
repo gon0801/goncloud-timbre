@@ -17,6 +17,7 @@ from typing import Any
 from timbre.guard import (
     CmdResult,
     CommandRunner,
+    is_valid_github_repo,
     run_guarded,
     run_subprocess,
 )
@@ -46,6 +47,7 @@ REPO_CACHE_VERSION = 1
 DEFAULT_CACHE_TTL_SECONDS = 900.0
 DEFAULT_AO_TIMEOUT = 10.0
 DEFAULT_GH_TIMEOUT = 15.0
+POST_CRASH_PR_GRACE_SECONDS = 86400.0
 
 _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b")
 _GITHUB_SSH_RE = re.compile(
@@ -233,6 +235,8 @@ def reduce_ci_rollup(rollup: list[dict[str, Any]] | None) -> CiState:
         return "pending"
     if has_passing and not has_unknown:
         return "passing"
+    if has_unknown:
+        return "unknown"
     return "none"
 
 
@@ -286,8 +290,9 @@ def _load_repo_cache(path: Path) -> dict[str, tuple[str | None, datetime]]:
             continue
         repo = item.get("github_repo")
         cached_at_raw = item.get("cached_at")
-        if repo is not None and not isinstance(repo, str):
-            continue
+        if repo is not None:
+            if not isinstance(repo, str) or not is_valid_github_repo(repo):
+                continue
         if not isinstance(cached_at_raw, str):
             continue
         try:
@@ -335,6 +340,11 @@ def _parse_session_item(item: Any) -> SessionSnapshot | str:
         val = item.get(key)
         if not isinstance(val, str) or not val:
             return f"missing or invalid required field {key!r}"
+
+    for id_key in ("id", "projectId"):
+        id_val = item[id_key]
+        if not id_val.strip() or id_val.startswith("-"):
+            return f"invalid required field {id_key!r}: {id_val!r}"
 
     if "isTerminated" not in item or not isinstance(item["isTerminated"], bool):
         return "missing or invalid required field 'isTerminated'"
@@ -469,8 +479,11 @@ def _parse_review_list(
 
 def _attribute_pr_projects(
     pr_number: int,
+    pr_updated_at: datetime,
     candidate_project_ids: list[str],
     pr_owners: Mapping[int, set[str]],
+    active_worker_project_ids: set[str],
+    terminated_orch_timestamps: Mapping[str, datetime],
     live_project_ids: set[str],
 ) -> list[str]:
     """Attribute an open PR to the right AO project(s) when multiple projects share a repo."""
@@ -481,6 +494,18 @@ def _attribute_pr_projects(
         matched = [pid for pid in candidate_project_ids if pid in owners]
         if matched:
             return matched
+    active_or_crashed = [
+        pid
+        for pid in candidate_project_ids
+        if pid in active_worker_project_ids
+        or (
+            pid in terminated_orch_timestamps
+            and (pr_updated_at - terminated_orch_timestamps[pid]).total_seconds()
+            <= POST_CRASH_PR_GRACE_SECONDS
+        )
+    ]
+    if active_or_crashed:
+        return active_or_crashed
     live = [pid for pid in candidate_project_ids if pid in live_project_ids]
     if live:
         return live
@@ -492,12 +517,16 @@ def _parse_gh_prs(
     project_ids: list[str],
     *,
     pr_owners: Mapping[int, set[str]] | None = None,
+    active_worker_project_ids: set[str] | None = None,
+    terminated_orch_timestamps: Mapping[str, datetime] | None = None,
     live_project_ids: set[str] | None = None,
 ) -> list[PrSnapshot] | str:
     if not isinstance(payload, list):
         return "gh pr list output is not a JSON array"
 
     owners_map = pr_owners or {}
+    active_worker_set = active_worker_project_ids or set()
+    terminated_orch_map = terminated_orch_timestamps or {}
     live_set = live_project_ids or set()
     snapshots: list[PrSnapshot] = []
     for item in payload:
@@ -525,7 +554,15 @@ def _parse_gh_prs(
             return "gh pr item 'statusCheckRollup' must be a list or null"
         ci_state = reduce_ci_rollup(rollup)
 
-        attributed = _attribute_pr_projects(number, project_ids, owners_map, live_set)
+        attributed = _attribute_pr_projects(
+            number,
+            updated_at,
+            project_ids,
+            owners_map,
+            active_worker_set,
+            terminated_orch_map,
+            live_set,
+        )
         for project_id in attributed:
             snapshots.append(
                 PrSnapshot(
@@ -562,13 +599,6 @@ def read_foto(
     )
     machine_name = machine if machine is not None else socket.gethostname()
 
-    # 1. Check AO daemon health via `ao status --json`
-    status_cmd = "ao status --json"
-    status_res = run_guarded(runner, [resolved_ao, "status", "--json"], ao_timeout, scope="read")
-    if status_res.returncode != 0:
-        return DaemonOffline(reason=_format_cmd_error(status_res))
-
-    status_payload, json_err = _parse_json(status_res.stdout)
     ao_version_cache: str | None = None
 
     def get_ao_version() -> str:
@@ -576,6 +606,20 @@ def read_foto(
         if ao_version_cache is None:
             ao_version_cache = _read_ao_version(resolved_ao, runner, ao_timeout)
         return ao_version_cache
+
+    # 1. Check AO daemon health via `ao status --json`
+    status_cmd = "ao status --json"
+    status_res = run_guarded(runner, [resolved_ao, "status", "--json"], ao_timeout, scope="read")
+    if status_res.returncode != 0:
+        if _is_daemon_unreachable(status_res) or status_res.returncode in (124, 126, 127):
+            return DaemonOffline(reason=_format_cmd_error(status_res))
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=status_cmd,
+            detail=_format_cmd_error(status_res),
+        )
+
+    status_payload, json_err = _parse_json(status_res.stdout)
 
     if json_err is not None or not isinstance(status_payload, dict):
         return CliContractError(
@@ -649,11 +693,11 @@ def read_foto(
                 detail="project item is not an object",
             )
         project_id = item.get("id")
-        if not isinstance(project_id, str) or not project_id:
+        if not isinstance(project_id, str) or not project_id.strip() or project_id.startswith("-"):
             return CliContractError(
                 ao_version=ao_version,
                 command=proj_ls_cmd,
-                detail="project item missing string 'id'",
+                detail=f"project item has invalid 'id': {project_id!r}",
             )
 
         cached = cache_entries.get(project_id)
@@ -808,6 +852,27 @@ def read_foto(
     # 5. Query open PRs from GitHub for registered projects with a GitHub repo (deduplicated).
     # Include projects whose orchestrator was recently terminated so F4 can still see open PRs.
     live_project_ids = {s.project_id for s in sessions if not s.is_terminated}
+    active_worker_project_ids = {
+        s.project_id
+        for s in sessions
+        if s.role == "worker" and not s.is_terminated and s.status != "merged"
+    }
+    latest_term_orch_by_project: dict[str, datetime] = {}
+    for session in sessions:
+        if session.role == "orchestrator" and session.is_terminated:
+            prev_ts = latest_term_orch_by_project.get(session.project_id)
+            if prev_ts is None or session.updated_at > prev_ts:
+                latest_term_orch_by_project[session.project_id] = session.updated_at
+    live_orch_projects = {
+        s.project_id
+        for s in sessions
+        if s.role == "orchestrator" and not s.is_terminated
+    }
+    terminated_orch_timestamps = {
+        pid: term_at
+        for pid, term_at in latest_term_orch_by_project.items()
+        if pid not in live_orch_projects
+    }
     pr_owners: dict[int, set[str]] = {}
     for session in sessions:
         for pr_num in session.pr_numbers:
@@ -815,20 +880,26 @@ def read_foto(
     for review in reviews:
         pr_owners.setdefault(review.pr_number, set()).add(review.project_id)
 
-    repo_to_project_ids: dict[str, list[str]] = {}
+    repo_groups: dict[str, tuple[str, list[str]]] = {}
     for project in projects:
         if project.github_repo:
-            repo_to_project_ids.setdefault(project.github_repo, []).append(project.id)
+            repo_key = project.github_repo.lower()
+            if repo_key not in repo_groups:
+                repo_groups[repo_key] = (project.github_repo, [project.id])
+            else:
+                repo_groups[repo_key][1].append(project.id)
 
     open_prs: list[PrSnapshot] = []
     gh_errors: list[str] = []
+    failed_gh_repos: set[str] = set()
 
-    if repo_to_project_ids:
+    if repo_groups:
         resolved_gh = gh_bin if gh_bin is not None else resolve_gh_binary()
         if not resolved_gh:
             gh_errors.append("gh binary not found")
+            failed_gh_repos.update(repo_groups.keys())
         else:
-            for repo, project_ids in repo_to_project_ids.items():
+            for repo_key, (repo, project_ids) in repo_groups.items():
                 gh_res = run_guarded(
                     runner,
                     [
@@ -849,19 +920,24 @@ def read_foto(
                     gh_errors.append(
                         f"gh pr list failed for {repo}: {_format_cmd_error(gh_res)}"
                     )
+                    failed_gh_repos.add(repo_key)
                     continue
                 gh_payload, json_err = _parse_json(gh_res.stdout)
                 if json_err is not None:
                     gh_errors.append(f"gh pr list invalid JSON for {repo}: {json_err}")
+                    failed_gh_repos.add(repo_key)
                     continue
                 parsed_prs = _parse_gh_prs(
                     gh_payload,
                     project_ids,
                     pr_owners=pr_owners,
+                    active_worker_project_ids=active_worker_project_ids,
+                    terminated_orch_timestamps=terminated_orch_timestamps,
                     live_project_ids=live_project_ids,
                 )
                 if isinstance(parsed_prs, str):
                     gh_errors.append(f"gh pr list contract error for {repo}: {parsed_prs}")
+                    failed_gh_repos.add(repo_key)
                     continue
                 open_prs.extend(parsed_prs)
 
@@ -876,5 +952,6 @@ def read_foto(
             reviews=tuple(reviews),
             open_prs=tuple(open_prs),
             gh_errors=tuple(gh_errors),
+            failed_gh_repos=tuple(sorted(failed_gh_repos)),
         )
     )

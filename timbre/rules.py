@@ -111,11 +111,19 @@ def load_rules_bundle(rules_dir: Path | None = None) -> RulesBundle:
         raise ValueError(f"Empty rules file: {orch_path}")
     if not worker_text:
         raise ValueError(f"Empty rules file: {worker_path}")
+    if BLOCK_BEGIN in orch_text or BLOCK_END in orch_text:
+        raise ValueError(f"Rules file must not contain reserved Timbre markers: {orch_path}")
+    if BLOCK_BEGIN in worker_text or BLOCK_END in worker_text:
+        raise ValueError(f"Rules file must not contain reserved Timbre markers: {worker_path}")
 
     return RulesBundle(
         orchestrator_rules=orch_text,
         agent_rules=worker_text,
     )
+
+
+def _normalize_newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def merge_managed_block(
@@ -125,27 +133,42 @@ def merge_managed_block(
     replace_all: bool = False,
 ) -> str:
     """Insert or replace the Timbre-managed block while preserving project instructions."""
-    body = managed_body.strip()
+    existing_norm = _normalize_newlines(existing)
+    body = _normalize_newlines(managed_body).strip()
+    if BLOCK_BEGIN in body or BLOCK_END in body:
+        raise ValueError("managed rules body must not contain reserved Timbre markers")
     wrapped = f"{BLOCK_BEGIN}\n{body}\n{BLOCK_END}" if body else f"{BLOCK_BEGIN}\n{BLOCK_END}"
 
     if replace_all:
         return wrapped
 
-    begin_idx = existing.find(BLOCK_BEGIN)
-    if begin_idx != -1:
-        end_idx = existing.find(BLOCK_END, begin_idx + len(BLOCK_BEGIN))
-        if end_idx != -1:
-            end_pos = end_idx + len(BLOCK_END)
-            return existing[:begin_idx] + wrapped + existing[end_pos:]
+    begin_count = existing_norm.count(BLOCK_BEGIN)
+    end_count = existing_norm.count(BLOCK_END)
+    if begin_count > 1 or end_count > 1:
+        raise ValueError("duplicate Timbre rules markers found; fix manually or pass --replace")
+    if begin_count != end_count:
+        raise ValueError(
+            "unclosed or orphan Timbre rules marker found; fix manually or pass --replace"
+        )
 
-    if not existing.strip():
+    if begin_count == 1:
+        begin_idx = existing_norm.find(BLOCK_BEGIN)
+        end_idx = existing_norm.find(BLOCK_END)
+        if end_idx < begin_idx:
+            raise ValueError(
+                "reversed Timbre rules markers found; fix manually or pass --replace"
+            )
+        end_pos = end_idx + len(BLOCK_END)
+        return existing_norm[:begin_idx] + wrapped + existing_norm[end_pos:]
+
+    if not existing_norm.strip():
         return wrapped
 
-    return f"{existing.rstrip()}\n\n{wrapped}"
+    return f"{existing_norm.rstrip()}\n\n{wrapped}"
 
 
 def _short_hash(text: str) -> str:
-    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha256(_normalize_newlines(text).strip().encode("utf-8")).hexdigest()[:12]
 
 
 def _is_daemon_unreachable(result: CmdResult) -> bool:
@@ -203,7 +226,13 @@ def _fetch_project_rules(
     status_cmd = "ao status --json"
     status_res = run_guarded(runner, [resolved_ao, "status", "--json"], ao_timeout, scope="read")
     if status_res.returncode != 0:
-        return DaemonOffline(reason=_format_cmd_error(status_res))
+        if _is_daemon_unreachable(status_res) or status_res.returncode in (124, 126, 127):
+            return DaemonOffline(reason=_format_cmd_error(status_res))
+        return CliContractError(
+            ao_version=get_ao_version(),
+            command=status_cmd,
+            detail=_format_cmd_error(status_res),
+        )
 
     status_payload, json_err = _parse_json(status_res.stdout)
     if json_err is not None or not isinstance(status_payload, dict):
@@ -319,8 +348,8 @@ def check_project_rules(
         replace_all=replace_all,
     )
 
-    orch_in_sync = current_orch.strip() == expected_orch.strip()
-    agent_in_sync = current_agent.strip() == expected_agent.strip()
+    orch_in_sync = _normalize_newlines(current_orch).strip() == expected_orch.strip()
+    agent_in_sync = _normalize_newlines(current_agent).strip() == expected_agent.strip()
 
     return RulesCheckResult(
         project_id=project_id,
@@ -367,8 +396,8 @@ def sync_project_rules(
         replace_all=replace_all,
     )
 
-    orch_needed = current_orch.strip() != expected_orch.strip()
-    agent_needed = current_agent.strip() != expected_agent.strip()
+    orch_needed = _normalize_newlines(current_orch).strip() != expected_orch.strip()
+    agent_needed = _normalize_newlines(current_agent).strip() != expected_agent.strip()
 
     if not orch_needed and not agent_needed:
         return RulesSyncResult(
