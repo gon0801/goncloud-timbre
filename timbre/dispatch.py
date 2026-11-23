@@ -1010,6 +1010,8 @@ def _retry_pending_david_alerts(
                 "target": "david",
                 "kind": kind or "retry",
             }
+            if kind in ("waiting_input_activity", "unknown_activity"):
+                state.notified_nonstandard[fk] = format_utc_timestamp(now_dt)
             changed = True
             record_event(
                 {
@@ -1248,6 +1250,17 @@ def run_tick(
                 continue
             if config.only_projects is not None and session.project_id not in config.only_projects:
                 continue
+            if silence.is_silenced(session.project_id):
+                record_event(
+                    {
+                        "ts": format_utc_timestamp(now_dt),
+                        "event": "suppressed_silenced",
+                        "project_id": session.project_id,
+                        "session_id": session.id,
+                        "kind": f"{session.activity}_activity",
+                    }
+                )
+                continue
             _alert_nonstandard_session(
                 state=state,
                 state_path=state_path,
@@ -1367,6 +1380,11 @@ def run_tick(
             hechos = tuple(kept)
         hechos = hechos + tuple(quota_back)
 
+        deferred_ci_prs: set[tuple[str, int]] = {
+            pr
+            for pr in detection.held_ci_prs
+            if config.only_projects is None or pr[0] in config.only_projects
+        }
         nonstandard_pids = {
             session.project_id
             for session in curr_foto.sessions
@@ -1379,6 +1397,9 @@ def run_tick(
             kept_nonstandard: list[Hecho] = []
             for hecho in hechos:
                 if hecho.project_id in nonstandard_pids and hecho.target == "orchestrator":
+                    ci_pr = _extract_f2_ci_pr(hecho)
+                    if ci_pr is not None:
+                        deferred_ci_prs.add(ci_pr)
                     record_event(
                         {
                             "ts": captured_str,
@@ -1396,11 +1417,6 @@ def run_tick(
         sessions_by_id = {s.id: s for s in curr_foto.sessions}
         resolved_ao = ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao")
         streak_incremented_this_tick: set[str] = set()
-        deferred_ci_prs: set[tuple[str, int]] = {
-            pr
-            for pr in detection.held_ci_prs
-            if config.only_projects is None or pr[0] in config.only_projects
-        }
         for held_pid, held_pr in sorted(deferred_ci_prs):
             record_event(
                 {

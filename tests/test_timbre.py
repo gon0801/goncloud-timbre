@@ -3284,6 +3284,135 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertNotIn("Neon", message)
 
 
+    def test_ci_done_waits_for_a_waiting_orchestrator_and_sounds_on_resume(self) -> None:
+        t0 = _utc(2026, 11, 23, 20, 30, 0)
+        head = "abcdef1234567890"
+        repo = "gon0801/repo-a"
+
+        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+            return run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: at,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="waiting_input",
+                        last_activity_at=t0 - timedelta(minutes=5),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-a",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="active",
+                        last_activity_at=t0,
+                        pr_numbers=[10],
+                    ),
+                ],
+                prs_by_repo={
+                    repo: [_pr_payload(10, head, status="IN_PROGRESS", conclusion="", updated_at=t0)]
+                },
+            )
+            tick(world, state_dir, t0)
+
+            world.sessions[1] = _make_ao_session_json(
+                session_id="w-a",
+                project_id="proj-a",
+                role="worker",
+                activity="idle",
+                last_activity_at=t0,
+                pr_numbers=[10],
+            )
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    10,
+                    head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(seconds=150),
+                )
+            ]
+            r2 = tick(world, state_dir, t0 + timedelta(seconds=150))
+            self.assertEqual(world.send_calls, [])
+            self.assertIn(
+                "deferred_nonstandard_activity",
+                [a["event"] for a in r2.actions],
+            )
+
+            # The person answers: the orchestrator is idle again, the head is current
+            world.sessions[0] = _make_ao_session_json(
+                session_id="orch-a",
+                project_id="proj-a",
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=t0 + timedelta(seconds=180),
+            )
+            r3 = tick(world, state_dir, t0 + timedelta(seconds=210))
+            self.assertEqual(len(world.send_calls), 1)
+            self.assertIn("PR #10", " ".join(world.send_calls[0]))
+            self.assertIn(("F2_ci_done", "sent"), [(a["kind"], a["event"]) for a in r3.actions])
+
+    def test_successful_retry_of_a_waiting_alert_is_not_sent_again(self) -> None:
+        t0 = _utc(2026, 11, 23, 20, 30, 0)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = self._nonstandard_world("waiting_input")
+            notifier = FakeNotifier(ok=False)
+
+            def tick(at: datetime):
+                return run_tick(
+                    state_dir=state_dir,
+                    machine="Gon-PC",
+                    runner=world,
+                    notifier=notifier,
+                    ao_bin="ao",
+                    gh_bin="gh",
+                    now=lambda: at,
+                )
+
+            tick(t0)
+            self.assertEqual(len(notifier.messages), 1)
+            notifier.ok = True
+            tick(t0 + timedelta(seconds=60))
+            self.assertEqual(len(notifier.messages), 2)
+            tick(t0 + timedelta(seconds=120))
+            self.assertEqual(len(notifier.messages), 2)
+
+    def test_silenced_project_gets_no_activity_alert(self) -> None:
+        t0 = _utc(2026, 11, 23, 20, 30, 0)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            SilenceStore(
+                entries={"proj-a": {"reason": "test", "since": "2026-11-23T20:00:00Z"}}
+            ).save(state_dir / "silence.json")
+            world = self._nonstandard_world("waiting_input")
+            notifier = FakeNotifier()
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0,
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(notifier.messages, [])
+            self.assertEqual(world.send_calls, [])
+
+
 QUOTA_ERROR_2311 = (
     'ACP session/prompt: {"code":-32603,"message":"Internal error: Usage limit reached '
     'for 5 hour. Your limit will reset at 2026-11-23 20:26:24","data":'
