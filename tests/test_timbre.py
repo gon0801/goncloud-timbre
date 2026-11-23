@@ -8,10 +8,13 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from typing import Any
 
 from timbre.autostart import (
@@ -2039,6 +2042,243 @@ class TestStateAndCli(unittest.TestCase):
         remote_cmd = argv[-1]
         self.assertNotIn("\n", remote_cmd)
         self.assertIn("base64.b64decode", remote_cmd)
+
+    def test_run_tick_pythonw_silent_on_offline_and_logs_uncaught_traceback(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        run_tick_path = repo_root / "run_tick.py"
+
+        # 1. Offline 3 times with sys.stdout=sys.stderr=None -> rc=0 and empty task.stdout.log
+        with tempfile.TemporaryDirectory() as td:
+            offline_driver = (
+                "import runpy, sys\n"
+                "import timbre.lector as lector\n"
+                "lector.resolve_ao_binary = lambda **kw: None\n"
+                f"sys.argv = [{str(run_tick_path)!r}, '--state-dir', {td!r}]\n"
+                "sys.stdout = None\n"
+                "sys.stderr = None\n"
+                f"runpy.run_path({str(run_tick_path)!r}, run_name='__main__')\n"
+            )
+            for _ in range(3):
+                completed = subprocess.run(
+                    [sys.executable, "-c", offline_driver],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(completed.returncode, 0, msg=completed.stderr)
+
+            stdout_log = (Path(td) / "task.stdout.log").read_text(encoding="utf-8")
+            self.assertEqual(stdout_log, "")
+
+        # 2. Uncaught RuntimeError with sys.stdout=sys.stderr=None -> rc=1 and traceback in task.stderr.log
+        with tempfile.TemporaryDirectory() as td:
+            crash_driver = (
+                "import runpy, sys\n"
+                "import timbre.cli as cli\n"
+                "def _boom(*a, **kw):\n"
+                "    raise RuntimeError('BOOM_TRACEBACK')\n"
+                "cli.main = _boom\n"
+                f"sys.argv = [{str(run_tick_path)!r}, '--state-dir', {td!r}]\n"
+                "sys.stdout = None\n"
+                "sys.stderr = None\n"
+                f"runpy.run_path({str(run_tick_path)!r}, run_name='__main__')\n"
+            )
+            completed = subprocess.run(
+                [sys.executable, "-c", crash_driver],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 1)
+            stderr_log = (Path(td) / "task.stderr.log").read_text(encoding="utf-8")
+            self.assertIn("Traceback", stderr_log)
+            self.assertIn("RuntimeError: BOOM_TRACEBACK", stderr_log)
+
+    def test_autostart_render_matches_install_windows_cross_render_and_relative_state_dir(
+        self,
+    ) -> None:
+        # 1. Mocked win32 host with sibling pythonw.exe: render and install --dry-run match /TR
+        with tempfile.TemporaryDirectory() as td:
+            py_dir = Path(td) / "py"
+            py_dir.mkdir()
+            fake_python = py_dir / "python.exe"
+            fake_pythonw = py_dir / "pythonw.exe"
+            fake_python.write_text("", encoding="utf-8")
+            fake_pythonw.write_text("", encoding="utf-8")
+            repo_dir = Path(td) / "repo"
+            state_dir = Path(td) / "state"
+
+            with (
+                mock.patch("timbre.autostart.sys.platform", "win32"),
+                mock.patch("timbre.autostart.sys.executable", str(fake_python)),
+                mock.patch("timbre.cli.sys.platform", "win32"),
+            ):
+                buf_render = io.StringIO()
+                rc_render = main(
+                    [
+                        "autostart",
+                        "render",
+                        "--platform",
+                        "win32",
+                        "--repo-dir",
+                        str(repo_dir),
+                        "--state-dir",
+                        str(state_dir),
+                        "--json",
+                    ],
+                    stdout=buf_render,
+                )
+                buf_install = io.StringIO()
+                rc_install = main(
+                    [
+                        "autostart",
+                        "install",
+                        "--dry-run",
+                        "--platform",
+                        "win32",
+                        "--repo-dir",
+                        str(repo_dir),
+                        "--state-dir",
+                        str(state_dir),
+                        "--json",
+                    ],
+                    stdout=buf_install,
+                )
+            self.assertEqual(rc_render, EXIT_OK)
+            self.assertEqual(rc_install, EXIT_OK)
+            render_args = json.loads(buf_render.getvalue())["args"]
+            install_args = json.loads(buf_install.getvalue())["commands"][0]
+            render_tr = render_args[render_args.index("/TR") + 1]
+            install_tr = install_args[install_args.index("/TR") + 1]
+            self.assertEqual(render_tr, install_tr)
+            self.assertTrue(render_tr.startswith(f'"{fake_pythonw}"'))
+
+        # 2. Cross-OS render on macOS for win32 keeps Windows paths without macOS CWD prefix
+        with mock.patch("timbre.cli.sys.platform", "darwin"), mock.patch(
+            "timbre.autostart.sys.platform", "darwin"
+        ):
+            buf_cross = io.StringIO()
+            rc_cross = main(
+                [
+                    "autostart",
+                    "render",
+                    "--platform",
+                    "win32",
+                    "--repo-dir",
+                    r"C:\Users\gon\dev\goncloud-timbre",
+                    "--state-dir",
+                    r"C:\Users\gon\AppData\Local\timbre",
+                    "--json",
+                ],
+                stdout=buf_cross,
+            )
+            self.assertEqual(rc_cross, EXIT_OK)
+            cross_args = json.loads(buf_cross.getvalue())["args"]
+            cross_tr = cross_args[cross_args.index("/TR") + 1]
+            self.assertTrue(
+                cross_tr.startswith(
+                    '"pyw.exe" "C:\\Users\\gon\\dev\\goncloud-timbre\\run_tick.py"'
+                ),
+                msg=f"unexpected cross_tr={cross_tr!r}",
+            )
+            self.assertIn(r'--state-dir "C:\Users\gon\AppData\Local\timbre"', cross_tr)
+
+            # 3. Same-OS render on macOS with relative --state-dir resolves absolute paths in plist
+            buf_rel = io.StringIO()
+            rc_rel = main(
+                [
+                    "autostart",
+                    "render",
+                    "--platform",
+                    "darwin",
+                    "--state-dir",
+                    "rel/state",
+                ],
+                stdout=buf_rel,
+            )
+            self.assertEqual(rc_rel, EXIT_OK)
+            parsed = plistlib.loads(buf_rel.getvalue().encode("utf-8"))
+            expected_abs = str(Path("rel/state").resolve())
+            self.assertTrue(Path(expected_abs).is_absolute())
+            prog_args = parsed["ProgramArguments"]
+            self.assertEqual(prog_args[prog_args.index("--state-dir") + 1], expected_abs)
+            self.assertEqual(
+                parsed["StandardOutPath"],
+                str(Path(expected_abs) / "launchd.stdout.log"),
+            )
+
+    def test_cli_handles_ascii_and_cp1252_stdout_without_unicode_encode_error(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+
+        env_ascii = dict(os.environ)
+        env_ascii["PYTHONIOENCODING"] = "ascii"
+        env_ascii["PYTHONUTF8"] = "0"
+        res_ascii = subprocess.run(
+            [sys.executable, "-m", "timbre", "rules", "show"],
+            cwd=str(repo_root),
+            env=env_ascii,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(res_ascii.returncode, 0, msg=res_ascii.stderr.decode("utf-8", "replace"))
+
+        with tempfile.TemporaryDirectory() as td:
+            rules_dir = Path(td)
+            (rules_dir / "orchestrator.md").write_text(
+                "Regla: ✅ verificar PR\n", encoding="utf-8"
+            )
+            (rules_dir / "worker.md").write_text("Regla worker: acción\n", encoding="utf-8")
+
+            env_cp1252 = dict(os.environ)
+            env_cp1252["PYTHONIOENCODING"] = "cp1252"
+            env_cp1252["PYTHONUTF8"] = "0"
+            res_cp1252 = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "timbre",
+                    "rules",
+                    "show",
+                    "--rules-dir",
+                    td,
+                    "--json",
+                ],
+                cwd=str(repo_root),
+                env=env_cp1252,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(
+                res_cp1252.returncode, 0, msg=res_cp1252.stderr.decode("utf-8", "replace")
+            )
+            parsed = json.loads(res_cp1252.stdout.decode("utf-8"))
+            self.assertIn("verificar PR", parsed["orchestrator_rules"])
+
+            # Also verify non-reconfigurable narrow-encoding stream fallback
+            class _StrictCp1252Stream:
+                encoding = "cp1252"
+
+                def __init__(self) -> None:
+                    self.chunks: list[str] = []
+
+                def write(self, text: str) -> int:
+                    text.encode("cp1252")  # raises UnicodeEncodeError on ✅
+                    self.chunks.append(text)
+                    return len(text)
+
+                def flush(self) -> None:
+                    pass
+
+            strict_stream = _StrictCp1252Stream()
+            rc_strict = main(
+                ["rules", "show", "--rules-dir", td, "--json"],
+                stdout=strict_stream,  # type: ignore[arg-type]
+            )
+            self.assertEqual(rc_strict, EXIT_OK)
+            strict_parsed = json.loads("".join(strict_stream.chunks))
+            self.assertEqual(strict_parsed["orchestrator_rules"], "Regla: ✅ verificar PR")
 
 
 if __name__ == "__main__":

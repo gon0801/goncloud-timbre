@@ -14,6 +14,7 @@ from timbre.autostart import (
     install_autostart,
     render_macos_plist,
     render_windows_schtasks_args,
+    resolve_windows_pyw,
     uninstall_autostart,
 )
 from timbre.detector import detect
@@ -512,15 +513,17 @@ def _handle_autostart(
     runner: CommandRunner,
     out: TextIO,
 ) -> int:
-    target_platform = args.platform or ("darwin" if sys.platform == "darwin" else "win32")
+    host_platform = "darwin" if sys.platform == "darwin" else "win32"
+    target_platform = args.platform or host_platform
+    is_host = target_platform == host_platform
     repo_dir = (
-        Path(args.repo_dir).resolve()
+        (Path(args.repo_dir).resolve() if is_host else Path(args.repo_dir))
         if args.repo_dir is not None
         else Path(__file__).resolve().parent.parent
     )
     home_dir = Path.home()
     state_dir = (
-        Path(args.state_dir)
+        (Path(args.state_dir).resolve() if is_host else Path(args.state_dir))
         if args.state_dir is not None
         else default_state_dir(platform=target_platform, home=home_dir)
     )
@@ -550,6 +553,7 @@ def _handle_autostart(
 
         argv = render_windows_schtasks_args(
             repo_dir=repo_dir,
+            pyw_bin=resolve_windows_pyw(None),
             state_dir=state_dir,
         )
         if args.as_json:
@@ -718,6 +722,41 @@ def _handle_rules(
     return 1
 
 
+class _SafeTextWriter:
+    """Wrap a TextIO stream so narrow console encodings never crash on Unicode output."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        try:
+            return self._stream.write(text)
+        except UnicodeEncodeError:
+            encoding = getattr(self._stream, "encoding", None) or "ascii"
+            safe_text = text.encode(encoding, errors="backslashreplace").decode(encoding)
+            return self._stream.write(safe_text)
+
+    def flush(self) -> None:
+        if hasattr(self._stream, "flush"):
+            self._stream.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+def _prepare_output_stream(stdout: TextIO | None) -> TextIO:
+    if stdout is None:
+        out: TextIO = sys.stdout
+        encoding = (getattr(out, "encoding", "") or "").lower().replace("-", "")
+        if encoding != "utf8" and hasattr(out, "reconfigure"):
+            try:
+                out.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+            except (AttributeError, OSError, ValueError):
+                pass
+        return _SafeTextWriter(out)  # type: ignore[return-value]
+    return _SafeTextWriter(stdout)  # type: ignore[return-value]
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -729,7 +768,7 @@ def main(
 ) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    out = sys.stdout if stdout is None else stdout
+    out = _prepare_output_stream(stdout)
 
     if args.command == "read":
         outcome = read_foto(

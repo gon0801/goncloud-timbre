@@ -108,7 +108,7 @@ def _macos_plist_path(home_dir: Path, label: str) -> Path:
     return home_dir / "Library" / "LaunchAgents" / f"{label}.plist"
 
 
-def _resolve_windows_pyw(python_bin: str | None) -> str:
+def resolve_windows_pyw(python_bin: str | None = None) -> str:
     if python_bin is not None:
         return python_bin
     if sys.platform.startswith("win"):
@@ -182,7 +182,7 @@ def install_autostart(
         result["stderr"] = boot.stderr.strip()
         return result
 
-    resolved_pyw = _resolve_windows_pyw(python_bin)
+    resolved_pyw = resolve_windows_pyw(python_bin)
     argv = render_windows_schtasks_args(
         repo_dir=resolved_repo,
         pyw_bin=resolved_pyw,
