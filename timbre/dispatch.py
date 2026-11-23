@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -14,6 +15,7 @@ from typing import Any, Literal
 from timbre.detector import detect
 from timbre.guard import (
     _REMOTE_TG_SCRIPT,
+    CmdResult,
     CommandRunner,
     LockViolationError,
     build_ssh_telegram_argv as _build_ssh_telegram_argv,
@@ -29,8 +31,10 @@ from timbre.models import (
     CliContractError,
     DaemonOffline,
     DetectorConfig,
+    Foto,
     FotoOk,
     Hecho,
+    PrSnapshot,
     SessionSnapshot,
     format_utc_timestamp,
     parse_utc_timestamp,
@@ -38,6 +42,7 @@ from timbre.models import (
 from timbre.state import (
     PidLock,
     SilenceStore,
+    StateCorruptionError,
     TimbreState,
     append_jsonl,
     load_last_foto,
@@ -183,7 +188,7 @@ class TickConfig:
 
 @dataclass(frozen=True, slots=True)
 class TickReport:
-    status: Literal["ok", "busy", "daemon_offline", "cli_contract_error"]
+    status: Literal["ok", "busy", "daemon_offline", "cli_contract_error", "state_error"]
     actions: tuple[dict[str, Any], ...]
     hechos_count: int
     machine: str
@@ -256,6 +261,116 @@ def _send_or_queue_david(
     return res
 
 
+def _is_cid_not_found(res: CmdResult) -> bool:
+    combined = f"{res.stderr}\n{res.stdout}".lower()
+    return "not found" in combined or "unknown client-message-id" in combined
+
+
+def _extract_f2_ci_pr(hecho: Hecho) -> tuple[str, int] | None:
+    if hecho.kind != "F2_ci_done":
+        return None
+    prefix = f"f2b:{hecho.project_id}:pr"
+    if not hecho.fact_key.startswith(prefix):
+        return None
+    rest = hecho.fact_key[len(prefix) :]
+    num_str = rest.split(":", 1)[0]
+    try:
+        return (hecho.project_id, int(num_str))
+    except ValueError:
+        return None
+
+
+def _extract_failed_gh_repos(curr_foto: Foto) -> set[str]:
+    failed: set[str] = set()
+    if not curr_foto.gh_errors:
+        return failed
+    all_repos = {
+        project.github_repo.lower()
+        for project in curr_foto.projects
+        if project.github_repo
+    }
+    for err in curr_foto.gh_errors:
+        err_lower = err.lower()
+        if "gh binary not found" in err_lower:
+            return set(all_repos)
+        matched_exact = False
+        for repo_lower in all_repos:
+            if f" for {repo_lower}:" in err_lower:
+                failed.add(repo_lower)
+                matched_exact = True
+        if not matched_exact:
+            for repo_lower in all_repos:
+                if repo_lower in err_lower:
+                    failed.add(repo_lower)
+    return failed
+
+
+def _merge_last_foto(
+    prev_foto: Foto | None,
+    curr_foto: Foto,
+    *,
+    only_projects: frozenset[str] | None,
+    deferred_ci_prs: set[tuple[str, int]],
+    failed_gh_repos: set[str],
+) -> Foto:
+    if prev_foto is None:
+        return curr_foto
+
+    project_repo_lower: dict[str, str] = {
+        p.id: p.github_repo.lower()
+        for p in (*prev_foto.projects, *curr_foto.projects)
+        if p.github_repo
+    }
+    failed_project_ids: set[str] = {
+        pid
+        for pid, repo_lower in project_repo_lower.items()
+        if repo_lower in failed_gh_repos
+    }
+
+    def keep_prev_for_project(pid: str) -> bool:
+        if only_projects is not None and pid not in only_projects:
+            return True
+        return pid in failed_project_ids
+
+    prev_prs_by_key: dict[tuple[str, int], PrSnapshot] = {
+        (pr.project_id, pr.number): pr for pr in prev_foto.open_prs
+    }
+
+    merged_prs: list[PrSnapshot] = []
+    seen_keys: set[tuple[str, int]] = set()
+
+    for pr in prev_foto.open_prs:
+        if keep_prev_for_project(pr.project_id):
+            key = (pr.project_id, pr.number)
+            if key not in seen_keys:
+                merged_prs.append(pr)
+                seen_keys.add(key)
+
+    for pr in curr_foto.open_prs:
+        if keep_prev_for_project(pr.project_id):
+            continue
+        key = (pr.project_id, pr.number)
+        if key in seen_keys:
+            continue
+        if key in deferred_ci_prs and key in prev_prs_by_key:
+            merged_prs.append(prev_prs_by_key[key])
+        else:
+            merged_prs.append(pr)
+        seen_keys.add(key)
+
+    return Foto(
+        schema_version=curr_foto.schema_version,
+        machine=curr_foto.machine,
+        ao_version=curr_foto.ao_version,
+        captured_at=curr_foto.captured_at,
+        projects=curr_foto.projects,
+        sessions=curr_foto.sessions,
+        reviews=curr_foto.reviews,
+        open_prs=tuple(merged_prs),
+        gh_errors=curr_foto.gh_errors,
+    )
+
+
 def run_tick(
     *,
     state_dir: Path,
@@ -269,7 +384,8 @@ def run_tick(
 ) -> TickReport:
     """Execute one idempotent, guarded Timbre tick."""
     resolved_machine = machine if machine is not None else socket.gethostname()
-    state_dir.mkdir(parents=True, exist_ok=True)
+    if not config.dry_run:
+        state_dir.mkdir(parents=True, exist_ok=True)
 
     lock_path = state_dir / "timbre.lock"
     state_path = state_dir / "state.json"
@@ -278,8 +394,9 @@ def run_tick(
     repo_cache_path = state_dir / "repo_cache.json"
     events_path = state_dir / "events.jsonl"
 
-    with PidLock(lock_path) as lock:
-        if not lock.acquired:
+    lock_ctx: Any = contextlib.nullcontext(None) if config.dry_run else PidLock(lock_path)
+    with lock_ctx as lock:
+        if lock is not None and not lock.acquired:
             return TickReport(
                 status="busy",
                 actions=(),
@@ -292,9 +409,6 @@ def run_tick(
             timezone.utc
         )
         active_notifier = notifier if notifier is not None else make_ssh_telegram_notifier()
-        state = TimbreState.load(state_path)
-        silence = SilenceStore.load(silence_path)
-        prev_foto = load_last_foto(last_foto_path)
         actions: list[dict[str, Any]] = []
 
         def record_event(event: dict[str, Any]) -> None:
@@ -302,11 +416,51 @@ def run_tick(
             if not config.dry_run:
                 append_jsonl(events_path, event)
 
+        try:
+            state = TimbreState.load(state_path)
+            silence = SilenceStore.load(silence_path)
+        except StateCorruptionError as exc:
+            alert_text = (
+                f"[TIMBRE] State corruption on {resolved_machine}: "
+                f"{exc.path.name} -> {exc.detail}"
+            )
+            notified = False
+            if not config.dry_run:
+                notify_res = active_notifier(alert_text)
+                notified = notify_res.ok
+            record_event(
+                {
+                    "ts": format_utc_timestamp(now_dt),
+                    "event": "state_corruption_error",
+                    "machine": resolved_machine,
+                    "path": str(exc.path),
+                    "detail": exc.detail,
+                    "notified": notified,
+                }
+            )
+            return TickReport(
+                status="state_error",
+                actions=tuple(actions),
+                hechos_count=0,
+                machine=resolved_machine,
+                ao_version=None,
+            )
+
+        prev_foto = load_last_foto(last_foto_path)
+
         # 1. Retry pending David alerts from prior failed notifications
         if not config.dry_run and state.pending_david_alerts:
             remaining: list[dict[str, Any]] = []
             changed = False
             for item in state.pending_david_alerts:
+                item_pid = item.get("project_id")
+                if (
+                    config.only_projects is not None
+                    and item_pid is not None
+                    and item_pid not in config.only_projects
+                ):
+                    remaining.append(item)
+                    continue
                 fk = str(item.get("fact_key", ""))
                 text = str(item.get("text", ""))
                 if not fk or not text:
@@ -350,7 +504,7 @@ def run_tick(
             runner=runner,
             ao_bin=ao_bin,
             gh_bin=gh_bin,
-            repo_cache_path=repo_cache_path,
+            repo_cache_path=None if config.dry_run else repo_cache_path,
             now=now,
         )
 
@@ -432,6 +586,8 @@ def run_tick(
 
         # 3. Wake confirmation check for previously alerted orchestrators
         for pid, rec in list(state.last_alert_check.items()):
+            if config.only_projects is not None and pid not in config.only_projects:
+                continue
             orch = _find_live_orchestrator(
                 curr_foto.sessions,
                 pid,
@@ -472,6 +628,8 @@ def run_tick(
         guard = ActionGuard(curr_foto.sessions)
         sessions_by_id = {s.id: s for s in curr_foto.sessions}
         resolved_ao = ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao")
+        streak_incremented_this_tick: set[str] = set()
+        deferred_ci_prs: set[tuple[str, int]] = set()
 
         # 5. Dispatch each fact through silence, dedupe, lock, streak, and rate cap
         for hecho in hechos:
@@ -551,134 +709,24 @@ def run_tick(
             if orch is None:
                 continue
 
-            if prior and prior.get("status") == "pending_send":
-                cid = str(prior.get("client_message_id") or fact_client_message_id(hecho.fact_key))
-                argv = guard.build_ao_send_argv(
-                    resolved_ao,
-                    orch.id,
-                    "",
-                    client_message_id=cid,
-                    recover_only=True,
+            if orch.activity != "idle":
+                event_name = (
+                    "deferred_active" if orch.activity == "active" else "deferred_not_idle"
                 )
-                if config.dry_run:
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "dry_run_recover_only",
-                            "project_id": pid,
-                            "orch_id": orch.id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
-                            "client_message_id": cid,
-                            "argv": argv,
-                        }
-                    )
-                    continue
-
-                res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
-                if res.returncode == 0:
-                    state.sent_keys[hecho.fact_key] = {
-                        "status": "sent",
-                        "updated_at": captured_str,
-                        "client_message_id": cid,
-                        "orch_id": orch.id,
-                    }
-                    state.hourly_sends.setdefault(pid, []).append(captured_str)
-                    state.last_alert_check[pid] = {
-                        "orch_last_at": format_utc_timestamp(orch.last_activity_at),
-                        "fact_key": hecho.fact_key,
-                        "sent_at": captured_str,
-                        "orch_id": orch.id,
-                    }
-                    state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
-                    state.save(state_path)
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "recovered",
-                            "project_id": pid,
-                            "orch_id": orch.id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
-                            "client_message_id": cid,
-                        }
-                    )
-                else:
-                    detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "recover_error",
-                            "project_id": pid,
-                            "orch_id": orch.id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
-                            "client_message_id": cid,
-                            "returncode": res.returncode,
-                            "detail": detail.splitlines()[0],
-                        }
-                    )
-                continue
-
-            if orch.activity == "active":
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "deferred_active",
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
-                    }
-                )
-                continue
-
-            if state.unanswered_streak.get(pid, 0) >= config.max_unanswered_alerts:
-                reason = "orch_unresponsive_2_alerts"
-                esc_text = (
-                    f"[TIMBRE] Escalation ({curr_foto.machine} / {pid}): "
-                    f"orchestrator {orch.id} unanswered after {state.unanswered_streak.get(pid, 0)} alerts; "
-                    f"project silenced ({reason}). Trigger: {hecho.summary}"
-                )
-                if config.dry_run:
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "dry_run_escalated_unresponsive",
-                            "project_id": pid,
-                            "orch_id": orch.id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
-                            "reason": reason,
-                        }
-                    )
-                    continue
-
-                esc_key = f"escalate_unresponsive:{pid}:{captured_str}"
-                notify_res = _send_or_queue_david(
-                    state=state,
-                    state_path=state_path,
-                    notifier=active_notifier,
-                    fact_key=esc_key,
-                    text=esc_text,
-                    now_dt=captured_at,
-                    kind="escalated_unresponsive",
-                    project_id=pid,
-                )
-                silence.add(pid, reason, captured_at)
-                silence.save(silence_path)
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "escalated_unresponsive",
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
-                        "reason": reason,
-                        "notified": notify_res.ok,
-                    }
-                )
+                ev: dict[str, Any] = {
+                    "ts": captured_str,
+                    "event": event_name,
+                    "project_id": pid,
+                    "orch_id": orch.id,
+                    "kind": hecho.kind,
+                    "fact_key": hecho.fact_key,
+                }
+                if event_name == "deferred_not_idle":
+                    ev["activity"] = orch.activity
+                record_event(ev)
+                ci_pr = _extract_f2_ci_pr(hecho)
+                if ci_pr is not None:
+                    deferred_ci_prs.add(ci_pr)
                 continue
 
             cutoff = captured_at - timedelta(minutes=60)
@@ -736,6 +784,138 @@ def run_tick(
                 )
                 continue
 
+            if prior and prior.get("status") == "pending_send":
+                cid = str(prior.get("client_message_id") or fact_client_message_id(hecho.fact_key))
+                argv = guard.build_ao_send_argv(
+                    resolved_ao,
+                    orch.id,
+                    "",
+                    client_message_id=cid,
+                    recover_only=True,
+                )
+                if config.dry_run:
+                    record_event(
+                        {
+                            "ts": captured_str,
+                            "event": "dry_run_recover_only",
+                            "project_id": pid,
+                            "orch_id": orch.id,
+                            "kind": hecho.kind,
+                            "fact_key": hecho.fact_key,
+                            "client_message_id": cid,
+                            "argv": argv,
+                        }
+                    )
+                    continue
+
+                res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
+                if res.returncode == 0:
+                    state.sent_keys[hecho.fact_key] = {
+                        "status": "sent",
+                        "updated_at": captured_str,
+                        "client_message_id": cid,
+                        "orch_id": orch.id,
+                    }
+                    state.hourly_sends.setdefault(pid, []).append(captured_str)
+                    state.last_alert_check[pid] = {
+                        "orch_last_at": format_utc_timestamp(orch.last_activity_at),
+                        "fact_key": hecho.fact_key,
+                        "sent_at": captured_str,
+                        "orch_id": orch.id,
+                    }
+                    if pid not in streak_incremented_this_tick:
+                        state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
+                        streak_incremented_this_tick.add(pid)
+                    state.save(state_path)
+                    record_event(
+                        {
+                            "ts": captured_str,
+                            "event": "recovered",
+                            "project_id": pid,
+                            "orch_id": orch.id,
+                            "kind": hecho.kind,
+                            "fact_key": hecho.fact_key,
+                            "client_message_id": cid,
+                        }
+                    )
+                    continue
+
+                detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
+                record_event(
+                    {
+                        "ts": captured_str,
+                        "event": "recover_error",
+                        "project_id": pid,
+                        "orch_id": orch.id,
+                        "kind": hecho.kind,
+                        "fact_key": hecho.fact_key,
+                        "client_message_id": cid,
+                        "returncode": res.returncode,
+                        "detail": detail.splitlines()[0],
+                    }
+                )
+                prior["recover_failures"] = int(prior.get("recover_failures", 0)) + 1
+                if _is_cid_not_found(res) or prior["recover_failures"] >= 2:
+                    del state.sent_keys[hecho.fact_key]
+                    state.save(state_path)
+                else:
+                    state.save(state_path)
+                    ci_pr = _extract_f2_ci_pr(hecho)
+                    if ci_pr is not None:
+                        deferred_ci_prs.add(ci_pr)
+                    continue
+
+            if (
+                pid not in streak_incremented_this_tick
+                and state.unanswered_streak.get(pid, 0) >= config.max_unanswered_alerts
+            ):
+                reason = "orch_unresponsive_2_alerts"
+                esc_text = (
+                    f"[TIMBRE] Escalation ({curr_foto.machine} / {pid}): "
+                    f"orchestrator {orch.id} unanswered after {state.unanswered_streak.get(pid, 0)} alerts; "
+                    f"project silenced ({reason}). Trigger: {hecho.summary}"
+                )
+                if config.dry_run:
+                    record_event(
+                        {
+                            "ts": captured_str,
+                            "event": "dry_run_escalated_unresponsive",
+                            "project_id": pid,
+                            "orch_id": orch.id,
+                            "kind": hecho.kind,
+                            "fact_key": hecho.fact_key,
+                            "reason": reason,
+                        }
+                    )
+                    continue
+
+                esc_key = f"escalate_unresponsive:{pid}:{captured_str}"
+                notify_res = _send_or_queue_david(
+                    state=state,
+                    state_path=state_path,
+                    notifier=active_notifier,
+                    fact_key=esc_key,
+                    text=esc_text,
+                    now_dt=captured_at,
+                    kind="escalated_unresponsive",
+                    project_id=pid,
+                )
+                silence.add(pid, reason, captured_at)
+                silence.save(silence_path)
+                record_event(
+                    {
+                        "ts": captured_str,
+                        "event": "escalated_unresponsive",
+                        "project_id": pid,
+                        "orch_id": orch.id,
+                        "kind": hecho.kind,
+                        "fact_key": hecho.fact_key,
+                        "reason": reason,
+                        "notified": notify_res.ok,
+                    }
+                )
+                continue
+
             cid = fact_client_message_id(hecho.fact_key)
             msg = format_timbre_message(hecho)
             argv = guard.build_ao_send_argv(
@@ -783,7 +963,9 @@ def run_tick(
                     "sent_at": captured_str,
                     "orch_id": orch.id,
                 }
-                state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
+                if pid not in streak_incremented_this_tick:
+                    state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
+                    streak_incremented_this_tick.add(pid)
                 state.save(state_path)
                 record_event(
                     {
@@ -811,9 +993,19 @@ def run_tick(
                         "detail": detail.splitlines()[0],
                     }
                 )
+                ci_pr = _extract_f2_ci_pr(hecho)
+                if ci_pr is not None:
+                    deferred_ci_prs.add(ci_pr)
 
         if not config.dry_run:
-            save_last_foto(last_foto_path, curr_foto)
+            merged_foto = _merge_last_foto(
+                prev_foto,
+                curr_foto,
+                only_projects=config.only_projects,
+                deferred_ci_prs=deferred_ci_prs,
+                failed_gh_repos=_extract_failed_gh_repos(curr_foto),
+            )
+            save_last_foto(last_foto_path, merged_foto)
             state.save(state_path)
 
         return TickReport(

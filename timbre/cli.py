@@ -42,12 +42,13 @@ from timbre.rules import (
     load_rules_bundle,
     sync_project_rules,
 )
-from timbre.state import SilenceStore, default_state_dir
+from timbre.state import SilenceStore, TimbreState, default_state_dir
 
 EXIT_OK = 0
 EXIT_DAEMON_OFFLINE = 2
 EXIT_CLI_CONTRACT_ERROR = 3
 EXIT_RULES_OUT_OF_SYNC = 4
+EXIT_STATE_ERROR = 5
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -480,6 +481,12 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
         removed = store.remove(args.project_id)
         if removed:
             store.save(silence_path)
+            state_path = state_dir / "state.json"
+            if state_path.is_file():
+                state = TimbreState.load(state_path)
+                state.unanswered_streak[args.project_id] = 0
+                state.last_alert_check.pop(args.project_id, None)
+                state.save(state_path)
         if args.as_json:
             out.write(
                 json.dumps(
@@ -831,6 +838,8 @@ def main(
 
         if report.status == "cli_contract_error":
             return EXIT_CLI_CONTRACT_ERROR
+        if report.status == "state_error":
+            return EXIT_STATE_ERROR
         return EXIT_OK
 
     if args.command == "silence":
