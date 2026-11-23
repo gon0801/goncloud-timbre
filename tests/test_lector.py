@@ -1391,6 +1391,217 @@ class TestReadFoto(unittest.TestCase):
         )
         self.assertEqual(detect(None, out_idle.foto), ())
 
+    def test_shared_repo_recent_crash_not_masked_by_sibling_live_worker(self) -> None:
+        captured = datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc)
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {
+                        "projects": [
+                            {"id": "proj-crashed"},
+                            {"id": "proj-sibling"},
+                        ]
+                    }
+                ),
+                ("/bin/ao", "project", "get", "proj-crashed", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "proj-crashed",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "project", "get", "proj-sibling", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "proj-sibling",
+                            "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "proj-crashed-1",
+                                "projectId": "proj-crashed",
+                                "role": "orchestrator",
+                                "status": "terminated",
+                                "activity": "exited",
+                                "prs": [],
+                                "isTerminated": True,
+                                "lastActivityAt": "2026-11-22T17:50:00Z",
+                                "updatedAt": "2026-11-22T17:50:00Z",
+                            },
+                            {
+                                "id": "proj-sibling-1",
+                                "projectId": "proj-sibling",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T17:55:00Z",
+                                "updatedAt": "2026-11-22T17:55:00Z",
+                            },
+                            {
+                                "id": "proj-sibling-2",
+                                "projectId": "proj-sibling",
+                                "role": "worker",
+                                "status": "working",
+                                "activity": "active",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-22T17:59:00Z",
+                                "updatedAt": "2026-11-22T17:59:00Z",
+                            },
+                        ]
+                    }
+                ),
+                ("/bin/ao", "review", "ls", "proj-sibling-2", "--json"): _ok({"reviews": []}),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/goncloud-Orbit",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): _ok(
+                    [
+                        {
+                            "number": 735,
+                            "state": "OPEN",
+                            "headRefOid": "sha735",
+                            "updatedAt": "2026-11-22T12:00:00Z",
+                            "statusCheckRollup": [],
+                        }
+                    ]
+                ),
+            }
+        )
+        outcome = read_foto(
+            runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: captured
+        )
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertIn(
+            ("proj-crashed", 735),
+            [(pr.project_id, pr.number) for pr in outcome.foto.open_prs],
+        )
+        hechos = detect(None, outcome.foto)
+        self.assertIn(("proj-crashed", "F4_orch_terminated"), [(h.project_id, h.kind) for h in hechos])
+
+    def test_shared_repo_crashed_pr_attribution_stable_across_24h_wall_clock(self) -> None:
+        responses = {
+            ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+            ("/bin/ao", "--version"): _ao_version_ok(),
+            ("/bin/ao", "project", "ls", "--json"): _ok(
+                {
+                    "projects": [
+                        {"id": "goncloud-orbit"},
+                        {"id": "orbit-temporada-01"},
+                    ]
+                }
+            ),
+            ("/bin/ao", "project", "get", "goncloud-orbit", "--json"): _ok(
+                {
+                    "status": "ok",
+                    "project": {
+                        "id": "goncloud-orbit",
+                        "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                    },
+                }
+            ),
+            ("/bin/ao", "project", "get", "orbit-temporada-01", "--json"): _ok(
+                {
+                    "status": "ok",
+                    "project": {
+                        "id": "orbit-temporada-01",
+                        "repo": "git@github.com:gon0801/goncloud-Orbit.git",
+                    },
+                }
+            ),
+            ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                {
+                    "data": [
+                        {
+                            "id": "goncloud-orbit-1",
+                            "projectId": "goncloud-orbit",
+                            "role": "orchestrator",
+                            "status": "idle",
+                            "activity": "idle",
+                            "prs": [],
+                            "isTerminated": False,
+                            "lastActivityAt": "2026-11-22T10:00:00Z",
+                            "updatedAt": "2026-11-22T10:00:00Z",
+                        },
+                        {
+                            "id": "orbit-temporada-01-1",
+                            "projectId": "orbit-temporada-01",
+                            "role": "orchestrator",
+                            "status": "terminated",
+                            "activity": "exited",
+                            "prs": [],
+                            "isTerminated": True,
+                            "lastActivityAt": "2026-11-22T17:50:00Z",
+                            "updatedAt": "2026-11-22T17:50:00Z",
+                        },
+                    ]
+                }
+            ),
+            (
+                "/bin/gh",
+                "pr",
+                "list",
+                "--repo",
+                "gon0801/goncloud-Orbit",
+                "--state",
+                "open",
+                "--json",
+                "number,state,headRefOid,updatedAt,statusCheckRollup",
+            ): _ok(
+                [
+                    {
+                        "number": 735,
+                        "state": "OPEN",
+                        "headRefOid": "sha735",
+                        "updatedAt": "2026-11-22T12:00:00Z",
+                        "statusCheckRollup": [],
+                    }
+                ]
+            ),
+        }
+
+        t_monday = datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc)
+        t_tuesday_after_24h = datetime(2026, 11, 23, 20, 0, 0, tzinfo=timezone.utc)
+
+        for label, captured in (("before_24h", t_monday), ("after_24h", t_tuesday_after_24h)):
+            with self.subTest(when=label):
+                out = read_foto(
+                    runner=FakeRunner(responses),
+                    ao_bin="/bin/ao",
+                    gh_bin="/bin/gh",
+                    now=lambda t=captured: t,
+                )
+                self.assertIsInstance(out, FotoOk)
+                assert isinstance(out, FotoOk)
+                self.assertEqual(
+                    [(pr.project_id, pr.number) for pr in out.foto.open_prs],
+                    [("orbit-temporada-01", 735)],
+                )
+                hechos = detect(None, out.foto)
+                self.assertEqual(
+                    [(h.project_id, h.kind) for h in hechos],
+                    [("orbit-temporada-01", "F4_orch_terminated")],
+                )
+
 
 class TestCliExitCodes(unittest.TestCase):
     def test_cli_exit_code_0_json_and_human(self) -> None:

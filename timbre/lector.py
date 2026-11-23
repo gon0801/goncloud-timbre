@@ -47,7 +47,7 @@ REPO_CACHE_VERSION = 1
 DEFAULT_CACHE_TTL_SECONDS = 900.0
 DEFAULT_AO_TIMEOUT = 10.0
 DEFAULT_GH_TIMEOUT = 15.0
-RECENT_CRASH_WINDOW_SECONDS = 86400.0
+POST_CRASH_PR_GRACE_SECONDS = 86400.0
 
 _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b")
 _GITHUB_SSH_RE = re.compile(
@@ -479,10 +479,11 @@ def _parse_review_list(
 
 def _attribute_pr_projects(
     pr_number: int,
+    pr_updated_at: datetime,
     candidate_project_ids: list[str],
     pr_owners: Mapping[int, set[str]],
     active_worker_project_ids: set[str],
-    terminated_orch_project_ids: set[str],
+    terminated_orch_timestamps: Mapping[str, datetime],
     live_project_ids: set[str],
 ) -> list[str]:
     """Attribute an open PR to the right AO project(s) when multiple projects share a repo."""
@@ -493,16 +494,18 @@ def _attribute_pr_projects(
         matched = [pid for pid in candidate_project_ids if pid in owners]
         if matched:
             return matched
-    active_workers = [
-        pid for pid in candidate_project_ids if pid in active_worker_project_ids
+    active_or_crashed = [
+        pid
+        for pid in candidate_project_ids
+        if pid in active_worker_project_ids
+        or (
+            pid in terminated_orch_timestamps
+            and (pr_updated_at - terminated_orch_timestamps[pid]).total_seconds()
+            <= POST_CRASH_PR_GRACE_SECONDS
+        )
     ]
-    if active_workers:
-        return active_workers
-    recent_crashed = [
-        pid for pid in candidate_project_ids if pid in terminated_orch_project_ids
-    ]
-    if recent_crashed:
-        return recent_crashed
+    if active_or_crashed:
+        return active_or_crashed
     live = [pid for pid in candidate_project_ids if pid in live_project_ids]
     if live:
         return live
@@ -515,7 +518,7 @@ def _parse_gh_prs(
     *,
     pr_owners: Mapping[int, set[str]] | None = None,
     active_worker_project_ids: set[str] | None = None,
-    terminated_orch_project_ids: set[str] | None = None,
+    terminated_orch_timestamps: Mapping[str, datetime] | None = None,
     live_project_ids: set[str] | None = None,
 ) -> list[PrSnapshot] | str:
     if not isinstance(payload, list):
@@ -523,7 +526,7 @@ def _parse_gh_prs(
 
     owners_map = pr_owners or {}
     active_worker_set = active_worker_project_ids or set()
-    terminated_orch_set = terminated_orch_project_ids or set()
+    terminated_orch_map = terminated_orch_timestamps or {}
     live_set = live_project_ids or set()
     snapshots: list[PrSnapshot] = []
     for item in payload:
@@ -553,10 +556,11 @@ def _parse_gh_prs(
 
         attributed = _attribute_pr_projects(
             number,
+            updated_at,
             project_ids,
             owners_map,
             active_worker_set,
-            terminated_orch_set,
+            terminated_orch_map,
             live_set,
         )
         for project_id in attributed:
@@ -864,11 +868,10 @@ def read_foto(
         for s in sessions
         if s.role == "orchestrator" and not s.is_terminated
     }
-    terminated_orch_project_ids = {
-        pid
+    terminated_orch_timestamps = {
+        pid: term_at
         for pid, term_at in latest_term_orch_by_project.items()
         if pid not in live_orch_projects
-        and (captured_at - term_at).total_seconds() <= RECENT_CRASH_WINDOW_SECONDS
     }
     pr_owners: dict[int, set[str]] = {}
     for session in sessions:
@@ -929,7 +932,7 @@ def read_foto(
                     project_ids,
                     pr_owners=pr_owners,
                     active_worker_project_ids=active_worker_project_ids,
-                    terminated_orch_project_ids=terminated_orch_project_ids,
+                    terminated_orch_timestamps=terminated_orch_timestamps,
                     live_project_ids=live_project_ids,
                 )
                 if isinstance(parsed_prs, str):
