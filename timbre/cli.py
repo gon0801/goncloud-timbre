@@ -43,7 +43,7 @@ from timbre.rules import (
     load_rules_bundle,
     sync_project_rules,
 )
-from timbre.state import SilenceStore, TimbreState, default_state_dir
+from timbre.state import PidLock, SilenceStore, TimbreState, default_state_dir
 
 EXIT_OK = 0
 EXIT_DAEMON_OFFLINE = 2
@@ -441,12 +441,35 @@ def _emit_read_error(outcome: DaemonOffline | CliContractError, out: TextIO) -> 
     return EXIT_CLI_CONTRACT_ERROR
 
 
+def _emit_silence_busy(args: argparse.Namespace, state_dir: Path, out: TextIO) -> int:
+    if args.as_json:
+        out.write(
+            json.dumps(
+                {
+                    "status": "busy",
+                    "action": "busy",
+                    "project_id": args.project_id,
+                    "detail": "timbre lock is currently held by an active tick; retry once it finishes",
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        out.write("\n")
+    else:
+        out.write(
+            f"busy: timbre lock is held for {state_dir}; retry once the active tick finishes\n"
+        )
+    return 1
+
+
 def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
     state_dir = Path(args.state_dir) if args.state_dir is not None else default_state_dir()
     silence_path = state_dir / "silence.json"
-    store = SilenceStore.load(silence_path)
+    lock_path = state_dir / "timbre.lock"
 
     if args.silence_cmd == "ls":
+        store = SilenceStore.load(silence_path)
         entries = store.list_entries()
         if args.as_json:
             out.write(json.dumps({"entries": entries}, indent=2, ensure_ascii=False))
@@ -459,10 +482,14 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_OK
 
     if args.silence_cmd == "add":
-        now_dt = datetime.now(timezone.utc)
-        store.add(args.project_id, args.reason, now_dt)
-        store.save(silence_path)
-        entry = store.entries[args.project_id]
+        with PidLock(lock_path) as lock:
+            if not lock.acquired:
+                return _emit_silence_busy(args, state_dir, out)
+            store = SilenceStore.load(silence_path)
+            now_dt = datetime.now(timezone.utc)
+            store.add(args.project_id, args.reason, now_dt)
+            store.save(silence_path)
+            entry = store.entries[args.project_id]
         if args.as_json:
             out.write(
                 json.dumps(
@@ -479,15 +506,21 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_OK
 
     if args.silence_cmd == "rm":
-        removed = store.remove(args.project_id)
-        if removed:
-            store.save(silence_path)
-            state_path = state_dir / "state.json"
-            if state_path.is_file():
-                state = TimbreState.load(state_path)
-                state.unanswered_streak[args.project_id] = 0
-                state.last_alert_check.pop(args.project_id, None)
-                state.save(state_path)
+        with PidLock(lock_path) as lock:
+            if not lock.acquired:
+                return _emit_silence_busy(args, state_dir, out)
+            store = SilenceStore.load(silence_path)
+            removed = store.remove(args.project_id)
+            if removed:
+                state_path = state_dir / "state.json"
+                state: TimbreState | None = None
+                if state_path.is_file():
+                    state = TimbreState.load(state_path)
+                    state.unanswered_streak[args.project_id] = 0
+                    state.last_alert_check.pop(args.project_id, None)
+                store.save(silence_path)
+                if state is not None:
+                    state.save(state_path)
         if args.as_json:
             out.write(
                 json.dumps(

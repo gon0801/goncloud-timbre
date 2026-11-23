@@ -1249,6 +1249,129 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertFalse(SilenceStore.load(sdir / "silence.json").is_silenced("proj-only-sil"))
             self.assertFalse((sdir / "state.json").exists())
 
+    def test_silence_mutations_respect_tick_pidlock_without_overwriting_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            t_orch = _utc(2026, 11, 22, 10, 0, 0)
+            t_worker = _utc(2026, 11, 22, 10, 2, 0)
+            t_tick = _utc(2026, 11, 22, 10, 5, 0)
+
+            # Seed silenced project with unanswered_streak == 2
+            TimbreState(
+                unanswered_streak={"proj-a": 2},
+                last_alert_check={
+                    "proj-a": {
+                        "orch_last_at": format_utc_timestamp(t_orch),
+                        "fact_key": "f1:proj-a:w-old",
+                        "sent_at": format_utc_timestamp(t_orch),
+                        "orch_id": "orch-a",
+                    }
+                },
+            ).save(state_dir / "state.json")
+            sil = SilenceStore()
+            sil.add("proj-a", "orch_unresponsive_2_alerts", t_orch)
+            sil.save(state_dir / "silence.json")
+
+            tick_loaded_state = threading.Event()
+            allow_tick_finish = threading.Event()
+            tick_reports: list[Any] = []
+
+            base_world = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ]
+            )
+
+            def pausing_runner(cmd: list[str], timeout: float) -> CmdResult:
+                if cmd[1:] == ["status", "--json"]:
+                    tick_loaded_state.set()
+                    allow_tick_finish.wait(timeout=5.0)
+                return base_world(cmd, timeout)
+
+            def run_bg_tick() -> None:
+                tick_reports.append(
+                    run_tick(
+                        state_dir=state_dir,
+                        machine="mac-test",
+                        runner=pausing_runner,
+                        notifier=FakeNotifier(),
+                        ao_bin="ao",
+                        now=lambda: t_tick,
+                    )
+                )
+
+            t = threading.Thread(target=run_bg_tick)
+            t.start()
+            self.assertTrue(tick_loaded_state.wait(timeout=5.0))
+
+            try:
+                # While tick holds PidLock after loading state, silence rm must return busy without mutating files
+                buf_rm_busy = io.StringIO()
+                rc_rm_busy = main(
+                    ["silence", "rm", "proj-a", "--state-dir", td, "--json"],
+                    stdout=buf_rm_busy,
+                )
+                self.assertEqual(rc_rm_busy, 1)
+                rm_payload = json.loads(buf_rm_busy.getvalue())
+                self.assertEqual(rm_payload["status"], "busy")
+                self.assertTrue(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+                self.assertEqual(
+                    TimbreState.load(state_dir / "state.json").unanswered_streak["proj-a"], 2
+                )
+
+                # silence add must also return busy without mutating silence.json
+                buf_add_busy = io.StringIO()
+                rc_add_busy = main(
+                    ["silence", "add", "proj-b", "--state-dir", td],
+                    stdout=buf_add_busy,
+                )
+                self.assertEqual(rc_add_busy, 1)
+                self.assertIn("busy", buf_add_busy.getvalue().lower())
+                self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-b"))
+            finally:
+                allow_tick_finish.set()
+                t.join(timeout=5.0)
+
+            self.assertEqual(len(tick_reports), 1)
+            self.assertEqual(tick_reports[0].status, "ok")
+
+            # After tick finishes and releases PidLock, silence rm succeeds and resets streak cleanly
+            buf_rm_ok = io.StringIO()
+            rc_rm_ok = main(
+                ["silence", "rm", "proj-a", "--state-dir", td, "--json"],
+                stdout=buf_rm_ok,
+            )
+            self.assertEqual(rc_rm_ok, EXIT_OK)
+            self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+            state_after = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(state_after.unanswered_streak["proj-a"], 0)
+            self.assertNotIn("proj-a", state_after.last_alert_check)
+
+            # Next tick dispatches without re-silencing
+            rep_next = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=base_world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: t_tick + timedelta(minutes=1),
+            )
+            self.assertEqual([a["event"] for a in rep_next.actions], ["sent"])
+            self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+
     def test_exited_orch_deferred_and_recover_only_respects_idle_and_rate_cap(self) -> None:
         t_orch = _utc(2026, 11, 22, 10, 0, 0)
         t_worker = _utc(2026, 11, 22, 10, 2, 0)
