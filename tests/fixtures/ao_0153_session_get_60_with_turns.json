@@ -4,7 +4,7 @@
   "projectId": "goncloud-orbit",
   "kind": "worker",
   "harness": "opencode-v2",
-  "displayName": "ARREGLOS 05 - A (GLM 5.4)",
+  "displayName": "(redacted)",
   "activity": {
    "state": "idle",
    "lastActivityAt": "2026-11-23T18:12:11.5204719Z"
@@ -13,15 +13,15 @@
   "createdAt": "2026-11-23T07:54:18.871116Z",
   "updatedAt": "2026-11-23T18:12:11.5204719Z",
   "status": "commented",
-  "branch": "arreglos-05/a",
+  "branch": "(redacted)",
   "branchState": {
    "commits": 26,
-   "remoteBranch": "origin/arreglos-05/a",
+   "remoteBranch": "(redacted)",
    "unpushed": 7
   },
   "prs": [
    {
-    "url": "https://github.com/gon0801/goncloud-Orbit/pull/746",
+    "url": "(redacted)",
     "number": 746,
     "state": "open",
     "ci": "passing",
@@ -34,7 +34,7 @@
   "mode": "chat",
   "artifactFiles": [
    {
-    "path": "arreglos05-a-relevo.md",
+    "path": "(redacted)",
     "kind": "markdown"
    }
   ]
@@ -164,7 +164,7 @@
       {
        "additions": 26,
        "deletions": 6,
-       "path": "C:\\Users\\ehven\\.ao\\data\\worktrees\\goncloud-orbit\\goncloud-orbit-34\\app\\apply_revalidacion.py",
+       "path": "(redacted)",
        "status": "modified"
       }
      ]
@@ -182,25 +182,25 @@
       {
        "additions": 37,
        "deletions": 15,
-       "path": "C:\\Users\\ehven\\.ao\\data\\worktrees\\goncloud-orbit\\goncloud-orbit-34\\tests\\test_arreglos05_a_ciclo.py",
+       "path": "(redacted)",
        "status": "modified"
       },
       {
        "additions": 9,
        "deletions": 5,
-       "path": "C:\\Users\\ehven\\.ao\\data\\worktrees\\goncloud-orbit\\goncloud-orbit-34\\app\\apply.py",
+       "path": "(redacted)",
        "status": "modified"
       },
       {
        "additions": 31,
        "deletions": 4,
-       "path": "C:\\Users\\ehven\\.ao\\data\\worktrees\\goncloud-orbit\\goncloud-orbit-34\\app\\cycle.py",
+       "path": "(redacted)",
        "status": "modified"
       },
       {
        "additions": 3,
        "deletions": 3,
-       "path": "C:/Users/ehven/AppData/Local/Temp/opencode/docs_hilos.py",
+       "path": "(redacted)",
        "status": "modified"
       }
      ]
@@ -232,7 +232,7 @@
     "origin": "automation",
     "revision": 0,
     "role": "user",
-    "senderDisplayName": "ARREGLOS 05 (GLM 5.4 + Astra)",
+    "senderDisplayName": "(redacted)",
     "senderProjectId": "goncloud-orbit",
     "senderSessionId": "goncloud-orbit-32",
     "sequence": 1180,
@@ -253,17 +253,17 @@
     "createdAt": "2026-11-23T17:18:42Z",
     "detail": {
      "action": "pull_request.claimed",
-     "displayName": "ARREGLOS 05 - A (GLM 5.4)",
-     "href": "https://github.com/gon0801/goncloud-Orbit/pull/746",
-     "operationId": "goncloud-orbit-34:https://github.com/gon0801/goncloud-Orbit/pull/746",
+     "displayName": "(redacted)",
+     "href": "(redacted)",
+     "operationId": "(redacted)",
      "prNumber": 746,
-     "prTitle": "ARREGLOS 05 A: Un fallo individual ya no detiene todo el ciclo y el horario siguiente puede completar lo pendiente",
+     "prTitle": "(redacted)",
      "sourceSessionId": "goncloud-orbit-34",
      "targetSessionId": "goncloud-orbit-34"
     },
-    "id": "ao-action:pull_request.claimed:goncloud-orbit-34:https://github.com/gon0801/goncloud-Orbit/pull/746",
+    "id": "(redacted)",
     "kind": "activity",
-    "providerItemId": "ao-action:pull_request.claimed:goncloud-orbit-34:https://github.com/gon0801/goncloud-Orbit/pull/746",
+    "providerItemId": "(redacted)",
     "revision": 0,
     "sequence": 1181,
     "status": "completed",
@@ -277,7 +277,7 @@
     },
     "id": "88050ea0-bffe-4511-9bc1-fb9d07f5c8a4",
     "kind": "activity",
-    "providerItemId": "acp:41:22ed32c7-c326-47bb-8688-59e1fdcada66:root42:msg_2096abd68001cbdFZTQSav28my:reasoning:0",
+    "providerItemId": "(redacted)",
     "revision": 267,
     "sequence": 1182,
     "status": "completed",

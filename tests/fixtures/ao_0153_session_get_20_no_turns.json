@@ -4,7 +4,7 @@
   "projectId": "goncloud-orbit",
   "kind": "worker",
   "harness": "opencode-v2",
-  "displayName": "ARREGLOS 05 - A (GLM 5.4)",
+  "displayName": "(redacted)",
   "activity": {
    "state": "idle",
    "lastActivityAt": "2026-11-23T18:12:11.5204719Z"
@@ -13,15 +13,15 @@
   "createdAt": "2026-11-23T07:54:18.871116Z",
   "updatedAt": "2026-11-23T18:12:11.5204719Z",
   "status": "commented",
-  "branch": "arreglos-05/a",
+  "branch": "(redacted)",
   "branchState": {
    "commits": 26,
-   "remoteBranch": "origin/arreglos-05/a",
+   "remoteBranch": "(redacted)",
    "unpushed": 7
   },
   "prs": [
    {
-    "url": "https://github.com/gon0801/goncloud-Orbit/pull/746",
+    "url": "(redacted)",
     "number": 746,
     "state": "open",
     "ci": "passing",
@@ -34,7 +34,7 @@
   "mode": "chat",
   "artifactFiles": [
    {
-    "path": "arreglos05-a-relevo.md",
+    "path": "(redacted)",
     "kind": "markdown"
    }
   ]
@@ -175,7 +175,7 @@
     },
     "id": "4b675312-732d-41b9-8089-09e1c72b24cf",
     "kind": "activity",
-    "providerItemId": "acp:41:22ed32c7-c326-47bb-8688-59e1fdcada66:root42:msg_209a12068001ILiXZPjqGQft2j:reasoning:0",
+    "providerItemId": "(redacted)",
     "revision": 7,
     "sequence": 1444,
     "status": "running",
@@ -208,15 +208,8 @@
      "command": "(redacted)",
      "content": "(redacted)",
      "exitCode": 0,
-     "input": {
-      "command": "(redacted)",
-      "cwd": "C:\\Users\\ehven\\.ao\\data\\worktrees\\goncloud-orbit\\goncloud-orbit-34"
-     },
-     "locations": [
-      {
-       "path": "C:\\Users\\ehven\\.ao\\data\\worktrees\\goncloud-orbit\\goncloud-orbit-34"
-      }
-     ],
+     "input": "(redacted)",
+     "locations": "(redacted)",
      "output": "(redacted)",
      "protocol": "acp",
      "rawCommand": "(redacted)",
@@ -224,11 +217,11 @@
     },
     "id": "e85a2b76-b482-474a-b1a5-f275c0810160",
     "kind": "activity",
-    "providerItemId": "acp:41:22ed32c7-c326-47bb-8688-59e1fdcada66:root29:call_5c42dbae7e61489585adc99e",
+    "providerItemId": "(redacted)",
     "revision": 3,
     "sequence": 1446,
     "status": "completed",
-    "summary": "cd C:/Users/ehven/.ao/data/worktrees/goncloud[... 358 chars omitted; full entry: ao session get goncloud-orbit-34 --transcript 1 --before 1447 --cap 0 ...]dev/null | tr -d '\\r' | tail -2 | cut -c1-120",
+    "summary": "(redacted)",
     "truncations": [
      {
       "field": "summary",
