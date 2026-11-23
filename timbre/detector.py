@@ -177,7 +177,7 @@ def detect_with_held(
                             ),
                             detected_at=curr_foto.captured_at,
                             summary=(
-                                f"{session.id} quieto {int(idle_seconds)}s. "
+                                f"{int(idle_seconds)}s sin actividad. "
                                 + _F1_ACTION.format(session=session.id)
                             ),
                             session_id=session.id,

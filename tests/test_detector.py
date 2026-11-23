@@ -129,7 +129,7 @@ class TestFourRealStops(unittest.TestCase):
         )
         self.assertEqual(
             fact.summary,
-            "orbit-temporada-01-11 quieto 120s. "
+            "120s sin actividad. "
             "Lee el último reporte: ao session get orbit-temporada-01-11 "
             "--transcript 20. "
             "Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y "

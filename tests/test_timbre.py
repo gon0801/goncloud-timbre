@@ -28,11 +28,9 @@ from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_OK, main
 from timbre.dispatch import (
     ActionGuard,
     LockViolationError,
-    Notice,
     NotifyResult,
     TickConfig,
     _build_ssh_telegram_argv,
-    _notice_text,
     fact_client_message_id,
     format_timbre_message,
     run_tick,
@@ -54,7 +52,7 @@ def _utc(year: int, month: int, day: int, hour: int, minute: int, second: int = 
 
 def _f1_summary(session: str, idle_seconds: int) -> str:
     return (
-        f"{session} quieto {idle_seconds}s. "
+        f"{idle_seconds}s sin actividad. "
         f"Lee el último reporte: ao session get {session} --transcript 20. "
         "Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y "
         "reportar al acabar (no esperes sin turno). "
@@ -403,32 +401,6 @@ class TestActionGuard(unittest.TestCase):
             session_id="comparativa-encargos-1g3jgj4r-3",
         )
         self.assertLessEqual(len(format_timbre_message(hecho)), 400)
-
-    def test_coalesced_f1_and_ci_notice_fits_the_cap_with_production_ids(self) -> None:
-        detected_at = _utc(2026, 11, 23, 19, 40, 0)
-        common = {
-            "project_id": "goncloud-orbit",
-            "target": "orchestrator",
-            "orchestrator_id": "goncloud-orbit-32",
-            "detected_at": detected_at,
-            "session_id": "goncloud-orbit-34",
-        }
-        f1 = Hecho(
-            kind="F1_worker_idle",
-            fact_key="f1:k",
-            summary=_f1_summary("goncloud-orbit-34", 226),
-            **common,
-        )
-        f2 = Hecho(
-            kind="F2_ci_done",
-            fact_key="f2:k",
-            summary="PR #746 CI pending -> passing on d9281fe0",
-            **common,
-        )
-        text = _notice_text(Notice(facts=(f1, f2)))
-        self.assertLessEqual(len(text), 400)
-        self.assertIn("ao session get goncloud-orbit-34 --transcript 20", text)
-
 
 class TestDispatchFlows(unittest.TestCase):
     def test_normal_send_write_ahead_dedupe_and_wake_confirmed(self) -> None:
@@ -2413,6 +2385,84 @@ class TestDispatchFlows(unittest.TestCase):
             r3 = tick(world, state_dir, t0 + timedelta(seconds=180))
             self.assertEqual(r3.actions, ())
             self.assertEqual(len(world.send_calls), 1)
+
+    def test_f1_and_ci_done_share_one_notice_with_production_ids(self) -> None:
+        t0 = _utc(2026, 11, 23, 19, 36, 16)
+        head = "d9281fe0a1b2c3d4"
+        repo = "gon0801/goncloud-timbre"
+
+        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+            return run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: at,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "goncloud-orbit", "repo": f"git@github.com:{repo}.git"}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="goncloud-orbit-32",
+                        project_id="goncloud-orbit",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0 - timedelta(minutes=1),
+                    ),
+                    _make_ao_session_json(
+                        session_id="goncloud-orbit-34",
+                        project_id="goncloud-orbit",
+                        role="worker",
+                        status="pr_open",
+                        activity="active",
+                        last_activity_at=t0,
+                        pr_numbers=[746],
+                    ),
+                ],
+                prs_by_repo={
+                    repo: [
+                        _pr_payload(
+                            746, head, status="IN_PROGRESS", conclusion="", updated_at=t0
+                        )
+                    ]
+                },
+            )
+            tick(world, state_dir, t0)
+
+            # The worker settles and its CI finishes in the same tick, 1000 s later
+            world.sessions[1] = _make_ao_session_json(
+                session_id="goncloud-orbit-34",
+                project_id="goncloud-orbit",
+                role="worker",
+                status="pr_open",
+                activity="idle",
+                last_activity_at=t0,
+                pr_numbers=[746],
+            )
+            world.prs_by_repo[repo] = [
+                _pr_payload(
+                    746,
+                    head,
+                    status="COMPLETED",
+                    conclusion="SUCCESS",
+                    updated_at=t0 + timedelta(seconds=1000),
+                )
+            ]
+            r2 = tick(world, state_dir, t0 + timedelta(seconds=1000))
+            self.assertEqual(
+                [(a["kind"], a["event"]) for a in r2.actions],
+                [("F1_worker_idle+F2_ci_done", "sent")],
+            )
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertLessEqual(len(message), 400)
+            self.assertIn("ao session get goncloud-orbit-34 --transcript 20", message)
+            self.assertIn("PR #746", message)
 
     def test_recovering_a_pending_notice_does_not_mark_a_newer_fact_sent(self) -> None:
         t0 = _utc(2026, 11, 22, 10, 0, 0)
