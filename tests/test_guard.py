@@ -181,6 +181,9 @@ class TestGuardRejections(unittest.TestCase):
             ("blank_binary", ["   ", "status", "--json"], "read"),
             ("unknown_binary", ["bash", "-c", "echo hi"], "read"),
             ("ao_project_get_flag", ["ao", "project", "get", "--all", "--json"], "read"),
+            ("ao_session_get_zero_transcript", ["ao", "session", "get", "s1", "--transcript", "0", "--cap", "200", "--json"], "read"),
+            ("ao_session_get_missing_cap", ["ao", "session", "get", "s1", "--transcript", "20", "--json"], "read"),
+            ("ao_session_get_in_send_scope", ["ao", "session", "get", "s1", "--transcript", "20", "--cap", "200", "--json"], "send"),
             ("gh_bad_repo", ["gh", "pr", "list", "--repo", "--evil", "--state", "open", "--json", "number,state,headRefOid,updatedAt,statusCheckRollup"], "read"),
             ("gh_wrong_state", ["gh", "pr", "list", "--repo", "gon/repo", "--state", "all", "--json", "number,state,headRefOid,updatedAt,statusCheckRollup"], "read"),
             ("send_missing_prefix", ["ao", "send", "--session", "s1", "--steer", "--client-message-id", "c1", "--message", "no prefix"], "send"),
@@ -390,6 +393,7 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
             ("read_ao_project_ls", ["ao", "project", "ls", "--json"], "read"),
             ("read_ao_project_get", ["ao", "project", "get", "goncloud-timbre", "--json"], "read"),
             ("read_ao_session_ls", ["ao", "session", "ls", "-a", "--include-terminated", "--json"], "read"),
+            ("read_ao_session_get", ["ao", "session", "get", "sess-123", "--transcript", "20", "--cap", "200", "--json"], "read"),
             ("read_ao_review_ls", ["ao", "review", "ls", "sess-123", "--json"], "read"),
             (
                 "read_gh_pr_list_win",

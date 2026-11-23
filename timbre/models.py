@@ -12,6 +12,7 @@ SCHEMA_VERSION = 1
 
 SessionRole = Literal["orchestrator", "worker"]
 ActivityState = Literal["active", "idle", "exited"]
+TurnState = Literal["completed", "failed", "running", "queued"]
 CiState = Literal["passing", "failing", "pending", "unknown", "none"]
 ReviewStatus = Literal["complete", "running", "pending", "cancelled", "failed", "ineligible"]
 FactKind = Literal[
@@ -22,11 +23,13 @@ FactKind = Literal[
     "F3_review_stalled",
     "F4_orch_terminated",
     "F5_stalled_2h",
+    "Q_quota_back",
 ]
 FactTarget = Literal["orchestrator", "david"]
 
 VALID_SESSION_ROLES: frozenset[str] = frozenset({"orchestrator", "worker"})
 VALID_ACTIVITY_STATES: frozenset[str] = frozenset({"active", "idle", "exited"})
+VALID_TURN_STATES: frozenset[str] = frozenset({"completed", "failed", "running", "queued"})
 VALID_CI_STATES: frozenset[str] = frozenset({"passing", "failing", "pending", "unknown", "none"})
 VALID_REVIEW_STATUSES: frozenset[str] = frozenset(
     {"complete", "running", "pending", "cancelled", "failed", "ineligible"}
@@ -40,6 +43,7 @@ VALID_FACT_KINDS: frozenset[str] = frozenset(
         "F3_review_stalled",
         "F4_orch_terminated",
         "F5_stalled_2h",
+        "Q_quota_back",
     }
 )
 VALID_FACT_TARGETS: frozenset[str] = frozenset({"orchestrator", "david"})
@@ -125,6 +129,46 @@ class ProjectInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class TurnSnapshot:
+    """Last finished turn of a session, as reported by the public AO CLI."""
+
+    id: str
+    state: TurnState
+    started_at: datetime
+    completed_at: datetime | None
+    error: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "state": self.state,
+            "started_at": format_utc_timestamp(self.started_at),
+            "completed_at": (
+                format_utc_timestamp(self.completed_at) if self.completed_at else None
+            ),
+            "error": self.error,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TurnSnapshot:
+        completed_raw = data.get("completed_at")
+        if completed_raw is not None and not isinstance(completed_raw, str):
+            raise ValueError("field 'completed_at' must be str or None")
+        error = data.get("error")
+        if error is not None and not isinstance(error, str):
+            raise ValueError("field 'error' must be str or None")
+        return cls(
+            id=_require_str(data, "id"),
+            state=_require_literal(data, "state", VALID_TURN_STATES),
+            started_at=parse_utc_timestamp(_require_str(data, "started_at")),
+            completed_at=(
+                parse_utc_timestamp(completed_raw) if isinstance(completed_raw, str) else None
+            ),
+            error=error,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class SessionSnapshot:
     id: str
     project_id: str
@@ -135,6 +179,7 @@ class SessionSnapshot:
     last_activity_at: datetime
     updated_at: datetime
     pr_numbers: tuple[int, ...]
+    last_turn: TurnSnapshot | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -147,6 +192,7 @@ class SessionSnapshot:
             "last_activity_at": format_utc_timestamp(self.last_activity_at),
             "updated_at": format_utc_timestamp(self.updated_at),
             "pr_numbers": list(self.pr_numbers),
+            "last_turn": self.last_turn.to_dict() if self.last_turn is not None else None,
         }
 
     @classmethod
@@ -156,6 +202,9 @@ class SessionSnapshot:
             isinstance(n, bool) or not isinstance(n, int) for n in raw_prs
         ):
             raise ValueError("field 'pr_numbers' must be a list of ints")
+        raw_turn = data.get("last_turn")
+        if raw_turn is not None and not isinstance(raw_turn, Mapping):
+            raise ValueError("field 'last_turn' must be an object or null")
         return cls(
             id=_require_str(data, "id"),
             project_id=_require_str(data, "project_id"),
@@ -166,6 +215,9 @@ class SessionSnapshot:
             last_activity_at=parse_utc_timestamp(_require_str(data, "last_activity_at")),
             updated_at=parse_utc_timestamp(_require_str(data, "updated_at")),
             pr_numbers=tuple(raw_prs),
+            last_turn=(
+                TurnSnapshot.from_dict(raw_turn) if isinstance(raw_turn, Mapping) else None
+            ),
         )
 
 

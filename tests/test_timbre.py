@@ -92,6 +92,7 @@ class FakeAoWorld:
         send_returncode: int = 0,
         send_stderr: str = "",
         on_send: Any = None,
+        turns_by_session: dict[str, list[dict[str, Any]]] | None = None,
     ) -> None:
         self.ao_version = ao_version
         self.daemon_offline = daemon_offline
@@ -104,6 +105,7 @@ class FakeAoWorld:
         self.send_returncode = send_returncode
         self.send_stderr = send_stderr
         self.on_send = on_send
+        self.turns_by_session = turns_by_session or {}
         self.send_calls: list[list[str]] = []
         self.all_calls: list[list[str]] = []
 
@@ -153,6 +155,33 @@ class FakeAoWorld:
             if self.contract_error_on == "session_ls":
                 return CmdResult(0, json.dumps({"wrong_key": []}), "")
             return CmdResult(0, json.dumps({"data": self.sessions}), "")
+
+        if len(args) == 8 and args[0] == "session" and args[1] == "get":
+            session_id = args[2]
+            if session_id in self.turns_by_session:
+                return CmdResult(
+                    0,
+                    json.dumps({"transcript": {"turns": self.turns_by_session[session_id]}}),
+                    "",
+                )
+            for session in self.sessions:
+                if session.get("id") != session_id:
+                    continue
+                last_at = session.get("lastActivityAt")
+                state = "running" if session.get("activity") == "active" else "completed"
+                turn: dict[str, Any] = {
+                    "id": f"turn-{session_id}-{last_at}",
+                    "state": state,
+                    "requestedAt": last_at,
+                }
+                if state == "completed":
+                    turn["completedAt"] = last_at
+                return CmdResult(
+                    0,
+                    json.dumps({"transcript": {"turns": [turn]}}),
+                    "",
+                )
+            return CmdResult(1, "", "this session has no durable transcript")
 
         if len(args) >= 3 and args[0] == "review" and args[1] == "ls":
             sid = args[2]

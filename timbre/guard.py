@@ -288,6 +288,20 @@ def _validate_read(bin_name: str, args: list[str]) -> None:
             and args[3] == "--json"
         ):
             return
+        if (
+            len(args) == 8
+            and args[0] == "session"
+            and args[1] == "get"
+            and _is_non_empty_not_flag(args[2])
+            and args[3] == "--transcript"
+            and args[4].isdigit()
+            and 1 <= int(args[4]) <= 500
+            and args[5] == "--cap"
+            and args[6].isdigit()
+            and 1 <= int(args[6]) <= 1000000
+            and args[7] == "--json"
+        ):
+            return
         raise LockViolationError(f"forbidden ao command in 'read' scope: {args!r}")
 
     if bin_name == "gh":

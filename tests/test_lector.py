@@ -44,12 +44,47 @@ class FakeRunner:
         self.responses = responses
         self.calls: list[tuple[str, ...]] = []
 
+    def _synthesized_session_get(self, cmd: list[str]) -> CmdResult | None:
+        if not (
+            len(cmd) == 9
+            and cmd[1] == "session"
+            and cmd[2] == "get"
+            and cmd[4] == "--transcript"
+        ):
+            return None
+        session_id = cmd[3]
+        for key, response in self.responses.items():
+            if not (len(key) == 6 and key[1:5] == ("session", "ls", "-a", "--include-terminated")):
+                continue
+            try:
+                payload = json.loads(response.stdout.lstrip("\ufeff"))
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            for session in payload.get("data") or []:
+                if session.get("id") != session_id:
+                    continue
+                last_at = session.get("lastActivityAt")
+                activity = session.get("activity")
+                state = "running" if activity == "active" else "completed"
+                turn: dict[str, object] = {
+                    "id": f"turn-{session_id}-{last_at}",
+                    "state": state,
+                    "requestedAt": last_at,
+                }
+                if state == "completed":
+                    turn["completedAt"] = last_at
+                return _ok({"transcript": {"turns": [turn]}})
+        return None
+
     def __call__(self, cmd: list[str], timeout: float) -> CmdResult:
         key = tuple(cmd)
         self.calls.append(key)
-        if key not in self.responses:
-            raise AssertionError(f"Unexpected command invoked: {cmd!r}")
-        return self.responses[key]
+        if key in self.responses:
+            return self.responses[key]
+        synthesized = self._synthesized_session_get(cmd)
+        if synthesized is not None:
+            return synthesized
+        raise AssertionError(f"Unexpected command invoked: {cmd!r}")
 
 
 def _ao_status_ready() -> dict[str, object]:
@@ -1858,6 +1893,79 @@ class TestCliExitCodes(unittest.TestCase):
         )
         outcome = read_foto(runner=runner, ao_bin="/bin/ao")
         self.assertIsInstance(outcome, DaemonOffline)
+
+
+class TestTurnReading(unittest.TestCase):
+    def _base_responses(self, session_payload: dict[str, object]) -> dict[tuple[str, ...], CmdResult]:
+        return {
+            ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+            ("/bin/ao", "--version"): _ao_version_ok(),
+            ("/bin/ao", "project", "ls", "--json"): _ok(
+                {"projects": [{"id": "proj-t"}]}
+            ),
+            ("/bin/ao", "project", "get", "proj-t", "--json"): _ok(
+                {"project": {"id": "proj-t", "repo": None}}
+            ),
+            (
+                "/bin/ao",
+                "session",
+                "ls",
+                "-a",
+                "--include-terminated",
+                "--json",
+            ): _ok({"data": [session_payload]}),
+            ("/bin/ao", "review", "ls", "s-1", "--json"): _ok({"reviews": []}),
+        }
+
+    def _session(self) -> dict[str, object]:
+        return {
+            "id": "s-1",
+            "projectId": "proj-t",
+            "role": "worker",
+            "status": "idle",
+            "activity": "idle",
+            "isTerminated": False,
+            "lastActivityAt": "2026-11-23T10:18:17Z",
+            "updatedAt": "2026-11-23T10:18:17Z",
+            "prs": [],
+        }
+
+    def test_idle_live_session_carries_its_last_finished_turn(self) -> None:
+        outcome = read_foto(
+            runner=FakeRunner(self._base_responses(self._session())),
+            ao_bin="/bin/ao",
+        )
+        self.assertIsInstance(outcome, FotoOk)
+        session = outcome.foto.sessions[0]
+        self.assertIsNotNone(session.last_turn)
+        assert session.last_turn is not None
+        self.assertEqual(session.last_turn.state, "completed")
+        self.assertEqual(
+            session.last_turn.started_at, parse_utc_timestamp("2026-11-23T10:18:17Z")
+        )
+        self.assertIsNone(session.last_turn.error)
+
+    def test_malformed_turn_payload_fails_closed(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(returncode=0, stdout='{"transcript": {"turns": "nope"}}', stderr="")
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, CliContractError)
+        assert isinstance(outcome, CliContractError)
+        self.assertEqual(
+            outcome.command,
+            "ao session get s-1 --transcript 20 --cap 200 --json",
+        )
+
+    def test_session_without_transcript_keeps_turn_unknown(self) -> None:
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(returncode=1, stdout="", stderr="this session has no durable transcript")
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
 
 if __name__ == "__main__":

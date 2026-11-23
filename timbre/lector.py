@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import ntpath
@@ -27,6 +28,7 @@ from timbre.models import (
     VALID_ACTIVITY_STATES,
     VALID_REVIEW_STATUSES,
     VALID_SESSION_ROLES,
+    VALID_TURN_STATES,
     CiState,
     CliContractError,
     DaemonOffline,
@@ -37,6 +39,7 @@ from timbre.models import (
     ReadOutcome,
     ReviewSnapshot,
     SessionSnapshot,
+    TurnSnapshot,
     format_utc_timestamp,
     parse_utc_timestamp,
 )
@@ -48,6 +51,9 @@ DEFAULT_CACHE_TTL_SECONDS = 900.0
 DEFAULT_AO_TIMEOUT = 10.0
 DEFAULT_GH_TIMEOUT = 15.0
 POST_CRASH_PR_GRACE_SECONDS = 86400.0
+TURN_TRANSCRIPT_ENTRIES = 20
+TURN_TRANSCRIPT_CAP = 200
+_FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed"})
 
 _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b")
 _GITHUB_SSH_RE = re.compile(
@@ -589,6 +595,63 @@ def _parse_gh_prs(
     return snapshots
 
 
+def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
+    """Pick the newest finished turn from `ao session get --transcript --json`."""
+    if not isinstance(payload, dict):
+        return "session get payload is not a JSON object"
+    transcript = payload.get("transcript")
+    if not isinstance(transcript, dict):
+        return "session get payload is missing the 'transcript' object"
+    raw_turns = transcript.get("turns")
+    if raw_turns is None:
+        return None
+    if not isinstance(raw_turns, list):
+        return "field 'turns' must be a list"
+
+    finished: list[TurnSnapshot] = []
+    for item in raw_turns:
+        if not isinstance(item, dict):
+            return "turn item is not an object"
+        turn_id = item.get("id")
+        if not isinstance(turn_id, str) or not turn_id:
+            return "turn item missing string 'id'"
+        state = item.get("state")
+        if not isinstance(state, str) or state not in VALID_TURN_STATES:
+            return f"turn item has invalid 'state': {state!r}"
+        if state not in _FINISHED_TURN_STATES:
+            continue
+        started_raw = item.get("requestedAt") or item.get("startedAt")
+        if not isinstance(started_raw, str) or not started_raw:
+            return "finished turn missing 'requestedAt'"
+        try:
+            started_at = parse_utc_timestamp(started_raw)
+        except ValueError as exc:
+            return f"finished turn invalid 'requestedAt': {exc}"
+        completed_at: datetime | None = None
+        completed_raw = item.get("completedAt")
+        if isinstance(completed_raw, str) and completed_raw:
+            try:
+                completed_at = parse_utc_timestamp(completed_raw)
+            except ValueError as exc:
+                return f"finished turn invalid 'completedAt': {exc}"
+        raw_error = item.get("errorMessage")
+        if raw_error is not None and not isinstance(raw_error, str):
+            return "turn 'errorMessage' must be a string or null"
+        finished.append(
+            TurnSnapshot(
+                id=turn_id,
+                state=state,  # type: ignore[arg-type]
+                started_at=started_at,
+                completed_at=completed_at,
+                error=raw_error or None,
+            )
+        )
+
+    if not finished:
+        return None
+    return max(finished, key=lambda turn: (turn.started_at, turn.id))
+
+
 def read_foto(
     *,
     machine: str | None = None,
@@ -827,7 +890,57 @@ def read_foto(
             continue
         sessions.append(parsed)
 
-    # 4. Read reviews for live non-terminated workers only
+    # 4. Read the newest finished turn for live quiet sessions (wake sanity and quota state)
+    enriched_sessions: list[SessionSnapshot] = []
+    for session in sessions:
+        if session.is_terminated or session.activity == "active":
+            enriched_sessions.append(session)
+            continue
+        turn_cmd = (
+            f"ao session get {session.id} --transcript {TURN_TRANSCRIPT_ENTRIES} "
+            f"--cap {TURN_TRANSCRIPT_CAP} --json"
+        )
+        turn_res = run_guarded(
+            runner,
+            [
+                resolved_ao,
+                "session",
+                "get",
+                session.id,
+                "--transcript",
+                str(TURN_TRANSCRIPT_ENTRIES),
+                "--cap",
+                str(TURN_TRANSCRIPT_CAP),
+                "--json",
+            ],
+            ao_timeout,
+            scope="read",
+        )
+        if turn_res.returncode != 0:
+            if _is_daemon_unreachable(turn_res):
+                return DaemonOffline(reason=_format_cmd_error(turn_res))
+            # Sessions without a durable transcript (for example a Terminal UI session)
+            # exit non-zero; leave the turn unknown instead of blinding the whole tick.
+            enriched_sessions.append(session)
+            continue
+        turn_payload, json_err = _parse_json(turn_res.stdout)
+        if json_err is not None:
+            return CliContractError(
+                ao_version=ao_version,
+                command=turn_cmd,
+                detail=json_err,
+            )
+        parsed_turn = _parse_last_turn(turn_payload)
+        if isinstance(parsed_turn, str):
+            return CliContractError(
+                ao_version=ao_version,
+                command=turn_cmd,
+                detail=parsed_turn,
+            )
+        enriched_sessions.append(replace(session, last_turn=parsed_turn))
+    sessions = enriched_sessions
+
+    # 5. Read reviews for live non-terminated workers only
     reviews: list[ReviewSnapshot] = []
     for session in sessions:
         if session.role != "worker" or session.is_terminated:
@@ -863,7 +976,7 @@ def read_foto(
             )
         reviews.extend(parsed_reviews)
 
-    # 5. Query open PRs from GitHub for registered projects with a GitHub repo (deduplicated).
+    # 6. Query open PRs from GitHub for registered projects with a GitHub repo (deduplicated).
     # Include projects whose orchestrator was recently terminated so F4 can still see open PRs.
     live_project_ids = {s.project_id for s in sessions if not s.is_terminated}
     active_worker_project_ids = {
