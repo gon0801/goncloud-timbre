@@ -187,17 +187,17 @@ def _format_david_hecho_message(hecho: Hecho, machine: str) -> str:
     pid = hecho.project_id
     if hecho.kind == "F4_orch_terminated":
         return (
-            f"Timbre ({friendly} / {pid})\n"
-            f"Se cerró el coordinador de este proyecto y todavía queda trabajo pendiente.\n"
-            f"Qué hacer: abre Agent Orchestrator en {friendly} para reanudarlo."
+            f"Timbre en {friendly}, proyecto {pid}.\n"
+            f"Se cerró el coordinador y queda trabajo pendiente. "
+            f"Abre Agent Orchestrator en {friendly} para reanudarlo."
         )
     if hecho.kind == "F5_stalled_2h":
         return (
-            f"Timbre ({friendly} / {pid})\n"
-            f"Este proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente.\n"
-            f"Qué hacer: revisa Agent Orchestrator en {friendly} para ver si quedó trabado."
+            f"Timbre en {friendly}, proyecto {pid}.\n"
+            f"El proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. "
+            f"Revisa Agent Orchestrator en {friendly} para ver si está detenido."
         )
-    return f"Timbre ({friendly} / {pid})\n{hecho.summary}"
+    return f"Timbre en {friendly}, proyecto {pid}.\n{hecho.summary}"
 
 
 def format_timbre_message(hecho: Hecho) -> str:
@@ -503,10 +503,9 @@ def run_tick(
         except StateCorruptionError as exc:
             friendly_machine = _friendly_machine_name(resolved_machine)
             alert_text = (
-                f"Timbre ({friendly_machine})\n"
-                f"Un archivo interno de Timbre ({exc.path.name}) quedó dañado y se detuvo por seguridad "
-                f"para evitar avisos repetidos.\n"
-                f"Qué hacer: avisa a Neon para revisarlo."
+                f"Timbre en {friendly_machine}.\n"
+                f"El archivo interno {exc.path.name} está dañado y Timbre se detuvo para evitar avisos repetidos. "
+                f"Avisa a Neon para repararlo."
             )
             fingerprint = _corrupt_file_fingerprint(exc.path)
             notified = False
@@ -636,11 +635,9 @@ def run_tick(
             notified = False
             friendly_machine = _friendly_machine_name(resolved_machine)
             alert_text = (
-                f"Timbre ({friendly_machine})\n"
-                f"Agent Orchestrator (versión {outcome.ao_version}) respondió de una forma inesperada "
-                f"y Timbre se detuvo en este ciclo por seguridad.\n"
-                f"Qué hacer: avisa a Neon si este mensaje se repite "
-                f"(detalle técnico: {outcome.command} -> {outcome.detail})."
+                f"Timbre en {friendly_machine}.\n"
+                f"Agent Orchestrator versión {outcome.ao_version} devolvió una respuesta inesperada y Timbre detuvo este ciclo. "
+                f"Avisa a Neon si el aviso se repite. Comando {outcome.command}, error {outcome.detail}."
             )
             if not (prior and prior.get("status") == "sent"):
                 if config.dry_run:
@@ -847,10 +844,9 @@ def run_tick(
                 reason = f"rate_cap_{config.rate_cap_per_hour}_per_hour"
                 friendly_machine = _friendly_machine_name(curr_foto.machine)
                 esc_text = (
-                    f"Timbre ({friendly_machine} / {pid})\n"
-                    f"Mucha actividad en poco tiempo ({len(recent)}/{config.rate_cap_per_hour} avisos en la última hora). "
-                    f"Pausé los avisos temporalmente y se reanudan solos al pasar la hora.\n"
-                    f"No necesitas hacer nada, salvo que veas algo raro en {friendly_machine}."
+                    f"Timbre en {friendly_machine}, proyecto {pid}.\n"
+                    f"Se alcanzaron {len(recent)} de {config.rate_cap_per_hour} avisos en 60 minutos. "
+                    f"Pausé los envíos y se reanudan solos cuando pase la hora. No necesitas hacer nada."
                 )
                 if config.dry_run:
                     record_event(
@@ -991,11 +987,10 @@ def run_tick(
                 friendly_machine = _friendly_machine_name(curr_foto.machine)
                 streak_count = state.unanswered_streak.get(pid, 0)
                 esc_text = (
-                    f"Timbre ({friendly_machine} / {pid})\n"
+                    f"Timbre en {friendly_machine}, proyecto {pid}.\n"
                     f"El coordinador no respondió después de {streak_count} avisos seguidos. "
-                    f"Pausé las alertas de este proyecto para no repetir mensajes.\n"
-                    f"Qué hacer: revisa Agent Orchestrator en {friendly_machine} y cuando vuelva a estar bien "
-                    f"reactívalo con: timbre silence rm {pid}"
+                    f"Pausé las alertas de este proyecto. "
+                    f"Revisa Agent Orchestrator en {friendly_machine} y reactívalo con timbre silence rm {pid}."
                 )
                 if config.dry_run:
                     record_event(

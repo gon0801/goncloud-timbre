@@ -627,7 +627,7 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 6)
             self.assertEqual(len(notifier.messages), 1)
-            self.assertIn("6/6", notifier.messages[0])
+            self.assertIn("6 de 6 avisos", notifier.messages[0])
             self.assertTrue(
                 any(
                     a["event"] == "rate_limited" and a["reason"] == "rate_cap_6_per_hour"
