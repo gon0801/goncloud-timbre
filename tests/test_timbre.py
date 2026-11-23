@@ -553,6 +553,8 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(r2.actions[0]["event"], "sent")
 
     def test_rate_cap_allows_six_and_pauses_until_rolling_window_clears(self) -> None:
+        self.assertEqual(TickConfig().rate_cap_per_hour, 20)
+        cap_cfg = TickConfig(rate_cap_per_hour=6)
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             base = _utc(2026, 11, 22, 10, 0, 0)
@@ -586,6 +588,7 @@ class TestDispatchFlows(unittest.TestCase):
                     runner=world,
                     notifier=notifier,
                     ao_bin="ao",
+                    config=cap_cfg,
                     now=lambda t=t_tick: t,
                 )
                 self.assertTrue(any(a["event"] == "sent" for a in rep.actions))
@@ -619,12 +622,18 @@ class TestDispatchFlows(unittest.TestCase):
                 runner=world,
                 notifier=notifier,
                 ao_bin="ao",
+                config=cap_cfg,
                 now=lambda: t_tick7,
             )
             self.assertEqual(len(world.send_calls), 6)
             self.assertEqual(len(notifier.messages), 1)
             self.assertIn("6/6", notifier.messages[0])
-            self.assertTrue(any(a["event"] == "rate_limited" for a in rep7.actions))
+            self.assertTrue(
+                any(
+                    a["event"] == "rate_limited" and a["reason"] == "rate_cap_6_per_hour"
+                    for a in rep7.actions
+                )
+            )
 
             # Must NOT permanently silence the project in silence.json
             silence = SilenceStore.load(state_dir / "silence.json")
@@ -637,6 +646,7 @@ class TestDispatchFlows(unittest.TestCase):
                 runner=world,
                 notifier=notifier,
                 ao_bin="ao",
+                config=cap_cfg,
                 now=lambda: t_tick7 + timedelta(minutes=1),
             )
             self.assertEqual(len(world.send_calls), 6)
@@ -651,6 +661,7 @@ class TestDispatchFlows(unittest.TestCase):
                 runner=world,
                 notifier=notifier,
                 ao_bin="ao",
+                config=cap_cfg,
                 now=lambda: t_tick_recovered,
             )
             self.assertEqual(len(world.send_calls), 7)
@@ -1573,6 +1584,7 @@ class TestDispatchFlows(unittest.TestCase):
                 runner=world,
                 notifier=notifier,
                 ao_bin="ao",
+                config=TickConfig(rate_cap_per_hour=6),
                 now=lambda: t_tick,
             )
             self.assertEqual([a["event"] for a in rep.actions], ["rate_limited"])

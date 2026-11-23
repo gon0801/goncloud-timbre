@@ -180,7 +180,7 @@ def format_timbre_message(hecho: Hecho) -> str:
 
 @dataclass(frozen=True, slots=True)
 class TickConfig:
-    rate_cap_per_hour: int = 6
+    rate_cap_per_hour: int = 20
     max_unanswered_alerts: int = 2
     idle_seconds: int = 120
     only_projects: frozenset[str] | None = None
@@ -808,7 +808,7 @@ def run_tick(
             ]
             state.hourly_sends[pid] = recent
             if len(recent) >= config.rate_cap_per_hour:
-                reason = "rate_cap_6_per_hour"
+                reason = f"rate_cap_{config.rate_cap_per_hour}_per_hour"
                 esc_text = (
                     f"[TIMBRE] Rate limit ({curr_foto.machine} / {pid}): "
                     f"{len(recent)}/{config.rate_cap_per_hour} sends in 60m; "
