@@ -210,6 +210,35 @@ def _format_david_hecho_message(hecho: Hecho, machine: str) -> str:
     return f"Timbre en {friendly}, proyecto {pid}.\n{hecho.summary}"
 
 
+def _nonstandard_alert_key(session: SessionSnapshot, machine: str) -> str:
+    if session.activity == "waiting_input":
+        return f"nonstd:{machine}:{session.id}:waiting_input"
+    raw = session.activity_detail or "unknown"
+    return f"nonstd:{machine}:{session.id}:unknown:{raw}"
+
+
+def _format_nonstandard_alert(session: SessionSnapshot, machine: str) -> str:
+    friendly = _friendly_machine_name(machine)
+    if session.activity == "waiting_input":
+        return (
+            f"Timbre en {friendly}.\n"
+            f"La sesión {session.id} del proyecto {session.project_id} está esperando a una persona.\n"
+            "Qué significa: no va a avanzar hasta que alguien le responda, y Timbre no la despierta. "
+            f"Hace falta que revises Agent Orchestrator en {friendly} y le contestes. "
+            "Este aviso llega una sola vez por sesión."
+        )
+    raw = session.activity_detail or "desconocida"
+    return (
+        f"Timbre en {friendly}.\n"
+        f"La sesión {session.id} del proyecto {session.project_id} reporta una actividad "
+        f"que Timbre no conoce ({raw}).\n"
+        "Qué significa: ese proyecto puede quedarse quieto sin aviso mientras dure, y Timbre "
+        "no despierta la sesión. No hace falta que hagas nada si pasa una sola vez; si se repite, "
+        f"revisa la versión de Agent Orchestrator en {friendly}. "
+        "Este aviso llega una sola vez por sesión."
+    )
+
+
 def format_timbre_message(hecho: Hecho) -> str:
     """Format a single fact as a coordinator nudge."""
     return format_notice_message(Notice(facts=(hecho,)))
@@ -247,6 +276,61 @@ class Notice:
     @property
     def fact_key(self) -> str:
         return "|".join(hecho.fact_key for hecho in self.facts)
+
+
+def _alert_nonstandard_session(
+    *,
+    state: TimbreState,
+    state_path: Path,
+    notifier: Notifier,
+    session: SessionSnapshot,
+    machine: str,
+    now_dt: datetime,
+    config: TickConfig,
+    record_event: Callable[[dict[str, Any]], None],
+) -> None:
+    key = _nonstandard_alert_key(session, machine)
+    if key in state.notified_nonstandard:
+        return
+    text = _format_nonstandard_alert(session, machine)
+    kind = f"{session.activity}_activity"
+    if config.dry_run:
+        record_event(
+            {
+                "ts": format_utc_timestamp(now_dt),
+                "event": "dry_run_notify_david",
+                "fact_key": key,
+                "kind": kind,
+                "text": text,
+            }
+        )
+        return
+    if _has_pending_alert(state, key):
+        return
+    res = _send_or_queue_david(
+        state=state,
+        state_path=state_path,
+        notifier=notifier,
+        fact_key=key,
+        text=text,
+        now_dt=now_dt,
+        kind=kind,
+        project_id=session.project_id,
+    )
+    if res.ok:
+        state.notified_nonstandard[key] = format_utc_timestamp(now_dt)
+        state.save(state_path)
+    record_event(
+        {
+            "ts": format_utc_timestamp(now_dt),
+            "event": "nonstandard_session_activity",
+            "project_id": session.project_id,
+            "session_id": session.id,
+            "activity": session.activity,
+            "activity_detail": session.activity_detail,
+            "notified": res.ok,
+        }
+    )
 
 
 def _coalesce_hechos(hechos: Sequence[Hecho]) -> tuple[Notice, ...]:
@@ -1005,8 +1089,10 @@ def run_tick(
             friendly_machine = _friendly_machine_name(resolved_machine)
             alert_text = (
                 f"Timbre en {friendly_machine}.\n"
-                f"El archivo interno {exc.path.name} está dañado y Timbre se detuvo para evitar avisos repetidos. "
-                f"Avisa a Neon para repararlo."
+                f"El archivo interno {exc.path.name} está dañado y Timbre se detuvo para no repetir avisos.\n"
+                "Qué significa: en esa máquina el timbre no puede llevar la cuenta de avisos hasta que "
+                "el archivo se repare.\n"
+                f"Hace falta que alguien borre o repare {exc.path} y vuelva a arrancar el timbre."
             )
             fingerprint = _corrupt_file_fingerprint(exc.path)
             notified = False
@@ -1098,8 +1184,13 @@ def run_tick(
             friendly_machine = _friendly_machine_name(resolved_machine)
             alert_text = (
                 f"Timbre en {friendly_machine}.\n"
-                f"Agent Orchestrator versión {outcome.ao_version} devolvió una respuesta inesperada y Timbre detuvo este ciclo. "
-                f"Avisa a Neon si el aviso se repite. Comando {outcome.command}, error {outcome.detail}."
+                f"Contrato roto con Agent Orchestrator {outcome.ao_version}: devolvió una respuesta "
+                "que Timbre no entiende y este ciclo se detuvo.\n"
+                f"Proyecto: {outcome.project_id or 'sin determinar'}. "
+                f"Sesión: {outcome.session_id or 'sin determinar'}.\n"
+                "Significa que ese ciclo no pudo revisar el estado; los demás ciclos siguen. "
+                "No hace falta que hagas nada si pasa una sola vez; si se repite, revisa la versión "
+                f"de Agent Orchestrator en {friendly_machine}."
             )
             if not (prior and prior.get("status") == "sent"):
                 if config.dry_run:
@@ -1151,6 +1242,22 @@ def run_tick(
         captured_at = curr_foto.captured_at
         captured_str = format_utc_timestamp(captured_at)
         state.cleanup(captured_at)
+
+        for session in curr_foto.sessions:
+            if session.is_terminated or session.activity not in ("waiting_input", "unknown"):
+                continue
+            if config.only_projects is not None and session.project_id not in config.only_projects:
+                continue
+            _alert_nonstandard_session(
+                state=state,
+                state_path=state_path,
+                notifier=active_notifier,
+                session=session,
+                machine=resolved_machine,
+                now_dt=now_dt,
+                config=config,
+                record_event=record_event,
+            )
 
         # 3. Quota waits run before any alert: while a project waits, nobody in it hears from us
         blocked_pids, quota_back = _apply_quota_waits(
@@ -1259,6 +1366,31 @@ def run_tick(
                     kept.append(hecho)
             hechos = tuple(kept)
         hechos = hechos + tuple(quota_back)
+
+        nonstandard_pids = {
+            session.project_id
+            for session in curr_foto.sessions
+            if session.role == "orchestrator"
+            and not session.is_terminated
+            and session.activity in ("waiting_input", "unknown")
+            and (config.only_projects is None or session.project_id in config.only_projects)
+        }
+        if nonstandard_pids:
+            kept_nonstandard: list[Hecho] = []
+            for hecho in hechos:
+                if hecho.project_id in nonstandard_pids and hecho.target == "orchestrator":
+                    record_event(
+                        {
+                            "ts": captured_str,
+                            "event": "deferred_nonstandard_activity",
+                            "project_id": hecho.project_id,
+                            "kind": hecho.kind,
+                            "fact_key": hecho.fact_key,
+                        }
+                    )
+                else:
+                    kept_nonstandard.append(hecho)
+            hechos = tuple(kept_nonstandard)
 
         guard = ActionGuard(curr_foto.sessions)
         sessions_by_id = {s.id: s for s in curr_foto.sessions}

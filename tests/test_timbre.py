@@ -3027,6 +3027,8 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(r1.status, "state_error")
             self.assertEqual(len(notifier.messages), 1)
+            self.assertIn("está dañado", notifier.messages[0])
+            self.assertNotIn("Neon", notifier.messages[0])
             self.assertEqual(state_path.read_text(encoding="utf-8"), "{truncated")
 
             # Tick 2 on identical corrupt file must NOT spam Telegram
@@ -3182,6 +3184,130 @@ def _turn(
     if error is not None:
         turn["errorMessage"] = error
     return turn
+
+
+    def _nonstandard_world(self, activity: str) -> FakeAoWorld:
+        t0 = _utc(2026, 11, 23, 20, 30, 0)
+        return FakeAoWorld(
+            projects=[{"id": "proj-a", "repo": None}],
+            sessions=[
+                _make_ao_session_json(
+                    session_id="orch-a",
+                    project_id="proj-a",
+                    role="orchestrator",
+                    activity=activity,
+                    last_activity_at=t0 - timedelta(minutes=5),
+                ),
+                _make_ao_session_json(
+                    session_id="w-a",
+                    project_id="proj-a",
+                    role="worker",
+                    activity="idle",
+                    last_activity_at=t0 - timedelta(minutes=3),
+                ),
+            ],
+        )
+
+    def test_waiting_input_orchestrator_is_not_woken_and_alerts_david_once(self) -> None:
+        t0 = _utc(2026, 11, 23, 20, 30, 0)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = self._nonstandard_world("waiting_input")
+            notifier = FakeNotifier()
+
+            def tick(at: datetime):
+                return run_tick(
+                    state_dir=state_dir,
+                    machine="Gon-PC",
+                    runner=world,
+                    notifier=notifier,
+                    ao_bin="ao",
+                    gh_bin="gh",
+                    now=lambda: at,
+                )
+
+            r1 = tick(t0)
+            self.assertEqual(r1.status, "ok")
+            self.assertEqual(world.send_calls, [])
+            self.assertEqual(len(notifier.messages), 1)
+            self.assertIn("esperando a una persona", notifier.messages[0])
+            self.assertIn("orch-a", notifier.messages[0])
+            self.assertIn("proj-a", notifier.messages[0])
+            events = [a["event"] for a in r1.actions]
+            self.assertIn("nonstandard_session_activity", events)
+            self.assertIn("deferred_nonstandard_activity", events)
+
+            tick(t0 + timedelta(seconds=60))
+            self.assertEqual(world.send_calls, [])
+            self.assertEqual(len(notifier.messages), 1)
+
+    def test_unknown_activity_alerts_david_once_and_does_not_wake(self) -> None:
+        t0 = _utc(2026, 11, 23, 20, 30, 0)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = self._nonstandard_world("paused")
+            notifier = FakeNotifier()
+
+            def tick(at: datetime):
+                return run_tick(
+                    state_dir=state_dir,
+                    machine="Gon-PC",
+                    runner=world,
+                    notifier=notifier,
+                    ao_bin="ao",
+                    gh_bin="gh",
+                    now=lambda: at,
+                )
+
+            tick(t0)
+            self.assertEqual(world.send_calls, [])
+            self.assertEqual(len(notifier.messages), 1)
+            self.assertIn("no conoce (paused)", notifier.messages[0])
+
+            tick(t0 + timedelta(seconds=60))
+            self.assertEqual(len(notifier.messages), 1)
+
+    def test_contract_alert_names_machine_project_and_session_in_plain_spanish(self) -> None:
+        t0 = _utc(2026, 11, 23, 20, 30, 0)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-a", "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0 - timedelta(minutes=5),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-a",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t0 - timedelta(minutes=3),
+                    ),
+                ],
+                turns_by_session={"w-a": [{"state": "completed"}]},
+            )
+            notifier = FakeNotifier()
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: t0,
+            )
+            self.assertEqual(report.status, "cli_contract_error")
+            self.assertEqual(len(notifier.messages), 1)
+            message = notifier.messages[0]
+            self.assertIn("Contrato roto", message)
+            self.assertIn("Proyecto: proj-a", message)
+            self.assertIn("Sesión: w-a", message)
+            self.assertNotIn("Neon", message)
 
 
 class TestQuotaWakeAndReplay(unittest.TestCase):
