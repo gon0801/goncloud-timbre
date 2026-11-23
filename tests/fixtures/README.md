@@ -10,9 +10,11 @@ Copias derivadas de la respuesta real de Agent Orchestrator 0.15.3 el
   Devuelve 294 entradas y **sí** trae `turns`, con los dos turnos reales.
 
 Los campos de texto, comandos, contenido de herramientas, rutas, URLs y
-nombres de sesión están redactados, y `entries` se recortó a las tres primeras
-entradas para no arrastrar el transcript completo al repositorio. La
-estructura de la respuesta, los metadatos no sensibles, el recuento de
-`returned` y los turnos son los reales. Sirven para probar que un transcript
-sin `turns` no tumba el tick y que el reintento con una ventana mayor encuentra
-el turno.
+nombres de personas están redactados, pero los contenedores (`content`,
+`input`, `locations`, y el resto de listas y objetos) conservan su tipo real.
+Solo se redactan sus hojas. Los identificadores de sesión y proyecto se
+conservan para que el fixture sea trazable al caso real. `entries` se recortó a
+las tres primeras entradas para no arrastrar el transcript completo al
+repositorio. La estructura de la respuesta, el recuento de `returned` y los
+turnos son los reales. Sirven para probar que un transcript sin `turns` no
+tumba el tick y que el reintento con una ventana mayor encuentra el turno.

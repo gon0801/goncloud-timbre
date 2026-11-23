@@ -267,7 +267,7 @@
     "revision": 0,
     "sequence": 1181,
     "status": "completed",
-    "summary": "Claimed a pull request"
+    "summary": "(redacted)"
    },
    {
     "activityKind": "reasoning",
@@ -281,7 +281,7 @@
     "revision": 267,
     "sequence": 1182,
     "status": "completed",
-    "summary": "Reasoning",
+    "summary": "(redacted)",
     "truncations": [
      {
       "field": "detail.text",

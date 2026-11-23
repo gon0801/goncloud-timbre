@@ -179,7 +179,7 @@
     "revision": 7,
     "sequence": 1444,
     "status": "running",
-    "summary": "Reasoning",
+    "summary": "(redacted)",
     "truncations": [
      {
       "field": "detail.text",
@@ -206,10 +206,25 @@
     "createdAt": "2026-11-23T18:18:07Z",
     "detail": {
      "command": "(redacted)",
-     "content": "(redacted)",
+     "content": [
+      {
+       "content": {
+        "text": "(redacted)",
+        "type": "text"
+       },
+       "type": "content"
+      }
+     ],
      "exitCode": 0,
-     "input": "(redacted)",
-     "locations": "(redacted)",
+     "input": {
+      "command": "(redacted)",
+      "cwd": "(redacted)"
+     },
+     "locations": [
+      {
+       "path": "(redacted)"
+      }
+     ],
      "output": "(redacted)",
      "protocol": "acp",
      "rawCommand": "(redacted)",
