@@ -1454,6 +1454,9 @@ def run_tick(
             keys = tuple(hecho.fact_key for hecho in notice.facts)
             if recovery_cid is not None:
                 cid = recovery_cid
+                covered = tuple(
+                    state.sent_keys.get(keys[0], {}).get("covered") or keys
+                )
                 argv = guard.build_ao_send_argv(
                     resolved_ao,
                     orch.id,
@@ -1478,7 +1481,7 @@ def run_tick(
 
                 res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
                 if res.returncode == 0:
-                    for key in keys:
+                    for key in covered:
                         state.sent_keys[key] = {
                             "status": "sent",
                             "updated_at": captured_str,
@@ -1627,6 +1630,7 @@ def run_tick(
                     "updated_at": captured_str,
                     "client_message_id": cid,
                     "orch_id": orch.id,
+                    "covered": list(keys),
                 }
             state.save(state_path)
 
