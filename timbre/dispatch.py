@@ -963,6 +963,7 @@ def _retry_pending_david_alerts(
     skip_kinds: frozenset[str] = frozenset(),
     only_kinds: frozenset[str] | None = None,
     blocked_pids: frozenset[str] = frozenset(),
+    silenced_pids: frozenset[str] = frozenset(),
 ) -> bool:
     """Retry queued David alerts, optionally split by kind and quota-blocked project."""
     if config.dry_run or not state.pending_david_alerts:
@@ -996,6 +997,18 @@ def _retry_pending_david_alerts(
                 {
                     "ts": format_utc_timestamp(now_dt),
                     "event": "david_alert_dropped_quota_wait",
+                    "fact_key": fk,
+                    "project_id": item_pid,
+                    "kind": kind,
+                }
+            )
+            continue
+        if isinstance(item_pid, str) and item_pid in silenced_pids:
+            changed = True
+            record_event(
+                {
+                    "ts": format_utc_timestamp(now_dt),
+                    "event": "david_alert_dropped_silenced",
                     "fact_key": fk,
                     "project_id": item_pid,
                     "kind": kind,
@@ -1150,6 +1163,7 @@ def run_tick(
             config=config,
             record_event=record_event,
             skip_kinds=frozenset({"F5_stalled_2h"}),
+            silenced_pids=frozenset(silence.entries),
         )
 
         # 2. Read current Foto
@@ -1293,6 +1307,7 @@ def run_tick(
             record_event=record_event,
             only_kinds=frozenset({"F5_stalled_2h"}),
             blocked_pids=frozenset(blocked_pids),
+            silenced_pids=frozenset(silence.entries),
         )
 
         # 4. Wake confirmation: only a turn that started after the notice and completed

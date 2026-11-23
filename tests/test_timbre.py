@@ -3390,6 +3390,36 @@ class TestDispatchFlows(unittest.TestCase):
             tick(t0 + timedelta(seconds=120))
             self.assertEqual(len(notifier.messages), 2)
 
+    def test_silencing_after_a_failed_alert_stops_the_retry(self) -> None:
+        t0 = _utc(2026, 11, 23, 20, 30, 0)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = self._nonstandard_world("waiting_input")
+            notifier = FakeNotifier(ok=False)
+
+            def tick(at: datetime):
+                return run_tick(
+                    state_dir=state_dir,
+                    machine="Gon-PC",
+                    runner=world,
+                    notifier=notifier,
+                    ao_bin="ao",
+                    gh_bin="gh",
+                    now=lambda: at,
+                )
+
+            tick(t0)
+            self.assertEqual(len(notifier.messages), 1)
+
+            SilenceStore(
+                entries={"proj-a": {"reason": "test", "since": "2026-11-23T20:35:00Z"}}
+            ).save(state_dir / "silence.json")
+            notifier.ok = True
+            tick(t0 + timedelta(seconds=60))
+            self.assertEqual(len(notifier.messages), 1)
+            tick(t0 + timedelta(seconds=120))
+            self.assertEqual(len(notifier.messages), 1)
+
     def test_silenced_project_gets_no_activity_alert(self) -> None:
         t0 = _utc(2026, 11, 23, 20, 30, 0)
         with tempfile.TemporaryDirectory() as td:

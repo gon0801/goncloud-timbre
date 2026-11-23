@@ -620,6 +620,7 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
 
     finished: list[TurnSnapshot] = []
     unknown_positions: list[datetime] = []
+    unorderable_unknown = False
     for item in raw_turns:
         if not isinstance(item, dict):
             return "turn item is not an object"
@@ -633,7 +634,9 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
                 try:
                     unknown_positions.append(parse_utc_timestamp(unknown_raw))
                 except ValueError:
-                    pass
+                    unorderable_unknown = True
+            else:
+                unorderable_unknown = True
             continue
         if state not in _FINISHED_TURN_STATES:
             continue
@@ -665,6 +668,8 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
         )
 
     if not finished:
+        return None
+    if unorderable_unknown:
         return None
     newest = max(finished, key=lambda turn: (turn.started_at, turn.id))
     if unknown_positions and max(unknown_positions) >= newest.started_at:
@@ -923,6 +928,7 @@ def read_foto(
                 ao_version=ao_version,
                 command=proj_get_cmd,
                 detail="project object 'repo' must be string or null",
+                project_id=project_id,
             )
 
         github_repo = parse_github_repo(repo_raw)
