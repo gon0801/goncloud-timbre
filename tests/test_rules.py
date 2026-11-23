@@ -148,6 +148,38 @@ class TestMergeManagedBlock(unittest.TestCase):
         self.assertEqual(replaced, f"{BLOCK_BEGIN}\nSolo Timbre\n{BLOCK_END}")
         self.assertEqual(merge_managed_block(replaced, "Solo Timbre", replace_all=True), replaced)
 
+    def test_merge_managed_block_rejects_malformed_markers_unless_replace_all(self) -> None:
+        unclosed = f"{BLOCK_BEGIN}\nstale\nCRITICAL RULE"
+        orphan_end = f"CRITICAL RULE\n{BLOCK_END}"
+        reversed_markers = f"{BLOCK_END}\nfoo\n{BLOCK_BEGIN}"
+        duplicated = (
+            f"{BLOCK_BEGIN}\nfirst\n{BLOCK_END}\nmiddle\n{BLOCK_BEGIN}\nsecond\n{BLOCK_END}"
+        )
+
+        for label, bad_text in (
+            ("unclosed_begin", unclosed),
+            ("orphan_end", orphan_end),
+            ("reversed_markers", reversed_markers),
+            ("duplicated_markers", duplicated),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError):
+                    merge_managed_block(bad_text, "Reglas limpias")
+
+        expected_clean = f"{BLOCK_BEGIN}\nReglas limpias\n{BLOCK_END}"
+        self.assertEqual(
+            merge_managed_block(unclosed, "Reglas limpias", replace_all=True),
+            expected_clean,
+        )
+        self.assertEqual(
+            merge_managed_block(reversed_markers, "Reglas limpias", replace_all=True),
+            expected_clean,
+        )
+        self.assertEqual(
+            merge_managed_block(duplicated, "Reglas limpias", replace_all=True),
+            expected_clean,
+        )
+
 
 class TestLoadRulesBundle(unittest.TestCase):
     def test_loads_real_versioned_rules_with_required_directives(self) -> None:
@@ -317,6 +349,52 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         self.assertNotIn("--config-json", res.argv)
         self.assertNotIn("--clear", res.argv)
         self.assertFalse(any("set-config" in c for c in runner.calls))
+
+    def test_rules_check_and_sync_treat_crlf_as_in_sync(self) -> None:
+        bundle = load_rules_bundle()
+        orch_crlf = merge_managed_block("Custom orch.", bundle.orchestrator_rules).replace(
+            "\n", "\r\n"
+        )
+        agent_crlf = merge_managed_block("Custom worker.", bundle.agent_rules).replace(
+            "\n", "\r\n"
+        )
+        runner = FakeProjectRunner(
+            project_id="proj-win",
+            orchestrator_rules=orch_crlf,
+            agent_rules=agent_crlf,
+        )
+
+        checked = check_project_rules("proj-win", runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(checked, RulesCheckResult)
+        assert isinstance(checked, RulesCheckResult)
+        self.assertTrue(checked.in_sync)
+        self.assertTrue(checked.orchestrator_in_sync)
+        self.assertTrue(checked.agent_in_sync)
+        self.assertEqual(checked.orchestrator_hash, checked.expected_orchestrator_hash)
+        self.assertEqual(checked.agent_hash, checked.expected_agent_hash)
+
+        synced = sync_project_rules("proj-win", runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(synced, RulesSyncResult)
+        assert isinstance(synced, RulesSyncResult)
+        self.assertFalse(synced.changed)
+        self.assertFalse(any("set-config" in c for c in runner.calls))
+
+    def test_rules_status_contract_drift_returns_cli_contract_error(self) -> None:
+        drift_runner = FakeProjectRunner(
+            project_id="proj-drift",
+            status_result=CmdResult(
+                returncode=1, stdout="", stderr="Error: unknown flag: --json\n"
+            ),
+        )
+        checked = check_project_rules("proj-drift", runner=drift_runner, ao_bin="/bin/ao")
+        self.assertIsInstance(checked, CliContractError)
+        assert isinstance(checked, CliContractError)
+        self.assertEqual(checked.command, "ao status --json")
+
+        synced = sync_project_rules("proj-drift", runner=drift_runner, ao_bin="/bin/ao")
+        self.assertIsInstance(synced, CliContractError)
+        assert isinstance(synced, CliContractError)
+        self.assertEqual(synced.command, "ao status --json")
 
 
 class TestRulesCli(unittest.TestCase):
