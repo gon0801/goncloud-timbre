@@ -1602,6 +1602,186 @@ class TestReadFoto(unittest.TestCase):
                     [("orbit-temporada-01", "F4_orch_terminated")],
                 )
 
+    def test_standalone_projectless_session_is_skipped_without_blinding_projects(self) -> None:
+        runner = FakeRunner(
+            {
+                ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                ("/bin/ao", "--version"): _ao_version_ok(),
+                ("/bin/ao", "project", "ls", "--json"): _ok(
+                    {"projects": [{"id": "proj-flex", "name": "Flex"}]}
+                ),
+                ("/bin/ao", "project", "get", "proj-flex", "--json"): _ok(
+                    {
+                        "status": "ok",
+                        "project": {
+                            "id": "proj-flex",
+                            "repo": "git@github.com:gon0801/goncloud-flex.git",
+                        },
+                    }
+                ),
+                ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                    {
+                        "data": [
+                            {
+                                "id": "standalone-1",
+                                "projectId": "",
+                                "role": "worker",
+                                "displayName": "Revisor Opus: Flex gemelos (solo lectura)",
+                                "status": "idle",
+                                "activity": "idle",
+                                "harness": "claude-code",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-23T01:25:30.5994993Z",
+                                "createdAt": "2026-11-23T01:07:18.3635676Z",
+                                "updatedAt": "2026-11-23T01:25:30.5994993Z",
+                            },
+                            {
+                                "id": "proj-flex-1",
+                                "projectId": "proj-flex",
+                                "role": "orchestrator",
+                                "status": "idle",
+                                "activity": "idle",
+                                "prs": [],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-23T01:20:00Z",
+                                "updatedAt": "2026-11-23T01:20:00Z",
+                            },
+                            {
+                                "id": "proj-flex-2",
+                                "projectId": "proj-flex",
+                                "role": "worker",
+                                "status": "working",
+                                "activity": "active",
+                                "prs": [{"number": 42}],
+                                "isTerminated": False,
+                                "lastActivityAt": "2026-11-23T01:24:00Z",
+                                "updatedAt": "2026-11-23T01:24:00Z",
+                            },
+                        ]
+                    }
+                ),
+                ("/bin/ao", "review", "ls", "proj-flex-2", "--json"): _ok(
+                    {
+                        "reviewerHandleId": "",
+                        "reviews": [
+                            {
+                                "prNumber": 42,
+                                "targetSha": "abc12345",
+                                "status": "complete",
+                                "latestRun": {
+                                    "id": "run-42-a",
+                                    "sessionId": "proj-flex-2",
+                                    "targetSha": "abc12345",
+                                    "status": "complete",
+                                    "verdict": "approved",
+                                    "createdAt": "2026-11-23T01:23:00Z",
+                                },
+                            }
+                        ],
+                    }
+                ),
+                (
+                    "/bin/gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "gon0801/goncloud-flex",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,state,headRefOid,updatedAt,statusCheckRollup",
+                ): _ok(
+                    [
+                        {
+                            "number": 42,
+                            "state": "OPEN",
+                            "headRefOid": "abc12345",
+                            "updatedAt": "2026-11-23T01:22:00Z",
+                            "statusCheckRollup": [],
+                        }
+                    ]
+                ),
+            }
+        )
+
+        outcome = read_foto(machine="gon-pc", runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        foto = outcome.foto
+        self.assertEqual([s.id for s in foto.sessions], ["proj-flex-1", "proj-flex-2"])
+
+        review_calls = [c for c in runner.calls if len(c) > 2 and c[1] == "review"]
+        self.assertEqual(review_calls, [("/bin/ao", "review", "ls", "proj-flex-2", "--json")])
+        self.assertEqual(len(foto.reviews), 1)
+        self.assertEqual(foto.reviews[0].pr_number, 42)
+        self.assertEqual([(pr.project_id, pr.number) for pr in foto.open_prs], [("proj-flex", 42)])
+        self.assertEqual(Foto.from_dict(foto.to_dict()), foto)
+
+    def test_project_id_contract_drift_and_malformed_standalone_fail_closed(self) -> None:
+        base_session: dict[str, object] = {
+            "id": "standalone-1",
+            "projectId": "",
+            "role": "worker",
+            "status": "idle",
+            "activity": "idle",
+            "prs": [],
+            "isTerminated": False,
+            "lastActivityAt": "2026-11-23T01:25:30.5994993Z",
+            "updatedAt": "2026-11-23T01:25:30.5994993Z",
+        }
+
+        invalid_cases: list[tuple[str, dict[str, object]]] = [
+            ("missing_projectId", {k: v for k, v in base_session.items() if k != "projectId"}),
+            ("null_projectId", {**base_session, "projectId": None}),
+            ("int_projectId", {**base_session, "projectId": 123}),
+            ("bool_projectId", {**base_session, "projectId": False}),
+            ("whitespace_projectId", {**base_session, "projectId": "   "}),
+            ("leading_dash_projectId", {**base_session, "projectId": "-bad"}),
+            ("bare_empty_projectId_object", {"projectId": ""}),
+            ("standalone_leading_dash_id", {**base_session, "id": "-standalone"}),
+            ("standalone_whitespace_id", {**base_session, "id": "   "}),
+            ("standalone_invalid_role", {**base_session, "role": "unknown"}),
+            ("standalone_invalid_activity", {**base_session, "activity": "paused"}),
+            ("standalone_invalid_timestamp", {**base_session, "lastActivityAt": "not-a-date"}),
+            ("standalone_invalid_prs", {**base_session, "prs": "not-a-list"}),
+        ]
+        for missing_field in (
+            "id",
+            "role",
+            "status",
+            "activity",
+            "lastActivityAt",
+            "updatedAt",
+            "isTerminated",
+        ):
+            invalid_cases.append(
+                (
+                    f"standalone_missing_{missing_field}",
+                    {k: v for k, v in base_session.items() if k != missing_field},
+                )
+            )
+
+        for label, bad_item in invalid_cases:
+            with self.subTest(case=label):
+                runner = FakeRunner(
+                    {
+                        ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                        ("/bin/ao", "--version"): _ao_version_ok(),
+                        ("/bin/ao", "project", "ls", "--json"): _ok({"projects": []}),
+                        ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                            {"data": [bad_item]}
+                        ),
+                    }
+                )
+                outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+                self.assertIsInstance(outcome, CliContractError)
+                assert isinstance(outcome, CliContractError)
+                self.assertEqual(outcome.ao_version, "0.15.3")
+                self.assertEqual(
+                    outcome.command, "ao session ls -a --include-terminated --json"
+                )
+
 
 class TestCliExitCodes(unittest.TestCase):
     def test_cli_exit_code_0_json_and_human(self) -> None:
