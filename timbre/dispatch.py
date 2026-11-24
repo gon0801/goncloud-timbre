@@ -1002,6 +1002,8 @@ def _merge_last_foto(
         open_prs=tuple(merged_prs),
         gh_errors=curr_foto.gh_errors,
         failed_gh_repos=curr_foto.failed_gh_repos,
+        pending_reports=curr_foto.pending_reports,
+        reports_error=curr_foto.reports_error,
     )
 
 
@@ -1468,6 +1470,17 @@ def run_tick(
         captured_str = format_utc_timestamp(captured_at)
         state.cleanup(captured_at)
 
+        if curr_foto.reports_error:
+            # A read that fails leaves F8 blind. Say it instead of pretending the
+            # coordinator has no report waiting.
+            record_event(
+                {
+                    "ts": captured_str,
+                    "event": "reports_unreadable",
+                    "detail": curr_foto.reports_error,
+                }
+            )
+
         for session in curr_foto.sessions:
             if session.is_terminated or session.activity not in ("waiting_input", "unknown"):
                 continue
@@ -1717,6 +1730,34 @@ def run_tick(
                 )
             pending_hechos.append(hecho)
 
+        # A notice already going out for this worker tells the coordinator to read the
+        # same transcript. It covers the report only while that notice is unsent, and
+        # it carries the report's key so the report never sounds again on its own.
+        covered_f8: dict[str, list[str]] = {}
+        covered_sessions = {
+            hecho.session_id
+            for hecho in pending_hechos
+            if hecho.kind in ("F1_worker_idle", "F6_worker_hung", "F7_turn_cut")
+            and hecho.session_id is not None
+        }
+        if covered_sessions:
+            kept_hechos: list[Hecho] = []
+            for hecho in pending_hechos:
+                if hecho.kind == "F8_worker_report" and hecho.session_id in covered_sessions:
+                    covered_f8.setdefault(hecho.session_id, []).append(hecho.fact_key)
+                    record_event(
+                        {
+                            "ts": captured_str,
+                            "event": "f8_covered_by_notice",
+                            "project_id": hecho.project_id,
+                            "kind": hecho.kind,
+                            "fact_key": hecho.fact_key,
+                        }
+                    )
+                    continue
+                kept_hechos.append(hecho)
+            pending_hechos = kept_hechos
+
         for notice, recovery_cid in _plan_notices(pending_hechos, recovery_cids):
             pid = notice.project_id
             kind_label = notice.kind_label
@@ -1865,6 +1906,12 @@ def run_tick(
                 continue
 
             keys = tuple(hecho.fact_key for hecho in notice.facts)
+            keys += tuple(
+                key
+                for hecho in notice.facts
+                if hecho.kind in ("F1_worker_idle", "F6_worker_hung", "F7_turn_cut")
+                for key in covered_f8.get(hecho.session_id or "", ())
+            )
             if recovery_cid is not None:
                 cid = recovery_cid
                 covered = tuple(

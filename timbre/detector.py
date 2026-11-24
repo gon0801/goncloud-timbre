@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 from timbre.models import (
     MAX_NOTICE_LEN,
+    QUIET_REPORT_STATES,
     DetectorConfig,
     Foto,
     Hecho,
+    PendingReport,
     SessionSnapshot,
     TurnSnapshot,
     format_utc_timestamp,
@@ -32,6 +35,11 @@ _F6_ACTION = (
 _F7_ACTION = (
     "Revisa qué alcanzó a hacer: ao session get {session} --transcript 20. "
     "Si el trabajo quedó a medias, reanúdalo con ao send o reinícialo sin cambiar de modelo."
+)
+
+_F8_ACTION = (
+    "Lee el último reporte: ao session get {session} --transcript 20. "
+    "Compáralo con el estado actual y sigue el plan desde ahí."
 )
 
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
@@ -111,6 +119,57 @@ def _hung_summary(
     else:
         viewed = collapsed[:budget] or "sin detalle"
     return f"{head}{viewed}{tail}"
+
+
+def _report_summary(
+    project_id: str,
+    session_id: str,
+    reports: tuple[PendingReport, ...],
+) -> str:
+    """Build the F8 notice, keeping the action whole under the message cap."""
+    newest = max(reports, key=lambda report: (report.created_at, report.id))
+    when = format_utc_timestamp(newest.created_at.replace(microsecond=0))
+    if len(reports) == 1:
+        head = f"{session_id} dejó un reporte sin entregar ({when}). "
+    else:
+        head = (
+            f"{session_id} dejó {len(reports)} reportes sin entregar "
+            f"(el último {when}). "
+        )
+    action = _F8_ACTION.format(session=session_id)
+    prefix = f"[TIMBRE] F8_worker_report ({project_id}): "
+    budget = MAX_NOTICE_LEN - len(prefix) - len(action)
+    if len(head) > budget:
+        head = head[: max(budget, 0)]
+    return f"{head}{action}"
+
+
+def _coordinator_seen_at(orch: SessionSnapshot) -> datetime:
+    """The moment up to which the coordinator could already have the report.
+
+    A turn carries whatever existed when it began, so the boundary is the newest
+    turn's start, not `last_activity_at`: that one moves to the turn's *end*, which
+    would swallow a report written while the coordinator was already working.
+    """
+    starts = [
+        turn.started_at for turn in (orch.last_turn, orch.open_turn) if turn is not None
+    ]
+    return max(starts) if starts else orch.last_activity_at
+
+
+def _unseen_reports(
+    reports: Sequence[PendingReport],
+    seen_at: datetime,
+    captured_at: datetime,
+) -> tuple[PendingReport, ...]:
+    """Return the reports the coordinator has had no turn for yet."""
+    return tuple(
+        report
+        for report in reports
+        if report.state not in QUIET_REPORT_STATES
+        and report.created_at > seen_at
+        and report.created_at <= captured_at
+    )
 
 
 def _cut_turn(
@@ -382,6 +441,42 @@ def detect_with_held(
                             session_id=session.id,
                         )
                     )
+                    flagged_sessions.add(session.id)
+
+        # F8: a report the worker left behind that AO never handed to the coordinator.
+        # F1's boundary is AO's turn timestamps, and a report written outside a turn
+        # never moves them. A notice for this worker in the same tick (F1, F6, F7)
+        # already sends the coordinator to the same transcript, so the dispatcher
+        # drops this one; it only does so while that notice is still unsent.
+        reports_by_session: dict[str, list[PendingReport]] = {}
+        for report in curr_foto.pending_reports:
+            if report.project_id == pid:
+                reports_by_session.setdefault(report.session_id, []).append(report)
+        seen_at = _coordinator_seen_at(orch)
+        for session in project_sessions:
+            if session.role != "worker":
+                continue
+            unseen = _unseen_reports(
+                reports_by_session.get(session.id, ()),
+                seen_at,
+                curr_foto.captured_at,
+            )
+            if not unseen:
+                continue
+            newest = max(unseen, key=lambda report: (report.created_at, report.id))
+            emitted.append(
+                Hecho(
+                    kind="F8_worker_report",
+                    project_id=pid,
+                    target="orchestrator",
+                    orchestrator_id=orch.id,
+                    fact_key=f"f8:{pid}:{session.id}:{newest.id}",
+                    detected_at=curr_foto.captured_at,
+                    summary=_report_summary(pid, session.id, unseen),
+                    session_id=session.id,
+                    event_at=newest.created_at,
+                )
+            )
 
         open_prs = {
             pr.number: pr

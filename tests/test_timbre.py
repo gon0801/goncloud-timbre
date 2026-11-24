@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,60 @@ def _f1_summary(session: str, idle_seconds: int) -> str:
         "reportar al acabar (no esperes sin turno). "
         "Si llegan reportes viejos, compáralos con el estado actual."
     )
+
+
+_REPORTS_SCHEMA = """
+CREATE TABLE reports (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL,
+    delivery_state TEXT NOT NULL DEFAULT 'pending',
+    available_at TIMESTAMP NOT NULL,
+    settlement_deadline TIMESTAMP,
+    repeat_count INTEGER NOT NULL DEFAULT 1,
+    claim_token TEXT NOT NULL DEFAULT '',
+    claimed_at TIMESTAMP,
+    delivery_attempts INTEGER NOT NULL DEFAULT 0,
+    acknowledged_at TIMESTAMP,
+    last_error TEXT NOT NULL DEFAULT '',
+    delivery_batch_id TEXT NOT NULL DEFAULT ''
+)
+"""
+
+
+def _write_reports_db(
+    path: Path,
+    rows: list[tuple[str, str, str, str, str, str]],
+    *,
+    schema: str = _REPORTS_SCHEMA,
+) -> None:
+    """Create an ao.db-shaped file holding the given reports, as AO stores them."""
+    conn = sqlite3.connect(path)
+    try:
+        if schema:
+            conn.execute(schema)
+        for report_id, session_id, project_id, state, created_at, delivery_state in rows:
+            conn.execute(
+                "INSERT INTO reports (id, session_id, project_id, state, note,"
+                " created_at, available_at, delivery_state) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    report_id,
+                    session_id,
+                    project_id,
+                    state,
+                    "nota de prueba",
+                    created_at,
+                    created_at,
+                    delivery_state,
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _make_ao_session_json(
@@ -130,6 +185,7 @@ class FakeAoWorld:
         on_send: Any = None,
         turns_by_session: dict[str, list[dict[str, Any]]] | None = None,
         transcripts_by_session: dict[str, dict[str, Any]] | None = None,
+        data_dir: str | None = None,
     ) -> None:
         self.ao_version = ao_version
         self.daemon_offline = daemon_offline
@@ -144,6 +200,7 @@ class FakeAoWorld:
         self.on_send = on_send
         self.turns_by_session = turns_by_session or {}
         self.transcripts_by_session = transcripts_by_session or {}
+        self.data_dir = data_dir
         self.send_calls: list[list[str]] = []
         self.all_calls: list[list[str]] = []
 
@@ -167,7 +224,10 @@ class FakeAoWorld:
                 return CmdResult(1, "", "connection refused: daemon is not running")
             if self.contract_error_on == "status":
                 return CmdResult(0, "{not valid json", "")
-            return CmdResult(0, json.dumps({"state": "ready"}), "")
+            status: dict[str, Any] = {"state": "ready"}
+            if self.data_dir is not None:
+                status["dataDir"] = self.data_dir
+            return CmdResult(0, json.dumps(status), "")
 
         if args == ["project", "ls", "--json"]:
             if self.contract_error_on == "project_ls":
@@ -4294,6 +4354,455 @@ class TestTheFalseSilenceOf20261124(unittest.TestCase):
             self.assertIn("empezó el turno 2026-11-24T13:01:55Z", message)
             self.assertLessEqual(len(message), 400)
 
+
+
+class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
+    """2026-11-24 17:44Z: two `needs_input` reports left nothing the timbre could see.
+
+    Worker `goncloud-orbit-40` finished its only turn at 17:14:45.362816Z and kept
+    working outside it; `ao.db` kept three reports pending (17:17:28, 17:42:32,
+    17:44:15). The coordinator `goncloud-orbit-39` answered at 17:17:18Z and went
+    idle. F1 compares AO's turn timestamps, so nothing fired until Hermes woke the
+    coordinator by hand at 18:26Z: 42 minutes with the report already written.
+    """
+
+    PROJECT = "goncloud-orbit"
+    ORCH = "goncloud-orbit-39"
+    WORKER = "goncloud-orbit-40"
+    REPORTS = [
+        (
+            "rpt_d8945793-0495-4cee-80da-fbf796a932f5",
+            "goncloud-orbit-40",
+            "goncloud-orbit",
+            "needs_input",
+            "2026-11-24 17:17:28.5892081 +0000 UTC",
+            "pending",
+        ),
+        (
+            "rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64",
+            "goncloud-orbit-40",
+            "goncloud-orbit",
+            "needs_input",
+            "2026-11-24 17:42:32.575454 +0000 UTC",
+            "pending",
+        ),
+        (
+            "rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b",
+            "goncloud-orbit-40",
+            "goncloud-orbit",
+            "needs_input",
+            "2026-11-24 17:44:15.6168078 +0000 UTC",
+            "pending",
+        ),
+    ]
+
+    def _world(
+        self,
+        data_dir: Path,
+        *,
+        orch_activity: str = "idle",
+        orch_last_at: datetime | None = None,
+        worker_activity: str = "idle",
+        worker_last_at: datetime | None = None,
+    ) -> FakeAoWorld:
+        return FakeAoWorld(
+            ao_version="0.15.3",
+            projects=[{"id": self.PROJECT, "repo": None}],
+            sessions=[
+                _make_ao_session_json(
+                    session_id=self.ORCH,
+                    project_id=self.PROJECT,
+                    role="orchestrator",
+                    activity=orch_activity,
+                    last_activity_at=orch_last_at or _utc(2026, 11, 24, 17, 17, 18),
+                ),
+                _make_ao_session_json(
+                    session_id=self.WORKER,
+                    project_id=self.PROJECT,
+                    role="worker",
+                    activity=worker_activity,
+                    last_activity_at=worker_last_at or _utc(2026, 11, 24, 17, 14, 45),
+                ),
+            ],
+            data_dir=str(data_dir),
+        )
+
+    def test_the_real_1744_photo_wakes_the_coordinator_once(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(ao_dir / "ao.db", self.REPORTS)
+            state_dir = Path(td) / "state"
+            world = self._world(ao_dir)
+            notifier = FakeNotifier()
+
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 45, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            sent = world.send_calls[0]
+            self.assertEqual(sent[sent.index("--session") + 1], self.ORCH)
+            message = sent[sent.index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"), message)
+            self.assertIn(self.WORKER, message)
+            self.assertIn("3 reportes sin entregar", message)
+            self.assertIn("2026-11-24T17:44:15Z", message)
+            self.assertIn(f"ao session get {self.WORKER} --transcript 20", message)
+            self.assertLessEqual(len(message), 400)
+            self.assertEqual(notifier.messages, [])
+
+            second = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 46, 1),
+            )
+            self.assertEqual(second.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+
+    def test_after_the_coordinators_turn_the_same_reports_stay_quiet(self) -> None:
+        # 18:26Z: the coordinator ran a turn that finished at 18:28:23Z. The same
+        # pending reports are older than that turn, so the coordinator saw them.
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(ao_dir / "ao.db", self.REPORTS)
+            world = self._world(
+                ao_dir,
+                orch_last_at=_utc(2026, 11, 24, 18, 28, 23),
+                worker_last_at=_utc(2026, 11, 24, 18, 26, 24),
+            )
+            notifier = FakeNotifier()
+            report = run_tick(
+                state_dir=Path(td) / "state",
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 18, 29, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(world.send_calls, [])
+            self.assertEqual(notifier.messages, [])
+
+    def test_two_reports_in_one_tick_send_one_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(ao_dir / "ao.db", self.REPORTS[1:])
+            world = self._world(ao_dir)
+            report = run_tick(
+                state_dir=Path(td) / "state",
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 45, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertIn("2 reportes sin entregar", message)
+            self.assertIn("el último 2026-11-24T17:44:15Z", message)
+
+    def test_a_report_waiting_for_a_busy_coordinator_is_sent_when_it_goes_idle(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(ao_dir / "ao.db", self.REPORTS)
+            state_dir = Path(td) / "state"
+            busy = self._world(ao_dir, orch_activity="active")
+            run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=busy,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 45, 1),
+            )
+            self.assertEqual(busy.send_calls, [])
+
+            idle = self._world(ao_dir)
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=idle,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 46, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(idle.send_calls), 1)
+            message = idle.send_calls[0][idle.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"))
+
+    def test_a_new_turn_and_a_report_in_one_tick_send_one_notice(self) -> None:
+        # The worker ends a turn and leaves a report in the same tick: F1 already
+        # tells the coordinator to read that transcript, so one notice is enough.
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(
+                ao_dir / "ao.db",
+                [
+                    (
+                        "rpt_aaaaaaaa-0000-4000-8000-000000000001",
+                        "goncloud-orbit-40",
+                        "goncloud-orbit",
+                        "needs_input",
+                        "2026-11-24 17:41:05.000000 +0000 UTC",
+                        "pending",
+                    )
+                ],
+            )
+            world = self._world(
+                ao_dir,
+                worker_last_at=_utc(2026, 11, 24, 17, 41, 0),
+            )
+            report = run_tick(
+                state_dir=Path(td) / "state",
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 43, 30),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F1_worker_idle"), message)
+            self.assertIn(f"ao session get {self.WORKER} --transcript 20", message)
+
+    def test_a_report_written_while_the_coordinator_worked_is_still_sent_after(self) -> None:
+        # The coordinator's turn began at 17:44:00Z and the report landed at
+        # 17:44:15Z, inside it. Ending the turn must not count as having read it.
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(
+                ao_dir / "ao.db",
+                [
+                    (
+                        "rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b",
+                        "goncloud-orbit-40",
+                        "goncloud-orbit",
+                        "needs_input",
+                        "2026-11-24 17:44:15.6168078 +0000 UTC",
+                        "pending",
+                    )
+                ],
+            )
+            state_dir = Path(td) / "state"
+            busy = self._world(ao_dir, orch_activity="active")
+            busy.transcripts_by_session[self.ORCH] = {
+                "transcript": {
+                    "turns": [
+                        {
+                            "id": "turn-busy",
+                            "state": "running",
+                            "requestedAt": "2026-11-24T17:44:00Z",
+                            "startedAt": "2026-11-24T17:44:00Z",
+                        }
+                    ]
+                }
+            }
+            run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=busy,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 45, 1),
+            )
+            self.assertEqual(busy.send_calls, [])
+
+            done = self._world(ao_dir, orch_last_at=_utc(2026, 11, 24, 17, 46, 30))
+            done.transcripts_by_session[self.ORCH] = {
+                "transcript": {
+                    "turns": [
+                        {
+                            "id": "turn-busy",
+                            "state": "completed",
+                            "requestedAt": "2026-11-24T17:44:00Z",
+                            "startedAt": "2026-11-24T17:44:00Z",
+                            "completedAt": "2026-11-24T17:46:30Z",
+                        }
+                    ]
+                }
+            }
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=done,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 47, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(done.send_calls), 1)
+            message = done.send_calls[0][done.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"), message)
+
+    def test_a_report_arriving_after_an_already_sent_idle_notice_still_sounds(self) -> None:
+        # F1 was delivered at 17:42Z and the worker reported at 17:44:15Z. The idle
+        # notice is re-detected every tick and dropped as already sent; that must not
+        # swallow the report.
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            db_path = ao_dir / "ao.db"
+            _write_reports_db(db_path, [])
+            state_dir = Path(td) / "state"
+            world = self._world(ao_dir, worker_last_at=_utc(2026, 11, 24, 17, 40, 0))
+            run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 42, 1),
+            )
+            self.assertEqual(len(world.send_calls), 1)
+            first = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(first.startswith("[TIMBRE] F1_worker_idle"), first)
+
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "INSERT INTO reports (id, session_id, project_id, state, note, created_at,"
+                " available_at, delivery_state) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    "rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b",
+                    "goncloud-orbit-40",
+                    "goncloud-orbit",
+                    "needs_input",
+                    "nota de prueba",
+                    "2026-11-24 17:44:15.6168078 +0000 UTC",
+                    "2026-11-24 17:44:15.6168078 +0000 UTC",
+                    "pending",
+                ),
+            )
+            conn.commit()
+            conn.close()
+
+            later = self._world(ao_dir, worker_last_at=_utc(2026, 11, 24, 17, 40, 0))
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=later,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 45, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(later.send_calls), 1)
+            message = later.send_calls[0][later.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"), message)
+
+    def test_one_report_and_a_delivered_idle_notice_send_once_over_two_ticks(self) -> None:
+        # Tick 1 sends F1 and covers the report. With the coordinator still idle and
+        # no new turn, tick 2 must not send the same report again.
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(
+                ao_dir / "ao.db",
+                [
+                    (
+                        "rpt_aaaaaaaa-0000-4000-8000-000000000003",
+                        "goncloud-orbit-40",
+                        "goncloud-orbit",
+                        "needs_input",
+                        "2026-11-24 17:41:05.000000 +0000 UTC",
+                        "pending",
+                    )
+                ],
+            )
+            state_dir = Path(td) / "state"
+            first = self._world(ao_dir, worker_last_at=_utc(2026, 11, 24, 17, 41, 0))
+            run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=first,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 43, 30),
+            )
+            self.assertEqual(len(first.send_calls), 1)
+            message = first.send_calls[0][first.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F1_worker_idle"), message)
+
+            second = self._world(ao_dir, worker_last_at=_utc(2026, 11, 24, 17, 41, 0))
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=second,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 44, 30),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(second.send_calls, [])
+
+    def test_a_done_report_of_a_terminated_worker_still_sounds(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(
+                ao_dir / "ao.db",
+                [
+                    (
+                        "rpt_done-0000-4000-8000-0000000000002",
+                        "goncloud-orbit-40",
+                        "goncloud-orbit",
+                        "done",
+                        "2026-11-24 17:44:15.6168078 +0000 UTC",
+                        "pending",
+                    )
+                ],
+            )
+            world = FakeAoWorld(
+                ao_version="0.15.3",
+                projects=[{"id": self.PROJECT, "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id=self.ORCH,
+                        project_id=self.PROJECT,
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=_utc(2026, 11, 24, 17, 17, 18),
+                    ),
+                    _make_ao_session_json(
+                        session_id=self.WORKER,
+                        project_id=self.PROJECT,
+                        role="worker",
+                        activity="exited",
+                        status="merged",
+                        is_terminated=True,
+                        last_activity_at=_utc(2026, 11, 24, 17, 44, 20),
+                    ),
+                ],
+                data_dir=str(ao_dir),
+            )
+            report = run_tick(
+                state_dir=Path(td) / "state",
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 45, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"), message)
 
 
 class TestQuotaIncidentTransitions(unittest.TestCase):

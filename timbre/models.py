@@ -13,6 +13,10 @@ SCHEMA_VERSION = 1
 # Longest notice the dispatcher accepts in one `ao send`.
 MAX_NOTICE_LEN = 400
 
+# A checkpoint says "still going", not "read this now". Every other state, including
+# one AO adds later, is a report the coordinator has to see.
+QUIET_REPORT_STATES: frozenset[str] = frozenset({"checkpoint"})
+
 SessionRole = Literal["orchestrator", "worker"]
 ActivityState = Literal["active", "idle", "exited", "waiting_input", "unknown"]
 TurnState = Literal["completed", "failed", "running", "queued", "recovered"]
@@ -28,6 +32,7 @@ FactKind = Literal[
     "F5_stalled_2h",
     "F6_worker_hung",
     "F7_turn_cut",
+    "F8_worker_report",
     "Q_quota_back",
 ]
 FactTarget = Literal["orchestrator", "david"]
@@ -55,6 +60,7 @@ VALID_FACT_KINDS: frozenset[str] = frozenset(
         "F5_stalled_2h",
         "F6_worker_hung",
         "F7_turn_cut",
+        "F8_worker_report",
         "Q_quota_back",
     }
 )
@@ -208,6 +214,44 @@ class ProgressSnapshot:
             last_entry_at=parse_utc_timestamp(_require_str(data, "last_entry_at")),
             last_step=_require_str(data, "last_step"),
             turn_id=turn_id,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PendingReport:
+    """A report AO stored for a session and never handed to the orchestrator.
+
+    `ao report` writes a row, and every turn the timbre's own `ao send` creates
+    carries `origin=automation`. Measured 2026-11-24: three `needs_input` reports
+    for `goncloud-orbit-40` sat at `delivery_state=pending` with zero delivery
+    attempts, and the coordinator never received them. The row is the only trace of
+    a worker asking for attention outside its turn; `created_at` is what says the
+    coordinator has not had a turn since.
+    """
+
+    id: str
+    session_id: str
+    project_id: str
+    state: str
+    created_at: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "session_id": self.session_id,
+            "project_id": self.project_id,
+            "state": self.state,
+            "created_at": format_utc_timestamp(self.created_at),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> PendingReport:
+        return cls(
+            id=_require_str(data, "id"),
+            session_id=_require_str(data, "session_id"),
+            project_id=_require_str(data, "project_id"),
+            state=_require_str(data, "state"),
+            created_at=parse_utc_timestamp(_require_str(data, "created_at")),
         )
 
 
@@ -394,6 +438,8 @@ class Foto:
     open_prs: tuple[PrSnapshot, ...]
     gh_errors: tuple[str, ...] = ()
     failed_gh_repos: tuple[str, ...] = ()
+    pending_reports: tuple[PendingReport, ...] = ()
+    reports_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -407,6 +453,8 @@ class Foto:
             "open_prs": [pr.to_dict() for pr in self.open_prs],
             "gh_errors": list(self.gh_errors),
             "failed_gh_repos": list(self.failed_gh_repos),
+            "pending_reports": [r.to_dict() for r in self.pending_reports],
+            "reports_error": self.reports_error,
         }
 
     @classmethod
@@ -419,6 +467,8 @@ class Foto:
         raw_open_prs = data.get("open_prs")
         raw_gh_errors = data.get("gh_errors", [])
         raw_failed_gh_repos = data.get("failed_gh_repos", [])
+        raw_pending_reports = data.get("pending_reports", [])
+        raw_reports_error = data.get("reports_error")
 
         if not isinstance(raw_projects, list):
             raise ValueError("field 'projects' must be a list")
@@ -436,6 +486,10 @@ class Foto:
             not isinstance(repo, str) for repo in raw_failed_gh_repos
         ):
             raise ValueError("field 'failed_gh_repos' must be a list of strings")
+        if not isinstance(raw_pending_reports, list):
+            raise ValueError("field 'pending_reports' must be a list")
+        if raw_reports_error is not None and not isinstance(raw_reports_error, str):
+            raise ValueError("field 'reports_error' must be str or None")
 
         return cls(
             schema_version=_require_int(data, "schema_version"),
@@ -448,6 +502,10 @@ class Foto:
             open_prs=tuple(PrSnapshot.from_dict(pr) for pr in raw_open_prs),
             gh_errors=tuple(raw_gh_errors),
             failed_gh_repos=tuple(raw_failed_gh_repos),
+            pending_reports=tuple(
+                PendingReport.from_dict(r) for r in raw_pending_reports
+            ),
+            reports_error=raw_reports_error,
         )
 
 
