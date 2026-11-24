@@ -2236,6 +2236,72 @@ class TestTurnReading(unittest.TestCase):
             format_utc_timestamp(open_turn.started_at), "2026-11-24T00:02:08Z"
         )
 
+    def test_empty_entries_are_readable_but_null_ones_are_not(self) -> None:
+        cases = (
+            ([], True),
+            (None, False),
+        )
+        for entries, expected_readable in cases:
+            with self.subTest(entries=entries):
+                responses = self._base_responses({**self._session(), "activity": "active"})
+                transcript = {
+                    "turns": [
+                        {"id": "turn-1", "state": "running", "startedAt": "2026-11-24T00:02:08Z"}
+                    ]
+                }
+                transcript["entries"] = entries
+                responses[
+                    (
+                        "/bin/ao",
+                        "session",
+                        "get",
+                        "s-1",
+                        "--transcript",
+                        "20",
+                        "--cap",
+                        "200",
+                        "--json",
+                    )
+                ] = CmdResult(returncode=0, stdout=json.dumps({"transcript": transcript}), stderr="")
+                outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+                self.assertIsInstance(outcome, FotoOk)
+                assert isinstance(outcome, FotoOk)
+                self.assertEqual(
+                    outcome.foto.sessions[0].progress_readable, expected_readable
+                )
+
+    def test_output_without_a_usable_date_is_not_silence(self) -> None:
+        responses = self._base_responses({**self._session(), "activity": "active"})
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "turn-1",
+                                "state": "running",
+                                "startedAt": "2026-11-24T00:02:08Z",
+                            }
+                        ],
+                        "entries": [
+                            {"kind": "activity", "createdAt": "ayer"},
+                            {"kind": "activity", "summary": "sin fecha"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        session = outcome.foto.sessions[0]
+        self.assertIsNone(session.progress)
+        self.assertFalse(session.progress_readable)
+
     def test_unreadable_entries_are_not_an_empty_transcript(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[

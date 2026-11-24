@@ -435,6 +435,7 @@ class TickConfig:
     max_unanswered_alerts: int = 2
     idle_seconds: int = 120
     stall_seconds: int = 600
+    cut_fresh_seconds: int = 900
     only_projects: frozenset[str] | None = None
     dry_run: bool = False
 
@@ -1058,6 +1059,102 @@ def _retry_pending_david_alerts(
     return changed
 
 
+def _remember_cuts(
+    hechos: Sequence[Hecho],
+    *,
+    state: TimbreState,
+    captured_at: datetime,
+    config: TickConfig,
+    only_projects: frozenset[str] | None,
+    record_event: Callable[[dict[str, Any]], None],
+) -> tuple[Hecho, ...]:
+    """Keep a cut alive until it is delivered, even if AO's window scrolls past it.
+
+    A cut seen while the coordinator is busy is deferred, and by the next tick the
+    transcript window may already omit that turn. The fact is remembered by key and
+    re-emitted until it is sent or it is no longer recent.
+    """
+    captured_str = format_utc_timestamp(captured_at)
+    seen_keys: set[str] = set()
+    for hecho in hechos:
+        if hecho.kind != "F7_turn_cut":
+            continue
+        seen_keys.add(hecho.fact_key)
+        if hecho.fact_key in state.pending_cuts:
+            continue
+        state.pending_cuts[hecho.fact_key] = {
+            "project_id": hecho.project_id,
+            "orchestrator_id": hecho.orchestrator_id,
+            "session_id": hecho.session_id,
+            "summary": hecho.summary,
+            "detected_at": format_utc_timestamp(hecho.detected_at),
+        }
+        record_event(
+            {
+                "ts": captured_str,
+                "event": "cut_pending",
+                "project_id": hecho.project_id,
+                "kind": hecho.kind,
+                "fact_key": hecho.fact_key,
+            }
+        )
+
+    replayed: list[Hecho] = []
+    for key, entry in list(state.pending_cuts.items()):
+        if state.sent_keys.get(key, {}).get("status") == "sent":
+            del state.pending_cuts[key]
+            continue
+        if key in seen_keys:
+            continue
+        pid = entry.get("project_id")
+        summary = entry.get("summary")
+        observed_raw = entry.get("detected_at")
+        if not isinstance(pid, str) or not isinstance(summary, str):
+            del state.pending_cuts[key]
+            continue
+        try:
+            observed_at = parse_utc_timestamp(str(observed_raw))
+        except ValueError:
+            del state.pending_cuts[key]
+            continue
+        if (captured_at - observed_at).total_seconds() > config.cut_fresh_seconds:
+            del state.pending_cuts[key]
+            record_event(
+                {
+                    "ts": captured_str,
+                    "event": "cut_expired",
+                    "project_id": pid,
+                    "fact_key": key,
+                }
+            )
+            continue
+        if only_projects is not None and pid not in only_projects:
+            continue
+        orchestrator_id = entry.get("orchestrator_id")
+        session_id = entry.get("session_id")
+        replayed.append(
+            Hecho(
+                kind="F7_turn_cut",
+                project_id=pid,
+                target="orchestrator",
+                orchestrator_id=orchestrator_id if isinstance(orchestrator_id, str) else None,
+                fact_key=key,
+                detected_at=captured_at,
+                summary=summary,
+                session_id=session_id if isinstance(session_id, str) else None,
+            )
+        )
+    if replayed:
+        record_event(
+            {
+                "ts": captured_str,
+                "event": "cut_replayed",
+                "fact_keys": [hecho.fact_key for hecho in replayed],
+            }
+        )
+    return tuple([*hechos, *replayed])
+
+
 def run_tick(
     *,
     state_dir: Path,
@@ -1382,11 +1479,20 @@ def run_tick(
             config=DetectorConfig(
                 worker_idle_seconds=config.idle_seconds,
                 worker_stall_seconds=config.stall_seconds,
+                cut_turn_fresh_seconds=config.cut_fresh_seconds,
             ),
         )
         hechos = detection.hechos
         if config.only_projects is not None:
             hechos = tuple(h for h in hechos if h.project_id in config.only_projects)
+        hechos = _remember_cuts(
+            hechos,
+            state=state,
+            captured_at=captured_at,
+            config=config,
+            only_projects=config.only_projects,
+            record_event=record_event,
+        )
         if blocked_pids:
             kept: list[Hecho] = []
             for hecho in hechos:

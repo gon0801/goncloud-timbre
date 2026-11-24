@@ -310,11 +310,12 @@ def detect_with_held(
             stalled_seconds = int((curr_foto.captured_at - since).total_seconds())
             if stalled_seconds < config.worker_stall_seconds:
                 continue
-            step = (
-                session.progress.last_step
-                if session.progress is not None
-                else "ninguna salida desde que empezó el turno"
-            )
+            step = "ninguna salida desde que empezó el turno"
+            if (
+                session.progress is not None
+                and session.progress.last_entry_at >= since
+            ):
+                step = session.progress.last_step
             emitted.append(
                 Hecho(
                     kind="F6_worker_hung",

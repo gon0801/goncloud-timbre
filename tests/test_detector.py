@@ -1529,6 +1529,19 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         worker = replace(worker, progress=None, progress_readable=False)
         self.assertEqual(self._detect(worker, orch, self.CAPTURED_AT), ())
 
+    def test_a_successor_without_output_does_not_borrow_the_previous_step(self) -> None:
+        orch, worker = self._pair()
+        worker = replace(
+            worker,
+            # Output belongs to turn 1; the open turn started later and is silent.
+            progress=self._progress(_ts("2026-11-24T00:47:40Z")),
+            open_turn=self._open_turn(_ts("2026-11-24T00:50:00Z")),
+        )
+        hechos = self._detect(worker, orch, _ts("2026-11-24T01:00:00Z"))
+        self.assertEqual([h.kind for h in hechos], ["F6_worker_hung"])
+        self.assertIn("ninguna salida desde que empezó el turno", hechos[0].summary)
+        self.assertNotIn("command:", hechos[0].summary)
+
     def test_a_cut_turn_stops_sounding_after_the_freshness_window(self) -> None:
         from timbre.models import TurnSnapshot
 

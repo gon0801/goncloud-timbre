@@ -403,6 +403,7 @@ class TimbreState:
     quota_wait: dict[str, QuotaWait] = field(default_factory=dict)
     ignored_failed_turns: dict[str, list[str]] = field(default_factory=dict)
     notified_nonstandard: dict[str, str] = field(default_factory=dict)
+    pending_cuts: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -417,6 +418,7 @@ class TimbreState:
                 pid: list(ids) for pid, ids in self.ignored_failed_turns.items()
             },
             "notified_nonstandard": self.notified_nonstandard,
+            "pending_cuts": self.pending_cuts,
         }
 
     @classmethod
@@ -482,6 +484,13 @@ class TimbreState:
                 if isinstance(key, str) and isinstance(value, str):
                     notified_nonstandard[key] = value
 
+        pending_cuts: dict[str, dict[str, Any]] = {}
+        cuts_raw = data.get("pending_cuts")
+        if isinstance(cuts_raw, Mapping):
+            for key, value in cuts_raw.items():
+                if isinstance(key, str) and isinstance(value, Mapping):
+                    pending_cuts[key] = dict(value)
+
         return cls(
             version=STATE_VERSION,
             sent_keys=sent_keys,
@@ -492,6 +501,7 @@ class TimbreState:
             quota_wait=quota_wait,
             ignored_failed_turns=ignored_failed_turns,
             notified_nonstandard=notified_nonstandard,
+            pending_cuts=pending_cuts,
         )
 
     @classmethod

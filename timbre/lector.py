@@ -618,23 +618,25 @@ class TranscriptRead:
     progress_readable: bool = True
 
 
-def _parse_progress(payload: Any) -> ProgressSnapshot | None:
-    """Return the newest transcript entry the harness itself produced, or None.
+def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
+    """Return the newest output the harness produced, and whether we could look.
 
-    Every failure here degrades to "no evidence": a shape we cannot read must not
-    stop a tick that watches every project on the machine.
+    "No readable output" and "no output" lead to different notices: the first is
+    silence of ours, the second the worker's. Only a readable window with either
+    no entry or a dated one justifies a claim about the worker.
     """
     if not isinstance(payload, dict):
-        return None
+        return None, False
     transcript = payload.get("transcript")
     if not isinstance(transcript, dict):
-        return None
+        return None, False
     raw_entries = transcript.get("entries")
     if not isinstance(raw_entries, list):
-        return None
+        return None, False
 
     newest_at: datetime | None = None
     newest_entry: Mapping[str, Any] | None = None
+    undated_output = False
     for item in raw_entries:
         if not isinstance(item, Mapping):
             continue
@@ -642,24 +644,31 @@ def _parse_progress(payload: Any) -> ProgressSnapshot | None:
             continue
         raw_at = item.get("createdAt")
         if not isinstance(raw_at, str) or not raw_at:
+            undated_output = True
             continue
         try:
             entry_at = parse_utc_timestamp(raw_at)
         except ValueError:
+            undated_output = True
             continue
         if newest_at is None or entry_at > newest_at:
             newest_at = entry_at
             newest_entry = item
 
     if newest_at is None or newest_entry is None:
-        return None
+        # Output exists but carries no usable date: we cannot claim the worker is
+        # silent, only that we cannot tell.
+        return None, not undated_output
 
     raw_turn_id = newest_entry.get("turnId")
     turn_id = raw_turn_id if isinstance(raw_turn_id, str) and raw_turn_id else None
-    return ProgressSnapshot(
-        last_entry_at=newest_at,
-        last_step=_describe_entry(newest_entry),
-        turn_id=turn_id,
+    return (
+        ProgressSnapshot(
+            last_entry_at=newest_at,
+            last_step=_describe_entry(newest_entry),
+            turn_id=turn_id,
+        ),
+        True,
     )
 
 
@@ -862,10 +871,7 @@ def _read_transcript(
         transcript = turn_payload.get("transcript")
         if not isinstance(transcript, dict):
             return contract("session get payload is missing the 'transcript' object")
-        entries_readable = isinstance(transcript.get("entries"), list) or (
-            transcript.get("entries") is None
-        )
-        parsed_progress = _parse_progress(turn_payload)
+        parsed_progress, entries_readable = _parse_progress(turn_payload)
         if not entries_readable:
             progress_readable = False
         elif parsed_progress is not None:

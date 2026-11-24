@@ -635,6 +635,89 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertIn("2026-11-24T01:03:06Z", message)
             self.assertLessEqual(len(message), 400)
 
+    def test_a_cut_seen_while_the_coordinator_was_busy_is_still_delivered(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            notifier = FakeNotifier()
+
+            # Tick 1: the coordinator is working, so the notice is deferred.
+            busy = self._world(self._cut_payload())
+            busy.sessions[0] = _make_ao_session_json(
+                session_id="goncloud-orbit-32",
+                project_id=self.project_id,
+                role="orchestrator",
+                activity="active",
+                last_activity_at=_utc(2026, 11, 24, 1, 3, 30),
+            )
+            first = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=busy,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 4, 0),
+            )
+            self.assertEqual(first.status, "ok")
+            self.assertEqual(busy.send_calls, [])
+            self.assertEqual(
+                sorted(a["event"] for a in first.actions),
+                ["cut_pending", "deferred_active"],
+            )
+
+            # Tick 2: the coordinator is free, but AO's window no longer shows the
+            # cut turn. The remembered notice still has to arrive.
+            later = self._world()
+            later.transcripts_by_session[self.session_id] = {
+                "session": self.payload["session"],
+                "transcript": {
+                    "entries": [
+                        {"kind": "activity", "activityKind": "command",
+                         "createdAt": "2026-11-24T01:04:30Z"}
+                    ],
+                    "turns": [
+                        {
+                            "id": "4e700320-7745-4392-b7f1-83326fcf5111",
+                            "state": "running",
+                            "startedAt": "2026-11-24T01:03:06Z",
+                        }
+                    ],
+                },
+            }
+            later.sessions[0] = _make_ao_session_json(
+                session_id="goncloud-orbit-32",
+                project_id=self.project_id,
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=_utc(2026, 11, 24, 1, 4, 30),
+            )
+            second = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=later,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 5, 0),
+            )
+            self.assertEqual(second.status, "ok")
+            self.assertEqual(len(later.send_calls), 1)
+            message = later.send_calls[0][later.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F7_turn_cut"))
+            self.assertIn("por falta de respuesta", message)
+
+            # Tick 3: delivered once, never again.
+            third = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=later,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 6, 0),
+            )
+            self.assertEqual(third.status, "ok")
+            self.assertEqual(len(later.send_calls), 1)
+            state = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(state.pending_cuts, {})
+
     def test_a_quota_failure_does_not_block_a_session_that_resumed(self) -> None:
         payload = json.loads(json.dumps(self.payload))
         payload["transcript"]["turns"] = [
