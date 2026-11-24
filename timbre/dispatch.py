@@ -1063,6 +1063,7 @@ def _remember_cuts(
     hechos: Sequence[Hecho],
     *,
     state: TimbreState,
+    sessions: Sequence[SessionSnapshot],
     captured_at: datetime,
     config: TickConfig,
     only_projects: frozenset[str] | None,
@@ -1088,6 +1089,9 @@ def _remember_cuts(
             "session_id": hecho.session_id,
             "summary": hecho.summary,
             "detected_at": format_utc_timestamp(hecho.detected_at),
+            "cut_at": format_utc_timestamp(
+                hecho.event_at if hecho.event_at is not None else hecho.detected_at
+            ),
         }
         record_event(
             {
@@ -1112,12 +1116,13 @@ def _remember_cuts(
         if not isinstance(pid, str) or not isinstance(summary, str):
             del state.pending_cuts[key]
             continue
+        cut_raw = entry.get("cut_at", observed_raw)
         try:
-            observed_at = parse_utc_timestamp(str(observed_raw))
+            cut_at = parse_utc_timestamp(str(cut_raw))
         except ValueError:
             del state.pending_cuts[key]
             continue
-        if (captured_at - observed_at).total_seconds() > config.cut_fresh_seconds:
+        if (captured_at - cut_at).total_seconds() > config.cut_fresh_seconds:
             del state.pending_cuts[key]
             record_event(
                 {
@@ -1130,29 +1135,50 @@ def _remember_cuts(
             continue
         if only_projects is not None and pid not in only_projects:
             continue
-        orchestrator_id = entry.get("orchestrator_id")
+        live_orch = _find_live_orchestrator(sessions, pid)
+        if live_orch is None:
+            # Nobody to wake right now; the memo waits for the next tick.
+            continue
         session_id = entry.get("session_id")
         replayed.append(
             Hecho(
                 kind="F7_turn_cut",
                 project_id=pid,
                 target="orchestrator",
-                orchestrator_id=orchestrator_id if isinstance(orchestrator_id, str) else None,
+                orchestrator_id=live_orch.id,
                 fact_key=key,
                 detected_at=captured_at,
                 summary=summary,
                 session_id=session_id if isinstance(session_id, str) else None,
             )
         )
-    if replayed:
-        record_event(
-            {
-                "ts": captured_str,
-                "event": "cut_replayed",
-                "fact_keys": [hecho.fact_key for hecho in replayed],
-            }
-        )
-    return tuple([*hechos, *replayed])
+    if not replayed:
+        return tuple(hechos)
+
+    # A replayed cut already explains the session, so its F1 would be a second send
+    # for the same stop.
+    cut_sessions = {hecho.session_id for hecho in replayed if hecho.session_id}
+    kept: list[Hecho] = []
+    for hecho in hechos:
+        if hecho.kind == "F1_worker_idle" and hecho.session_id in cut_sessions:
+            record_event(
+                {
+                    "ts": captured_str,
+                    "event": "f1_replaced_by_cut",
+                    "project_id": hecho.project_id,
+                    "fact_key": hecho.fact_key,
+                }
+            )
+            continue
+        kept.append(hecho)
+    record_event(
+        {
+            "ts": captured_str,
+            "event": "cut_replayed",
+            "fact_keys": [hecho.fact_key for hecho in replayed],
+        }
+    )
+    return tuple([*kept, *replayed])
 
 
 def run_tick(
@@ -1488,6 +1514,7 @@ def run_tick(
         hechos = _remember_cuts(
             hechos,
             state=state,
+            sessions=curr_foto.sessions,
             captured_at=captured_at,
             config=config,
             only_projects=config.only_projects,

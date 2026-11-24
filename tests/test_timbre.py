@@ -718,6 +718,149 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             state = TimbreState.load(state_dir / "state.json")
             self.assertEqual(state.pending_cuts, {})
 
+    def _window_without_the_cut(self, latest_entry: str = "2026-11-24T01:04:30Z") -> dict[str, Any]:
+        return {
+            "session": self.payload["session"],
+            "transcript": {
+                "entries": [
+                    {
+                        "kind": "activity",
+                        "activityKind": "command",
+                        "createdAt": latest_entry,
+                    }
+                ],
+                "turns": [
+                    {
+                        "id": "4e700320-7745-4392-b7f1-83326fcf5111",
+                        "state": "running",
+                        "startedAt": "2026-11-24T01:03:06Z",
+                    }
+                ],
+            },
+        }
+
+    def _busy_tick(self, state_dir: Path, notifier: FakeNotifier, at: datetime) -> None:
+        busy = self._world(self._cut_payload())
+        busy.sessions[0] = _make_ao_session_json(
+            session_id="goncloud-orbit-32",
+            project_id=self.project_id,
+            role="orchestrator",
+            activity="active",
+            last_activity_at=_utc(2026, 11, 24, 1, 3, 30),
+        )
+        report = run_tick(
+            state_dir=state_dir,
+            machine="Gon-PC",
+            runner=busy,
+            notifier=notifier,
+            ao_bin="ao",
+            now=lambda: at,
+        )
+        self.assertEqual(report.status, "ok")
+        self.assertEqual(busy.send_calls, [])
+
+    def test_a_remembered_cut_expires_with_the_cut_not_with_the_reading(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            notifier = FakeNotifier()
+            # First seen 14 min 53 s after the cut: still worth telling.
+            self._busy_tick(state_dir, notifier, _utc(2026, 11, 24, 1, 17, 59))
+            world = self._world()
+            world.transcripts_by_session[self.session_id] = self._window_without_the_cut(
+                "2026-11-24T01:18:00Z"
+            )
+            late = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 18, 30),
+            )
+            self.assertEqual(late.status, "ok")
+            self.assertEqual(world.send_calls, [])
+            self.assertIn("cut_expired", [a["event"] for a in late.actions])
+            state = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(state.pending_cuts, {})
+
+    def test_a_remembered_cut_goes_to_the_orchestrator_that_is_alive_now(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            notifier = FakeNotifier()
+            self._busy_tick(state_dir, notifier, _utc(2026, 11, 24, 1, 4, 0))
+
+            world = self._world()
+            world.transcripts_by_session[self.session_id] = self._window_without_the_cut()
+            world.sessions[0] = _make_ao_session_json(
+                session_id="goncloud-orbit-32",
+                project_id=self.project_id,
+                role="orchestrator",
+                activity="idle",
+                status="exited",
+                is_terminated=True,
+                last_activity_at=_utc(2026, 11, 24, 1, 4, 0),
+            )
+            world.sessions.append(
+                _make_ao_session_json(
+                    session_id="goncloud-orbit-40",
+                    project_id=self.project_id,
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=_utc(2026, 11, 24, 1, 4, 40),
+                )
+            )
+            second = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 5, 0),
+            )
+            self.assertEqual(second.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            sent = world.send_calls[0]
+            self.assertEqual(sent[sent.index("--session") + 1], "goncloud-orbit-40")
+
+    def test_a_remembered_cut_replaces_that_sessions_f1(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            notifier = FakeNotifier()
+            self._busy_tick(state_dir, notifier, _utc(2026, 11, 24, 1, 4, 0))
+
+            world = self._world()
+            world.transcripts_by_session[self.session_id] = self._window_without_the_cut()
+            # The worker now looks idle, so F1 would fire for the same stop.
+            world.sessions[1] = _make_ao_session_json(
+                session_id=self.session_id,
+                project_id=self.project_id,
+                role="worker",
+                activity="idle",
+                status="commented",
+                last_activity_at=_utc(2026, 11, 24, 1, 4, 30),
+            )
+            world.sessions[0] = _make_ao_session_json(
+                session_id="goncloud-orbit-32",
+                project_id=self.project_id,
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=_utc(2026, 11, 24, 1, 4, 0),
+            )
+            second = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 7, 0),
+            )
+            self.assertEqual(second.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F7_turn_cut"))
+            events = [a["event"] for a in second.actions]
+            self.assertIn("f1_replaced_by_cut", events)
+
     def test_a_quota_failure_does_not_block_a_session_that_resumed(self) -> None:
         payload = json.loads(json.dumps(self.payload))
         payload["transcript"]["turns"] = [

@@ -471,6 +471,7 @@ class Hecho:
     detected_at: datetime
     summary: str
     session_id: str | None = None
+    event_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -482,6 +483,9 @@ class Hecho:
             "detected_at": format_utc_timestamp(self.detected_at),
             "summary": self.summary,
             "session_id": self.session_id,
+            "event_at": (
+                format_utc_timestamp(self.event_at) if self.event_at is not None else None
+            ),
         }
 
     @classmethod
@@ -494,6 +498,9 @@ class Hecho:
         session_id = data.get("session_id")
         if session_id is not None and not isinstance(session_id, str):
             raise ValueError("field 'session_id' must be str or None")
+        event_raw = data.get("event_at")
+        if event_raw is not None and not isinstance(event_raw, str):
+            raise ValueError("field 'event_at' must be str or None")
         return cls(
             kind=_require_literal(data, "kind", VALID_FACT_KINDS),
             project_id=_require_str(data, "project_id"),
@@ -503,6 +510,7 @@ class Hecho:
             detected_at=parse_utc_timestamp(_require_str(data, "detected_at")),
             summary=_require_str(data, "summary"),
             session_id=session_id,
+            event_at=parse_utc_timestamp(event_raw) if isinstance(event_raw, str) else None,
         )
 
 

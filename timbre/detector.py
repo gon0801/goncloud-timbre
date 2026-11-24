@@ -293,6 +293,7 @@ def detect_with_held(
                         f"(falló {format_utc_timestamp(cut_at)}). "
                         + _F7_ACTION.format(session=session.id),
                         session_id=session.id,
+                        event_at=cut_at,
                     )
                 )
                 flagged_sessions.add(session.id)
@@ -334,6 +335,7 @@ def detect_with_held(
                         _F6_ACTION.format(session=session.id),
                     ),
                     session_id=session.id,
+                    event_at=since,
                 )
             )
             flagged_sessions.add(session.id)

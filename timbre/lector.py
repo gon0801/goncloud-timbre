@@ -636,29 +636,45 @@ def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
 
     newest_at: datetime | None = None
     newest_entry: Mapping[str, Any] | None = None
-    undated_output = False
+    newest_sequence: int | None = None
+    undated_sequences: list[int] = []
+    undated_unordered = False
     for item in raw_entries:
         if not isinstance(item, Mapping):
             continue
         if _is_model_input(item):
             continue
+        sequence = _entry_sequence(item)
         raw_at = item.get("createdAt")
-        if not isinstance(raw_at, str) or not raw_at:
-            undated_output = True
-            continue
-        try:
-            entry_at = parse_utc_timestamp(raw_at)
-        except ValueError:
-            undated_output = True
+        entry_at: datetime | None = None
+        if isinstance(raw_at, str) and raw_at:
+            try:
+                entry_at = parse_utc_timestamp(raw_at)
+            except ValueError:
+                entry_at = None
+        if entry_at is None:
+            if sequence is None:
+                undated_unordered = True
+            else:
+                undated_sequences.append(sequence)
             continue
         if newest_at is None or entry_at > newest_at:
             newest_at = entry_at
             newest_entry = item
+            newest_sequence = sequence
 
     if newest_at is None or newest_entry is None:
         # Output exists but carries no usable date: we cannot claim the worker is
         # silent, only that we cannot tell.
-        return None, not undated_output
+        return None, not (undated_sequences or undated_unordered)
+
+    # An entry we cannot date may still be the newest output. Its sequence settles
+    # that: anything past the dated entry we found means we cannot time the window.
+    if undated_unordered:
+        return None, False
+    if newest_sequence is not None and undated_sequences:
+        if max(undated_sequences) > newest_sequence:
+            return None, False
 
     raw_turn_id = newest_entry.get("turnId")
     turn_id = raw_turn_id if isinstance(raw_turn_id, str) and raw_turn_id else None
@@ -670,6 +686,18 @@ def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
         ),
         True,
     )
+
+
+def _entry_sequence(entry: Mapping[str, Any]) -> int | None:
+    """Return the transcript sequence AO assigns to an entry, when it is readable."""
+    raw = entry.get("sequence")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw)
+    return None
 
 
 def _is_model_input(entry: Mapping[str, Any]) -> bool:
