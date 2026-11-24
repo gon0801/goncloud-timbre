@@ -15,6 +15,7 @@ from typing import Any
 import uuid
 
 from timbre.models import Foto, format_utc_timestamp, parse_utc_timestamp
+from timbre.quota import ProviderStopKind
 
 STATE_VERSION = 1
 SILENCE_VERSION = 1
@@ -318,9 +319,11 @@ def _parse_entry_timestamp(entry: Mapping[str, Any]) -> datetime | None:
 
 @dataclass
 class QuotaWait:
-    """A project held while its provider quota is exhausted.
+    """A project held while one of its providers is stopped, whatever the kind.
 
-    The source turn anchors probe keys. The hour can come from a different turn.
+    The source turn anchors probe keys. The kind decides what the notice may
+    promise and how often the coordinator is touched; the hour, when there is one,
+    can come from a later failure than the source turn.
     """
 
     since: datetime
@@ -335,6 +338,9 @@ class QuotaWait:
     probe_seq: int = 0
     resume_source: tuple[datetime, str] | None = None
     notice_pending: bool = False
+    kind: ProviderStopKind = ProviderStopKind.UNKNOWN
+    provider: str | None = None
+    default_provider: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -359,6 +365,9 @@ class QuotaWait:
                 if self.resume_source is not None else None
             ),
             "notice_pending": self.notice_pending,
+            "kind": self.kind.value,
+            "provider": self.provider,
+            "default_provider": self.default_provider,
         }
 
     @classmethod
@@ -404,6 +413,11 @@ class QuotaWait:
                 pass
         probe_raw = data.get("probe_seq", 0)
         probe_seq = probe_raw if isinstance(probe_raw, int) and probe_raw >= 0 else 0
+        # A wait saved before kinds existed carried only the hour: an hour means
+        # quota with a time, no hour means Timbre never knew when it returns.
+        kind = _stop_kind(data.get("kind"), resume_at)
+        provider_raw = data.get("provider")
+        default_raw = data.get("default_provider")
         return cls(
             since=since,
             source_session_id=str(data.get("source_session_id", "")),
@@ -417,6 +431,22 @@ class QuotaWait:
             probe_seq=probe_seq,
             resume_source=resume_source,
             notice_pending=data.get("notice_pending") is True,
+            kind=kind,
+            provider=provider_raw if isinstance(provider_raw, str) else None,
+            default_provider=(
+                default_raw if isinstance(default_raw, str) else None
+            ),
+        )
+
+
+def _stop_kind(raw: Any, resume_at: datetime | None) -> ProviderStopKind:
+    try:
+        return ProviderStopKind(raw)
+    except ValueError:
+        return (
+            ProviderStopKind.QUOTA_WITH_TIME
+            if resume_at is not None
+            else ProviderStopKind.UNKNOWN
         )
 
 

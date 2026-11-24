@@ -415,7 +415,8 @@ def _format_tick_human(report: TickReport) -> str:
     lines = [
         (
             f"status={report.status} machine={report.machine} "
-            f"ao={report.ao_version or '-'} hechos={report.hechos_count} "
+            f"ao={report.ao_version or '-'} commit={report.code_commit or '-'} "
+            f"hechos={report.hechos_count} "
             f"actions={len(report.actions)}"
         )
     ]
