@@ -142,7 +142,7 @@ class ProjectInfo:
 
 @dataclass(frozen=True, slots=True)
 class TurnSnapshot:
-    """Last finished turn of a session, as reported by the public AO CLI."""
+    """A turn of a session, as reported by the public AO CLI."""
 
     id: str
     state: TurnState
@@ -228,6 +228,8 @@ class SessionSnapshot:
     open_turn: TurnSnapshot | None = None
     failed_turns: tuple[TurnSnapshot, ...] = ()
     progress_readable: bool = True
+    progress_covers_turn: bool = True
+    completed_turns: tuple[TurnSnapshot, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -245,7 +247,9 @@ class SessionSnapshot:
             "progress": self.progress.to_dict() if self.progress is not None else None,
             "open_turn": self.open_turn.to_dict() if self.open_turn is not None else None,
             "failed_turns": [turn.to_dict() for turn in self.failed_turns],
+            "completed_turns": [turn.to_dict() for turn in self.completed_turns],
             "progress_readable": self.progress_readable,
+            "progress_covers_turn": self.progress_covers_turn,
         }
 
     @classmethod
@@ -270,9 +274,15 @@ class SessionSnapshot:
         raw_failed = data.get("failed_turns", [])
         if not isinstance(raw_failed, list):
             raise ValueError("field 'failed_turns' must be a list")
+        raw_completed = data.get("completed_turns", [])
+        if not isinstance(raw_completed, list):
+            raise ValueError("field 'completed_turns' must be a list")
         raw_readable = data.get("progress_readable", True)
         if not isinstance(raw_readable, bool):
             raise ValueError("field 'progress_readable' must be bool")
+        raw_covers = data.get("progress_covers_turn", True)
+        if not isinstance(raw_covers, bool):
+            raise ValueError("field 'progress_covers_turn' must be bool")
         return cls(
             id=_require_str(data, "id"),
             project_id=_require_str(data, "project_id"),
@@ -298,7 +308,9 @@ class SessionSnapshot:
                 else None
             ),
             failed_turns=tuple(TurnSnapshot.from_dict(turn) for turn in raw_failed),
+            completed_turns=tuple(TurnSnapshot.from_dict(turn) for turn in raw_completed),
             progress_readable=raw_readable,
+            progress_covers_turn=raw_covers,
         )
 
 

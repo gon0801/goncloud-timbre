@@ -1,0 +1,85 @@
+{
+  "session": {
+    "id": "goncloud-orbit-36",
+    "projectId": "goncloud-orbit",
+    "kind": "worker",
+    "harness": "opencode",
+    "displayName": "(redacted)",
+    "activity": "active",
+    "isTerminated": false,
+    "createdAt": "2026-11-23T15:32:27Z",
+    "updatedAt": "2026-11-24T14:22:55Z",
+    "status": "working",
+    "branch": "arreglos-05/b",
+    "branchState": "dirty",
+    "prs": [],
+    "mode": "worktree"
+  },
+  "transcript": {
+    "source": "ao_conversation",
+    "conversationId": "(redacted)",
+    "activeBranchId": "(redacted)",
+    "order": "oldest_first",
+    "requested": 60,
+    "returned": 4,
+    "latestSequence": 1183,
+    "oldestSequence": 1179,
+    "hasMoreBefore": true,
+    "next": {"before": 1179, "command": "ao session get goncloud-orbit-36 --transcript 60 --before 1179"},
+    "cap": {"unit": "chars", "value": 400},
+    "truncatedFields": 0,
+    "controller": "running",
+    "turns": [
+      {
+        "id": "4fee21f5-4043-4de6-bd1e-223cc36e49b5",
+        "state": "running",
+        "requestedAt": "2026-11-24T13:01:55Z",
+        "startedAt": "2026-11-24T13:01:55Z"
+      }
+    ],
+    "usage": {"totalTokens": 0, "cost": 0, "currency": "USD"},
+    "entries": [
+      {
+        "id": "(redacted)",
+        "sequence": 1179,
+        "createdAt": "2026-11-24T14:22:37Z",
+        "kind": "activity",
+        "activityKind": "reasoning",
+        "status": "completed",
+        "summary": "(redacted)",
+        "turnId": "4fee21f5-4043-4de6-bd1e-223cc36e49b5"
+      },
+      {
+        "id": "(redacted)",
+        "sequence": 1181,
+        "createdAt": "2026-11-24T14:22:44Z",
+        "kind": "activity",
+        "activityKind": "command",
+        "status": "completed",
+        "summary": "(redacted)",
+        "detail": {"command": "(redacted)", "exitCode": 0, "output": "(redacted)"},
+        "turnId": "4fee21f5-4043-4de6-bd1e-223cc36e49b5"
+      },
+      {
+        "id": "(redacted)",
+        "sequence": 1182,
+        "createdAt": "2026-11-24T14:22:54Z",
+        "kind": "message",
+        "role": "user",
+        "origin": "automation",
+        "summary": "(redacted)",
+        "turnId": "9e68fc28-4f43-4c40-8f21-8a36d6e4a1e0"
+      },
+      {
+        "id": "(redacted)",
+        "sequence": 1183,
+        "createdAt": "2026-11-24T14:22:55Z",
+        "kind": "message",
+        "role": "user",
+        "origin": "automation",
+        "summary": "(redacted)",
+        "turnId": "9adfe844-4f43-4c40-8f21-8a36d6e4a1e0"
+      }
+    ]
+  }
+}

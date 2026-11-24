@@ -29,6 +29,7 @@ from timbre.models import (
     FotoOk,
     format_utc_timestamp,
 )
+from timbre.quota import parse_quota_resume
 
 
 def _ok(payload: object, *, crlf: bool = False) -> CmdResult:
@@ -1953,14 +1954,75 @@ class TestTurnReading(unittest.TestCase):
     def test_malformed_turn_payload_fails_closed(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(returncode=0, stdout='{"transcript": {"turns": "nope"}}', stderr="")
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
         self.assertIsInstance(outcome, CliContractError)
         assert isinstance(outcome, CliContractError)
         self.assertEqual(
             outcome.command,
-            "ao session get s-1 --transcript 20 --cap 200 --json",
+            "ao session get s-1 --transcript 60 --cap 400 --json",
+        )
+
+    def test_a_truncated_quota_error_is_read_again_without_cap(self) -> None:
+        full = (
+            'ACP session/prompt: {"code":-32603,"message":"Internal error: Usage limit '
+            'reached for 5 hour. Your limit will reset at 2026-11-24 19:04:11","data":'
+            '{"providerData":{"errorName":"provider.quota","service":"session"}}}'
+        )
+        truncated = full[:60] + "[... 146 chars omitted ...]" + full[-60:]
+
+        def payload(error: str) -> dict[str, object]:
+            return {
+                "transcript": {
+                    "turns": [
+                        {
+                            "id": "turn-quota",
+                            "state": "failed",
+                            "requestedAt": "2026-11-24T07:21:51Z",
+                            "completedAt": "2026-11-24T08:58:07Z",
+                            "errorMessage": error,
+                        }
+                    ],
+                    "entries": [
+                        {
+                            "sequence": 1,
+                            "createdAt": "2026-11-24T08:58:07Z",
+                            "kind": "activity",
+                        }
+                    ],
+                }
+            }
+
+        # The elided text is the one that made parse_quota_resume return None.
+        self.assertIsNone(parse_quota_resume(truncated, failed_at=None))
+
+        responses = self._base_responses(self._session())
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
+        ] = _ok(payload(truncated))
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "0", "--json")
+        ] = _ok(payload(full))
+        runner = FakeRunner(responses)
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        session = outcome.foto.sessions[0]
+        self.assertIsNotNone(session.last_turn)
+        assert session.last_turn is not None
+        self.assertIn("reset at 2026-11-24 19:04:11", session.last_turn.error or "")
+        self.assertEqual(
+            format_utc_timestamp(
+                parse_quota_resume(
+                    session.last_turn.error, failed_at=session.last_turn.completed_at
+                )
+            ),
+            "2026-11-24T11:06:11Z",
+        )
+        self.assertIn(
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "0", "--json"),
+            runner.calls,
         )
 
     def test_waiting_input_and_unknown_activities_are_tolerated(self) -> None:
@@ -1984,7 +2046,7 @@ class TestTurnReading(unittest.TestCase):
     def test_unknown_turn_state_is_skipped_not_fatal(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2018,7 +2080,7 @@ class TestTurnReading(unittest.TestCase):
     def test_only_unknown_turn_states_leave_the_turn_unknown(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2043,7 +2105,7 @@ class TestTurnReading(unittest.TestCase):
     def test_newer_unknown_turn_hides_an_older_failed_turn(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2085,7 +2147,7 @@ class TestTurnReading(unittest.TestCase):
     def test_unknown_turn_without_a_date_makes_the_turn_unknown(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2133,7 +2195,7 @@ class TestTurnReading(unittest.TestCase):
     def test_session_without_transcript_keeps_turn_unknown(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(returncode=1, stdout="", stderr="this session has no durable transcript")
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
         self.assertIsInstance(outcome, FotoOk)
@@ -2142,7 +2204,7 @@ class TestTurnReading(unittest.TestCase):
     def test_cli_drift_on_session_get_fails_closed(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(returncode=2, stdout="", stderr="unknown option '--cap'")
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
         self.assertIsInstance(outcome, CliContractError)
@@ -2150,7 +2212,7 @@ class TestTurnReading(unittest.TestCase):
     def test_active_session_reports_progress_and_its_open_turn(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=self._fixture("ao_0153_session_get_20_hung_turn.json"),
@@ -2178,9 +2240,9 @@ class TestTurnReading(unittest.TestCase):
         responses = self._base_responses({**self._session(), "activity": "active"})
         payload = json.loads(self._fixture("ao_0153_session_get_20_no_turns.json"))
         response = CmdResult(returncode=0, stdout=json.dumps(payload), stderr="")
-        for window in ("20", "60"):
+        for window in ("60", "120"):
             responses[
-                ("/bin/ao", "session", "get", "s-1", "--transcript", window, "--cap", "200", "--json")
+                ("/bin/ao", "session", "get", "s-1", "--transcript", window, "--cap", "400", "--json")
             ] = response
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
         self.assertIsInstance(outcome, FotoOk)
@@ -2198,7 +2260,7 @@ class TestTurnReading(unittest.TestCase):
         # The real shape at 00:57:40Z: turn 1 running, turn 2 requested but queued.
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2257,9 +2319,9 @@ class TestTurnReading(unittest.TestCase):
                         "get",
                         "s-1",
                         "--transcript",
-                        "20",
+                        "60",
                         "--cap",
-                        "200",
+                        "400",
                         "--json",
                     )
                 ] = CmdResult(returncode=0, stdout=json.dumps({"transcript": transcript}), stderr="")
@@ -2273,7 +2335,7 @@ class TestTurnReading(unittest.TestCase):
     def test_output_without_a_usable_date_is_not_silence(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2305,7 +2367,7 @@ class TestTurnReading(unittest.TestCase):
     def test_a_superscript_sequence_is_unknown_and_does_not_raise(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2341,7 +2403,7 @@ class TestTurnReading(unittest.TestCase):
     def test_an_undated_entry_next_to_an_unsequenced_one_is_unknown(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2373,7 +2435,7 @@ class TestTurnReading(unittest.TestCase):
     def test_output_we_cannot_date_after_a_dated_entry_is_unknown(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2409,7 +2471,7 @@ class TestTurnReading(unittest.TestCase):
     def test_unreadable_entries_are_not_an_empty_transcript(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2439,7 +2501,7 @@ class TestTurnReading(unittest.TestCase):
     def test_unreadable_date_on_a_running_turn_does_not_stop_the_tick(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2461,7 +2523,7 @@ class TestTurnReading(unittest.TestCase):
     def test_model_input_entries_are_not_progress(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=self._fixture("ao_0153_session_get_20_hung_turn.json"),
@@ -2480,7 +2542,7 @@ class TestTurnReading(unittest.TestCase):
     def test_undated_in_flight_turn_is_skipped_not_fatal(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2503,7 +2565,7 @@ class TestTurnReading(unittest.TestCase):
     def test_undated_entries_leave_progress_unknown(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(
@@ -2533,14 +2595,14 @@ class TestTurnReading(unittest.TestCase):
     def test_real_0153_window_without_turns_retries_with_60_and_uses_its_turn(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=self._fixture("ao_0153_session_get_20_no_turns.json"),
             stderr="",
         )
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "120", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=self._fixture("ao_0153_session_get_60_with_turns.json"),
@@ -2555,19 +2617,19 @@ class TestTurnReading(unittest.TestCase):
         self.assertEqual(turn.state, "completed")
         self.assertEqual(format_utc_timestamp(turn.completed_at), "2026-11-23T18:12:11Z")
         self.assertIn(
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json"),
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json"),
             runner.calls,
         )
         self.assertIn(
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "200", "--json"),
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "120", "--cap", "400", "--json"),
             runner.calls,
         )
 
     def test_real_0153_window_without_turns_in_both_windows_leaves_turn_unknown(self) -> None:
         responses = self._base_responses(self._session())
-        for window in ("20", "60"):
+        for window in ("60", "120"):
             responses[
-                ("/bin/ao", "session", "get", "s-1", "--transcript", window, "--cap", "200", "--json")
+                ("/bin/ao", "session", "get", "s-1", "--transcript", window, "--cap", "400", "--json")
             ] = CmdResult(
                 returncode=0,
                 stdout=self._fixture("ao_0153_session_get_20_no_turns.json"),
@@ -2582,7 +2644,7 @@ class TestTurnReading(unittest.TestCase):
     def test_turns_present_but_not_a_list_fails_closed_without_retry(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps({"transcript": {"turns": "nope", "entries": []}}),
@@ -2592,20 +2654,20 @@ class TestTurnReading(unittest.TestCase):
         outcome = read_foto(runner=runner, ao_bin="/bin/ao")
         self.assertIsInstance(outcome, CliContractError)
         self.assertFalse(
-            any(c[5:6] == ("60",) for c in runner.calls if c[1:3] == ("session", "get"))
+            any(c[5:6] == ("120",) for c in runner.calls if c[1:3] == ("session", "get"))
         )
 
     def test_retry_window_with_unknown_option_still_fails_closed(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=self._fixture("ao_0153_session_get_20_no_turns.json"),
             stderr="",
         )
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "120", "--cap", "400", "--json")
         ] = CmdResult(returncode=2, stdout="", stderr="unknown option '--cap'")
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
         self.assertIsInstance(outcome, CliContractError)
@@ -2614,7 +2676,7 @@ class TestTurnReading(unittest.TestCase):
     def test_recovered_turn_from_ao_0154_is_accepted_but_not_healthy(self) -> None:
         responses = self._base_responses(self._session())
         responses[
-            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(
             returncode=0,
             stdout=json.dumps(

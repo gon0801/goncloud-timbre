@@ -298,7 +298,7 @@ def _validate_read(bin_name: str, args: list[str]) -> None:
             and 1 <= int(args[4]) <= 500
             and args[5] == "--cap"
             and args[6].isdigit()
-            and 1 <= int(args[6]) <= 1000000
+            and 0 <= int(args[6]) <= 1000000
             and args[7] == "--json"
         ):
             return
