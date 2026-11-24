@@ -242,11 +242,10 @@ class FakeAoWorld:
             pid = args[2]
             for proj in self.projects:
                 if proj["id"] == pid:
-                    return CmdResult(
-                        0,
-                        json.dumps({"project": {"id": pid, "repo": proj.get("repo")}}),
-                        "",
-                    )
+                    project: dict[str, Any] = {"id": pid, "repo": proj.get("repo")}
+                    if "config" in proj:
+                        project["config"] = proj["config"]
+                    return CmdResult(0, json.dumps({"project": project}), "")
             return CmdResult(1, "", f"project not found: {pid}")
 
         if args == ["session", "ls", "-a", "--include-terminated", "--json"]:
@@ -6695,6 +6694,110 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         notified = [e for e in events if e.get("event") == "notified_david"]
         self.assertEqual(len(notified), 1)
         self.assertEqual(notified[0]["kind"], "quota_wait")
+
+    def test_a_bare_402_names_the_account_from_the_model_that_failed(self) -> None:
+        # DeepSeek's own 402 text carries no provider name, so the notice takes it
+        # from the model the role runs. Without that, David would read "el proveedor".
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            failed_at = _utc(2026, 11, 24, 19, 30, 5)
+            world = FakeAoWorld(
+                projects=[
+                    {
+                        "id": "concentrador",
+                        "repo": None,
+                        "config": {
+                            "worker": {"agent": "opencode-v2", "agentConfig": {"model": "deepseek/deepseek-flash"}},
+                            "orchestrator": {"agent": "opencode-v2", "agentConfig": {"model": "deepseek/deepseek-pro"}},
+                        },
+                    }
+                ],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="concentrador-78",
+                        project_id="concentrador",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=_utc(2026, 11, 24, 19, 20, 0),
+                    ),
+                    _make_ao_session_json(
+                        session_id="concentrador-79",
+                        project_id="concentrador",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=failed_at,
+                    ),
+                ],
+                turns_by_session={
+                    "concentrador-79": [
+                        _turn(
+                            "turn-79-402",
+                            "failed",
+                            _utc(2026, 11, 24, 19, 30, 0),
+                            failed_at,
+                            'ACP session/prompt: {"code":-32603,"message":'
+                            '"Internal error: 402 - Insufficient Balance"}',
+                        )
+                    ]
+                },
+            )
+            notifier = FakeNotifier()
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 19, 31, 1),
+            )
+            self.assertEqual(len(notifier.messages), 1, notifier.messages)
+            self.assertIn("Se acabó el saldo en DeepSeek para concentrador", notifier.messages[0])
+            self.assertIn("Recarga saldo; retomo solo cuando haya", notifier.messages[0])
+            self.assertNotIn("Vancouver", notifier.messages[0])
+            wait = TimbreState.load(state_dir / "state.json").quota_wait["concentrador"]
+            self.assertEqual(wait.provider, "DeepSeek")
+
+    def test_an_unreadable_project_model_leaves_the_notice_without_a_guess(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            failed_at = _utc(2026, 11, 24, 19, 30, 5)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-nomodel", "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="w-nomodel",
+                        project_id="proj-nomodel",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=failed_at,
+                    )
+                ],
+                turns_by_session={
+                    "w-nomodel": [
+                        _turn(
+                            "turn-nomodel",
+                            "failed",
+                            _utc(2026, 11, 24, 19, 30, 0),
+                            failed_at,
+                            'ACP session/prompt: {"code":-32603,"message":'
+                            '"Internal error: 402 - Insufficient Balance"}',
+                        )
+                    ]
+                },
+            )
+            notifier = FakeNotifier()
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 19, 31, 1),
+            )
+            self.assertEqual(len(notifier.messages), 1, notifier.messages)
+            # No name to print, so it says the truth and never guesses one.
+            self.assertIn("Se acabó el saldo en el proveedor para proj-nomodel", notifier.messages[0])
+            self.assertNotIn("DeepSeek", notifier.messages[0])
 
     def test_an_unreadable_hour_now_says_it_does_not_know_instead_of_promising(self) -> None:
         with tempfile.TemporaryDirectory() as td:

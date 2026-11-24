@@ -69,6 +69,15 @@ from timbre.state import (
 from timbre.source import code_commit
 
 AO_SEND_TIMEOUT_SECONDS = 15.0
+AO_READ_TIMEOUT_SECONDS = 10.0
+
+# A model id names its provider before the slash: `deepseek/deepseek-flash` bills to
+# DeepSeek. Only the providers seen on these machines get a display name; anything
+# else stays unnamed rather than guessed.
+_MODEL_PROVIDERS: dict[str, str] = {
+    "opencode": "OpenCode",
+    "deepseek": "DeepSeek",
+}
 
 
 class ActionGuard:
@@ -649,6 +658,44 @@ def _quota_probe_key(pid: str, wait: QuotaWait) -> str:
     return f"qback:{pid}:{wait.source_turn_id}:{wait.probe_seq}"
 
 
+def _provider_for_model(model: Any) -> str | None:
+    if not isinstance(model, str) or "/" not in model:
+        return None
+    return _MODEL_PROVIDERS.get(model.split("/", 1)[0].strip().lower())
+
+
+def _role_provider(
+    runner: CommandRunner,
+    ao_bin: str,
+    project_id: str,
+    role: str,
+) -> str | None:
+    """Name the account a role's model bills to, when the error text does not.
+
+    A bare `402 - Insufficient Balance` says nothing about which account is empty;
+    the project's configured model does. A failed read leaves the notice without a
+    name, which is what it did before this lookup existed.
+    """
+    res = run_guarded(
+        runner,
+        [ao_bin, "project", "get", project_id, "--json"],
+        AO_READ_TIMEOUT_SECONDS,
+        scope="read",
+    )
+    if res.returncode != 0:
+        return None
+    try:
+        payload = json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return None
+    project = payload.get("project") if isinstance(payload, dict) else None
+    config = project.get("config") if isinstance(project, dict) else None
+    section = config.get(role) if isinstance(config, dict) else None
+    agent_config = section.get("agentConfig") if isinstance(section, dict) else None
+    model = agent_config.get("model") if isinstance(agent_config, dict) else None
+    return _provider_for_model(model)
+
+
 def _quota_entry_text(project_id: str, wait: QuotaWait, machine: str, now: datetime) -> str:
     return entry_text(
         kind=wait.kind,
@@ -739,6 +786,8 @@ def _apply_quota_waits(
     config: TickConfig,
     record_event: Callable[[dict[str, Any]], None],
     silence: SilenceStore,
+    runner: CommandRunner,
+    ao_bin: str,
 ) -> tuple[set[str], list[Hecho]]:
     """Resolve the current incident before deciding whether the project can wake."""
     blocked: set[str] = set()
@@ -797,9 +846,10 @@ def _apply_quota_waits(
                 and (had_wait or not _resumed_after_failure(session, at))
             ]
         stop: ProviderStop | None = None
+        stop_session: SessionSnapshot | None = None
         resume_source = None
-        newest_unknown: tuple[ProviderStop, tuple[datetime, str]] | None = None
-        for failed_at, _, turn in reversed(active):
+        newest_unknown: tuple[ProviderStop, SessionSnapshot, tuple[datetime, str]] | None = None
+        for failed_at, session, turn in reversed(active):
             # Money outranks everything: only David can clear a balance, so an hour
             # from another provider would promise a return that cannot happen.
             # Otherwise the newest failure that prints an hour names the reason, and
@@ -808,15 +858,15 @@ def _apply_quota_waits(
             if candidate is None:
                 continue
             if candidate.kind is ProviderStopKind.BALANCE:
-                stop, resume_source = candidate, (failed_at, turn.id)
+                stop, stop_session, resume_source = candidate, session, (failed_at, turn.id)
                 break
             if candidate.kind is ProviderStopKind.QUOTA_WITH_TIME:
-                stop, resume_source = candidate, (failed_at, turn.id)
+                stop, stop_session, resume_source = candidate, session, (failed_at, turn.id)
                 break
             if newest_unknown is None:
-                newest_unknown = (candidate, (failed_at, turn.id))
+                newest_unknown = (candidate, session, (failed_at, turn.id))
         if stop is None and newest_unknown is not None:
-            stop, resume_source = newest_unknown
+            stop, stop_session, resume_source = newest_unknown
 
         if active:
             _, session, turn = active[-1]
@@ -824,6 +874,11 @@ def _apply_quota_waits(
             if wait is None:
                 since, source_session, source_turn = active[0]
                 kind = stop.kind if stop is not None else ProviderStopKind.UNKNOWN
+                provider = stop.provider if stop is not None else None
+                if kind is ProviderStopKind.BALANCE and provider is None:
+                    provider = _role_provider(
+                        runner, ao_bin, pid, (stop_session or session).role
+                    )
                 wait = QuotaWait(
                     since=since,
                     source_session_id=source_session.id,
@@ -838,7 +893,7 @@ def _apply_quota_waits(
                     error_excerpt=(source_turn.error or "")[:200],
                     notice_pending=True,
                     kind=kind,
-                    provider=stop.provider if stop is not None else None,
+                    provider=provider,
                 )
                 if wait.resume_at is not None:
                     wait.resume_source = resume_source
@@ -859,6 +914,10 @@ def _apply_quota_waits(
                 # again: a quota hour that moved is not news he can act on.
                 wait.kind = stop.kind
                 wait.provider = stop.provider
+                if stop.kind is ProviderStopKind.BALANCE and wait.provider is None:
+                    wait.provider = _role_provider(
+                        runner, ao_bin, pid, (stop_session or session).role
+                    )
                 wait.resume_at = None
                 wait.resume_source = None
                 wait.tz_label = NO_HOUR_LABEL
@@ -1589,6 +1648,7 @@ def run_tick(
         )
 
         # 3. Resolve quota before any normal activity alert.
+        resolved_ao = ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao")
         blocked_pids, quota_back = _apply_quota_waits(
             state=state,
             state_path=state_path,
@@ -1598,6 +1658,8 @@ def run_tick(
             config=config,
             record_event=record_event,
             silence=silence,
+            runner=runner,
+            ao_bin=resolved_ao,
         )
 
         _retry_pending_david_alerts(
@@ -1745,7 +1807,6 @@ def run_tick(
 
         guard = ActionGuard(curr_foto.sessions)
         sessions_by_id = {s.id: s for s in curr_foto.sessions}
-        resolved_ao = ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao")
         streak_incremented_this_tick: set[str] = set()
         for held_pid, held_pr in sorted(deferred_ci_prs):
             record_event(
