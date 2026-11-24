@@ -1059,20 +1059,19 @@ def _retry_pending_david_alerts(
     return changed
 
 
-def _cover_idle_spell(
-    state: TimbreState,
+def _idle_spell_for(
     notice: Notice,
     sessions_by_id: Mapping[str, SessionSnapshot],
-) -> None:
-    """Mark the idle spell a delivered cut already reported for that session."""
+) -> dict[str, str]:
+    """Return the idle spell each cut in this notice speaks for, at send time."""
+    spell: dict[str, str] = {}
     for hecho in notice.facts:
         if hecho.kind != "F7_turn_cut" or not hecho.session_id:
             continue
         session = sessions_by_id.get(hecho.session_id)
         if session is not None:
-            state.covered_idle[hecho.session_id] = format_utc_timestamp(
-                session.last_activity_at
-            )
+            spell[hecho.session_id] = format_utc_timestamp(session.last_activity_at)
+    return spell
 
 
 def _is_covered_idle(state: TimbreState, hecho: Hecho) -> bool:
@@ -1825,6 +1824,7 @@ def run_tick(
                     )
                     continue
 
+                recorded = state.sent_keys.get(keys[0], {}).get("covered_idle")
                 res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
                 if res.returncode == 0:
                     for key in covered:
@@ -1834,7 +1834,10 @@ def run_tick(
                             "client_message_id": cid,
                             "orch_id": orch.id,
                         }
-                    _cover_idle_spell(state, notice, sessions_by_id)
+                    if isinstance(recorded, Mapping):
+                        for session_id, spell_at in recorded.items():
+                            if isinstance(session_id, str) and isinstance(spell_at, str):
+                                state.covered_idle[session_id] = spell_at
                     state.hourly_sends.setdefault(pid, []).append(captured_str)
                     state.last_alert_check[pid] = {
                         "orch_last_at": format_utc_timestamp(orch.last_activity_at),
@@ -1971,6 +1974,7 @@ def run_tick(
                 continue
 
             # Write-ahead pending_send before invoking `ao send`
+            spell = _idle_spell_for(notice, sessions_by_id)
             for key in keys:
                 state.sent_keys[key] = {
                     "status": "pending_send",
@@ -1978,6 +1982,7 @@ def run_tick(
                     "client_message_id": cid,
                     "orch_id": orch.id,
                     "covered": list(keys),
+                    "covered_idle": spell,
                 }
             state.save(state_path)
 
@@ -1990,7 +1995,7 @@ def run_tick(
                         "client_message_id": cid,
                         "orch_id": orch.id,
                     }
-                _cover_idle_spell(state, notice, sessions_by_id)
+                state.covered_idle.update(spell)
                 state.hourly_sends.setdefault(pid, []).append(captured_str)
                 state.last_alert_check[pid] = {
                     "orch_last_at": format_utc_timestamp(orch.last_activity_at),

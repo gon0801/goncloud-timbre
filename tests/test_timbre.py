@@ -943,25 +943,48 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             # The coordinator is busy, so the cut is only remembered.
             self._busy_tick(state_dir, notifier, _utc(2026, 11, 24, 1, 17, 59))
 
-            # The cut expires before delivery, and the worker now looks idle.
-            world = self._world()
-            world.transcripts_by_session[self.session_id] = self._window_without_the_cut(
-                "2026-11-24T01:19:00Z"
-            )
-            world.sessions[1] = _make_ao_session_json(
+            # Still busy, and now the worker looks idle for the cut's own spell: the
+            # replayed cut displaces that F1 while it waits.
+            idle_worker = _make_ao_session_json(
                 session_id=self.session_id,
                 project_id=self.project_id,
                 role="worker",
                 activity="idle",
                 status="commented",
-                last_activity_at=_utc(2026, 11, 24, 1, 17, 0),
+                last_activity_at=_utc(2026, 11, 24, 1, 15, 0),
             )
+            busy = self._world(self._window_without_the_cut("2026-11-24T01:15:30Z"))
+            busy.sessions[1] = idle_worker
+            busy.sessions[0] = _make_ao_session_json(
+                session_id="goncloud-orbit-32",
+                project_id=self.project_id,
+                role="orchestrator",
+                activity="active",
+                last_activity_at=_utc(2026, 11, 24, 1, 14, 0),
+            )
+            second = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=busy,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 18, 0),
+            )
+            self.assertEqual(second.status, "ok")
+            self.assertIn("f1_replaced_by_cut", [a["event"] for a in second.actions])
+
+            # The cut expires before delivery; that same F1 has to sound now.
+            world = self._world()
+            world.transcripts_by_session[self.session_id] = self._window_without_the_cut(
+                "2026-11-24T01:19:00Z"
+            )
+            world.sessions[1] = idle_worker
             world.sessions[0] = _make_ao_session_json(
                 session_id="goncloud-orbit-32",
                 project_id=self.project_id,
                 role="orchestrator",
                 activity="idle",
-                last_activity_at=_utc(2026, 11, 24, 1, 16, 0),
+                last_activity_at=_utc(2026, 11, 24, 1, 14, 0),
             )
             later = run_tick(
                 state_dir=state_dir,
@@ -969,12 +992,18 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 runner=world,
                 notifier=notifier,
                 ao_bin="ao",
-                now=lambda: _utc(2026, 11, 24, 1, 19, 30),
+                now=lambda: _utc(2026, 11, 24, 1, 20, 0),
             )
             self.assertEqual(later.status, "ok")
             self.assertEqual(len(world.send_calls), 1)
             message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
             self.assertTrue(message.startswith("[TIMBRE] F1_worker_idle"))
+            # It is the same idle spell the cut displaced, now reported on its own.
+            final_state = TimbreState.load(state_dir / "state.json")
+            self.assertIn(
+                f"f1:{self.project_id}:{self.session_id}:2026-11-24T01:15:00Z",
+                final_state.sent_keys,
+            )
 
     def test_a_quota_failure_does_not_block_a_session_that_resumed(self) -> None:
         payload = json.loads(json.dumps(self.payload))
