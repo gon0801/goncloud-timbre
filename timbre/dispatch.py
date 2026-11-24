@@ -1730,6 +1730,32 @@ def run_tick(
                 )
             pending_hechos.append(hecho)
 
+        # A notice already going out for this worker tells the coordinator to read the
+        # same transcript. It only covers the report while it is still unsent: a fact
+        # dropped above as already delivered must not swallow a newer report.
+        covered_sessions = {
+            hecho.session_id
+            for hecho in pending_hechos
+            if hecho.kind in ("F1_worker_idle", "F6_worker_hung", "F7_turn_cut")
+            and hecho.session_id is not None
+        }
+        if covered_sessions:
+            kept_hechos: list[Hecho] = []
+            for hecho in pending_hechos:
+                if hecho.kind == "F8_worker_report" and hecho.session_id in covered_sessions:
+                    record_event(
+                        {
+                            "ts": captured_str,
+                            "event": "f8_covered_by_notice",
+                            "project_id": hecho.project_id,
+                            "kind": hecho.kind,
+                            "fact_key": hecho.fact_key,
+                        }
+                    )
+                    continue
+                kept_hechos.append(hecho)
+            pending_hechos = kept_hechos
+
         for notice, recovery_cid in _plan_notices(pending_hechos, recovery_cids):
             pid = notice.project_id
             kind_label = notice.kind_label

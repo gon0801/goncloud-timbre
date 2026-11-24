@@ -4545,8 +4545,8 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
             self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"))
 
     def test_a_new_turn_and_a_report_in_one_tick_send_one_notice(self) -> None:
-        # The worker ends a turn and leaves a report: F1 already tells the
-        # coordinator to read the worker's last report, so F8 must stay quiet.
+        # The worker ends a turn and leaves a report in the same tick: F1 already
+        # tells the coordinator to read that transcript, so one notice is enough.
         with tempfile.TemporaryDirectory() as td:
             ao_dir = Path(td) / "ao"
             ao_dir.mkdir()
@@ -4580,6 +4580,184 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
             message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
             self.assertTrue(message.startswith("[TIMBRE] F1_worker_idle"), message)
             self.assertIn(f"ao session get {self.WORKER} --transcript 20", message)
+
+    def test_a_report_written_while_the_coordinator_worked_is_still_sent_after(self) -> None:
+        # The coordinator's turn began at 17:44:00Z and the report landed at
+        # 17:44:15Z, inside it. Ending the turn must not count as having read it.
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(
+                ao_dir / "ao.db",
+                [
+                    (
+                        "rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b",
+                        "goncloud-orbit-40",
+                        "goncloud-orbit",
+                        "needs_input",
+                        "2026-11-24 17:44:15.6168078 +0000 UTC",
+                        "pending",
+                    )
+                ],
+            )
+            state_dir = Path(td) / "state"
+            busy = self._world(ao_dir, orch_activity="active")
+            busy.transcripts_by_session[self.ORCH] = {
+                "transcript": {
+                    "turns": [
+                        {
+                            "id": "turn-busy",
+                            "state": "running",
+                            "requestedAt": "2026-11-24T17:44:00Z",
+                            "startedAt": "2026-11-24T17:44:00Z",
+                        }
+                    ]
+                }
+            }
+            run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=busy,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 45, 1),
+            )
+            self.assertEqual(busy.send_calls, [])
+
+            done = self._world(ao_dir, orch_last_at=_utc(2026, 11, 24, 17, 46, 30))
+            done.transcripts_by_session[self.ORCH] = {
+                "transcript": {
+                    "turns": [
+                        {
+                            "id": "turn-busy",
+                            "state": "completed",
+                            "requestedAt": "2026-11-24T17:44:00Z",
+                            "startedAt": "2026-11-24T17:44:00Z",
+                            "completedAt": "2026-11-24T17:46:30Z",
+                        }
+                    ]
+                }
+            }
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=done,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 47, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(done.send_calls), 1)
+            message = done.send_calls[0][done.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"), message)
+
+    def test_a_report_arriving_after_an_already_sent_idle_notice_still_sounds(self) -> None:
+        # F1 was delivered at 17:42Z and the worker reported at 17:44:15Z. The idle
+        # notice is re-detected every tick and dropped as already sent; that must not
+        # swallow the report.
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            db_path = ao_dir / "ao.db"
+            _write_reports_db(db_path, [])
+            state_dir = Path(td) / "state"
+            world = self._world(ao_dir, worker_last_at=_utc(2026, 11, 24, 17, 40, 0))
+            run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 42, 1),
+            )
+            self.assertEqual(len(world.send_calls), 1)
+            first = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(first.startswith("[TIMBRE] F1_worker_idle"), first)
+
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "INSERT INTO reports (id, session_id, project_id, state, note, created_at,"
+                " available_at, delivery_state) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    "rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b",
+                    "goncloud-orbit-40",
+                    "goncloud-orbit",
+                    "needs_input",
+                    "nota de prueba",
+                    "2026-11-24 17:44:15.6168078 +0000 UTC",
+                    "2026-11-24 17:44:15.6168078 +0000 UTC",
+                    "pending",
+                ),
+            )
+            conn.commit()
+            conn.close()
+
+            later = self._world(ao_dir, worker_last_at=_utc(2026, 11, 24, 17, 40, 0))
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=later,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 45, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(later.send_calls), 1)
+            message = later.send_calls[0][later.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"), message)
+
+    def test_a_done_report_of_a_terminated_worker_still_sounds(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(
+                ao_dir / "ao.db",
+                [
+                    (
+                        "rpt_done-0000-4000-8000-0000000000002",
+                        "goncloud-orbit-40",
+                        "goncloud-orbit",
+                        "done",
+                        "2026-11-24 17:44:15.6168078 +0000 UTC",
+                        "pending",
+                    )
+                ],
+            )
+            world = FakeAoWorld(
+                ao_version="0.15.3",
+                projects=[{"id": self.PROJECT, "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id=self.ORCH,
+                        project_id=self.PROJECT,
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=_utc(2026, 11, 24, 17, 17, 18),
+                    ),
+                    _make_ao_session_json(
+                        session_id=self.WORKER,
+                        project_id=self.PROJECT,
+                        role="worker",
+                        activity="exited",
+                        status="merged",
+                        is_terminated=True,
+                        last_activity_at=_utc(2026, 11, 24, 17, 44, 20),
+                    ),
+                ],
+                data_dir=str(ao_dir),
+            )
+            report = run_tick(
+                state_dir=Path(td) / "state",
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 45, 1),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"), message)
 
 
 class TestQuotaIncidentTransitions(unittest.TestCase):

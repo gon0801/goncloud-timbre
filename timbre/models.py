@@ -13,6 +13,10 @@ SCHEMA_VERSION = 1
 # Longest notice the dispatcher accepts in one `ao send`.
 MAX_NOTICE_LEN = 400
 
+# A checkpoint says "still going", not "read this now". Every other state, including
+# one AO adds later, is a report the coordinator has to see.
+QUIET_REPORT_STATES: frozenset[str] = frozenset({"checkpoint"})
+
 SessionRole = Literal["orchestrator", "worker"]
 ActivityState = Literal["active", "idle", "exited", "waiting_input", "unknown"]
 TurnState = Literal["completed", "failed", "running", "queued", "recovered"]

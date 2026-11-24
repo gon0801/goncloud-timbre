@@ -20,6 +20,7 @@ from timbre import (
     PrSnapshot,
     ReviewSnapshot,
     SessionSnapshot,
+    TurnSnapshot,
     detect,
     detect_with_held,
     parse_utc_timestamp,
@@ -1803,7 +1804,8 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
             detect(None, self._foto("2026-11-24T17:45:01Z", reports=(old, new)))[0].fact_key,
         )
 
-    def test_a_terminated_worker_report_is_not_news(self) -> None:
+    def test_a_terminated_worker_report_is_news(self) -> None:
+        # The worker can report done and be terminated before the next tick.
         reports = (
             self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
         )
@@ -1815,6 +1817,54 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
                 reports=reports,
             ),
         )
+        self.assertEqual([h.kind for h in hechos], ["F8_worker_report"])
+
+    def test_a_report_written_during_the_coordinators_turn_is_not_seen(self) -> None:
+        # The turn began at 17:17:10 and ended at 17:17:18; the report landed in
+        # between, so no turn could have carried it.
+        orch = SessionSnapshot(
+            id=self.ORCH,
+            project_id=self.PROJECT,
+            role="orchestrator",
+            status="idle",
+            activity="idle",
+            is_terminated=False,
+            last_activity_at=_ts("2026-11-24T17:17:18Z"),
+            updated_at=_ts("2026-11-24T17:17:18Z"),
+            pr_numbers=(),
+            last_turn=TurnSnapshot(
+                id="ec58bf14",
+                state="completed",
+                started_at=_ts("2026-11-24T17:17:10Z"),
+                completed_at=_ts("2026-11-24T17:17:18Z"),
+                error=None,
+            ),
+        )
+        report = self._report("rpt_d8945793-0495-4cee-80da-fbf796a932f5", "2026-11-24T17:17:15Z")
+        hechos = detect(None, self._foto("2026-11-24T17:19:01Z", orch=orch, reports=(report,)))
+        self.assertEqual([h.kind for h in hechos], ["F8_worker_report"])
+
+    def test_a_report_before_the_coordinators_last_turn_is_seen(self) -> None:
+        orch = SessionSnapshot(
+            id=self.ORCH,
+            project_id=self.PROJECT,
+            role="orchestrator",
+            status="idle",
+            activity="idle",
+            is_terminated=False,
+            last_activity_at=_ts("2026-11-24T18:28:23Z"),
+            updated_at=_ts("2026-11-24T18:28:23Z"),
+            pr_numbers=(),
+            last_turn=TurnSnapshot(
+                id="c01aacff",
+                state="completed",
+                started_at=_ts("2026-11-24T18:26:08Z"),
+                completed_at=_ts("2026-11-24T18:28:23Z"),
+                error=None,
+            ),
+        )
+        report = self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z")
+        hechos = detect(None, self._foto("2026-11-24T18:29:01Z", orch=orch, reports=(report,)))
         self.assertEqual(hechos, ())
 
     def test_a_checkpoint_is_not_something_to_read(self) -> None:
@@ -1828,17 +1878,6 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
         self.assertEqual(
             detect(None, self._foto("2026-11-24T17:45:01Z", reports=(checkpoint,))), ()
         )
-
-    def test_a_report_does_not_duplicate_the_idle_notice_of_the_same_tick(self) -> None:
-        # A turn ended at 17:41:00Z and the report came 5 s later: F1 already says
-        # "lee el último reporte", so one notice is the whole bar.
-        worker = self._worker("2026-11-24T17:41:00Z")
-        reports = (
-            self._report("rpt_aaaaaaaa-0000-4000-8000-000000000001", "2026-11-24T17:41:05Z"),
-        )
-        hechos = detect(None, self._foto("2026-11-24T17:43:30Z", worker=worker, reports=reports))
-        self.assertEqual([h.kind for h in hechos], ["F1_worker_idle"])
-        self.assertIn(f"ao session get {self.WORKER} --transcript 20", hechos[0].summary)
 
     def test_the_notice_fits_the_message_cap_with_production_ids(self) -> None:
         reports = (

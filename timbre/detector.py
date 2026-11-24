@@ -8,6 +8,7 @@ from datetime import datetime
 
 from timbre.models import (
     MAX_NOTICE_LEN,
+    QUIET_REPORT_STATES,
     DetectorConfig,
     Foto,
     Hecho,
@@ -143,22 +144,30 @@ def _report_summary(
     return f"{head}{action}"
 
 
-# A checkpoint says "still going", not "read this now". Every other state, including
-# one AO adds later, is a report the coordinator has to see.
-_QUIET_REPORT_STATES: frozenset[str] = frozenset({"checkpoint"})
+def _coordinator_seen_at(orch: SessionSnapshot) -> datetime:
+    """The moment up to which the coordinator could already have the report.
+
+    A turn carries whatever existed when it began, so the boundary is the newest
+    turn's start, not `last_activity_at`: that one moves to the turn's *end*, which
+    would swallow a report written while the coordinator was already working.
+    """
+    starts = [
+        turn.started_at for turn in (orch.last_turn, orch.open_turn) if turn is not None
+    ]
+    return max(starts) if starts else orch.last_activity_at
 
 
 def _unseen_reports(
     reports: Sequence[PendingReport],
-    orchestrator_last_at: datetime,
+    seen_at: datetime,
     captured_at: datetime,
 ) -> tuple[PendingReport, ...]:
     """Return the reports the coordinator has had no turn for yet."""
     return tuple(
         report
         for report in reports
-        if report.state not in _QUIET_REPORT_STATES
-        and report.created_at > orchestrator_last_at
+        if report.state not in QUIET_REPORT_STATES
+        and report.created_at > seen_at
         and report.created_at <= captured_at
     )
 
@@ -436,20 +445,20 @@ def detect_with_held(
 
         # F8: a report the worker left behind that AO never handed to the coordinator.
         # F1's boundary is AO's turn timestamps, and a report written outside a turn
-        # never moves them. A notice already emitted for this worker this tick (F1,
-        # F6, F7) points at the same transcript, so it carries the report by itself.
+        # never moves them. A notice for this worker in the same tick (F1, F6, F7)
+        # already sends the coordinator to the same transcript, so the dispatcher
+        # drops this one; it only does so while that notice is still unsent.
         reports_by_session: dict[str, list[PendingReport]] = {}
         for report in curr_foto.pending_reports:
             if report.project_id == pid:
                 reports_by_session.setdefault(report.session_id, []).append(report)
+        seen_at = _coordinator_seen_at(orch)
         for session in project_sessions:
-            if session.id in flagged_sessions:
-                continue
-            if session.role != "worker" or session.is_terminated:
+            if session.role != "worker":
                 continue
             unseen = _unseen_reports(
                 reports_by_session.get(session.id, ()),
-                orch.last_activity_at,
+                seen_at,
                 curr_foto.captured_at,
             )
             if not unseen:

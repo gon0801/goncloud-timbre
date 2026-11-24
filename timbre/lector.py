@@ -27,6 +27,7 @@ from timbre.guard import (
 
 from timbre.models import (
     SCHEMA_VERSION,
+    QUIET_REPORT_STATES,
     RAW_ACTIVITY_STATES,
     VALID_REVIEW_STATUSES,
     VALID_SESSION_ROLES,
@@ -621,6 +622,9 @@ def _parse_gh_prs(
 
 REPORT_READ_LIMIT = 200
 REPORT_READ_TIMEOUT_SECONDS = 3.0
+# SQLite caps host parameters at 999; a machine accumulates sessions over months, so
+# the ids go in chunks instead of one `IN (...)`.
+REPORT_SESSION_CHUNK = 400
 
 _REPORT_CREATED_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*([+-])(\d{2}):?(\d{2})(?:\s+UTC)?$"
@@ -636,6 +640,28 @@ def parse_report_timestamp(raw: str) -> datetime:
         raise ValueError(f"invalid report timestamp: {raw!r}")
     date_part, clock, sign, hours, minutes = match.groups()
     return parse_utc_timestamp(f"{date_part}T{clock}{sign}{hours}:{minutes}")
+
+
+def _parse_report_row(row: Any) -> PendingReport | None:
+    if not isinstance(row, tuple) or len(row) != 5:
+        return None
+    report_id, session_id, project_id, state, created_raw = row
+    if not all(
+        isinstance(value, str)
+        for value in (report_id, session_id, project_id, state, created_raw)
+    ):
+        return None
+    try:
+        created_at = parse_report_timestamp(created_raw)
+    except ValueError:
+        return None
+    return PendingReport(
+        id=report_id,
+        session_id=session_id,
+        project_id=project_id,
+        state=state,
+        created_at=created_at,
+    )
 
 
 def _read_pending_reports(
@@ -656,46 +682,36 @@ def _read_pending_reports(
     if not db_path.is_file():
         return (), None
     uri = "file:" + quote(db_path.as_posix(), safe="/:") + "?mode=ro"
-    placeholders = ",".join("?" for _ in session_ids)
-    sql = (
+    quiet_states = sorted(QUIET_REPORT_STATES)
+    quiet_clause = ""
+    if quiet_states:
+        quiet_clause = " AND state NOT IN (" + ",".join("?" for _ in quiet_states) + ")"
+    sql_head = (
         "SELECT id, session_id, project_id, state, created_at FROM reports"
-        f" WHERE delivery_state = 'pending' AND session_id IN ({placeholders})"
-        f" ORDER BY created_at DESC, id DESC LIMIT {REPORT_READ_LIMIT}"
+        f" WHERE delivery_state = 'pending'{quiet_clause}"
+        " AND session_id IN ("
     )
+    sql_tail = f") ORDER BY created_at DESC, id DESC LIMIT {REPORT_READ_LIMIT}"
+
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=REPORT_READ_TIMEOUT_SECONDS)
     except sqlite3.Error as exc:
         return (), f"no pude leer los reportes de {db_path.name}: {exc}"
+
+    reports: list[PendingReport] = []
     try:
-        rows = conn.execute(sql, tuple(sorted(session_ids))).fetchall()
+        ids = sorted(session_ids)
+        for start in range(0, len(ids), REPORT_SESSION_CHUNK):
+            chunk = ids[start : start + REPORT_SESSION_CHUNK]
+            sql = sql_head + ",".join("?" for _ in chunk) + sql_tail
+            for row in conn.execute(sql, (*quiet_states, *chunk)):
+                report = _parse_report_row(row)
+                if report is not None:
+                    reports.append(report)
     except sqlite3.Error as exc:
         return (), f"no pude leer los reportes de {db_path.name}: {exc}"
     finally:
         conn.close()
-
-    reports: list[PendingReport] = []
-    for row in rows:
-        if not isinstance(row, tuple) or len(row) != 5:
-            continue
-        report_id, session_id, project_id, state, created_raw = row
-        if not all(
-            isinstance(value, str)
-            for value in (report_id, session_id, project_id, state, created_raw)
-        ):
-            continue
-        try:
-            created_at = parse_report_timestamp(created_raw)
-        except ValueError:
-            continue
-        reports.append(
-            PendingReport(
-                id=report_id,
-                session_id=session_id,
-                project_id=project_id,
-                state=state,
-                created_at=created_at,
-            )
-        )
     return tuple(reports), None
 
 
@@ -1391,11 +1407,11 @@ def read_foto(
         )
     sessions = enriched_sessions
 
-    # 5. Read the reports AO stored and never handed to the coordinator. Only the
-    #    live sessions matter: a terminated worker's report has nobody to continue.
+    # 5. Read the reports AO stored and never handed to the coordinator. Terminated
+    #    sessions stay in: a worker can report and be terminated before the next tick.
     pending_reports, reports_error = _read_pending_reports(
         status_payload.get("dataDir"),
-        session_ids=frozenset(s.id for s in sessions if not s.is_terminated),
+        session_ids=frozenset(s.id for s in sessions),
     )
 
     # 6. Read reviews for live non-terminated workers only
