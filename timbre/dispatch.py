@@ -606,78 +606,43 @@ def _extract_failed_gh_repos(curr_foto: Foto) -> set[str]:
     return failed
 
 
-def _quota_failure_candidates(
+def _quota_timeline(
     foto: Foto,
-    state: TimbreState,
-    captured_at: datetime,
-) -> dict[str, list[tuple[SessionSnapshot, TurnSnapshot]]]:
-    """Return every unanswered failed-quota turn per project, newest first."""
-    candidates: dict[str, list[tuple[SessionSnapshot, TurnSnapshot]]] = {}
+) -> dict[str, list[tuple[datetime, SessionSnapshot, TurnSnapshot]]]:
+    """Group dated quota failures and recoveries in completion order."""
+    projects: dict[str, list[tuple[datetime, SessionSnapshot, TurnSnapshot]]] = {}
     for session in foto.sessions:
         if session.is_terminated or not session.project_id:
             continue
-        turn = session.last_turn
-        if turn is None or turn.state != "failed" or not is_quota_error(turn.error):
-            continue
-        if turn.completed_at is not None and captured_at - turn.completed_at > timedelta(
-            hours=6
-        ):
-            continue
-        failed_at = turn.completed_at or turn.started_at
-        if session.progress is not None and session.progress.last_entry_at > failed_at:
-            # Work came after the failure: the session was resumed and is producing
-            # output, so the project is not waiting on quota.
-            continue
-        if turn.id in state.ignored_failed_turns.get(session.project_id, ()):
-            continue
-        candidates.setdefault(session.project_id, []).append((session, turn))
-    for items in candidates.values():
-        items.sort(key=lambda item: (item[1].started_at, item[1].id), reverse=True)
-    return candidates
+        for turn in (*session.completed_turns, *session.failed_turns):
+            finished_at = turn.completed_at
+            if finished_at is None:
+                continue
+            if turn.state == "failed" and not is_quota_error(turn.error):
+                continue
+            projects.setdefault(session.project_id, []).append((finished_at, session, turn))
+    for turns in projects.values():
+        turns.sort(key=lambda item: (item[0], item[2].id))
+    return projects
+
+
+def _resumed_after_failure(session: SessionSnapshot, failed_at: datetime) -> bool:
+    return (
+        session.open_turn is not None
+        and session.open_turn.started_at > failed_at
+        and session.progress is not None
+        and session.progress.last_entry_at >= session.open_turn.started_at
+    )
 
 
 def _quota_probe_key(pid: str, wait: QuotaWait) -> str:
-    """One key per probe of the same incident, so each probe sounds once."""
+    """The source turn identifies the incident and stays fixed through retries."""
     return f"qback:{pid}:{wait.source_turn_id}:{wait.probe_seq}"
 
 
-def _healthy_turn_since(foto: Foto, pid: str, since: datetime) -> TurnSnapshot | None:
-    """Return the first turn that ended after the incident opened, if any.
-
-    A finished turn's `started_at` is its `requestedAt`; a turn queued before the
-    failure and answered after it still proves the quota returned. Its completion
-    instant is the honest signal.
-    """
-    for session in foto.sessions:
-        if session.project_id != pid or session.is_terminated:
-            continue
-        turn = session.last_turn
-        if turn is None or turn.state != "completed":
-            continue
-        finished_at = turn.completed_at or turn.started_at
-        if finished_at >= since:
-            return turn
-    return None
-
-
-def _last_healthy_turn_at(foto: Foto, pid: str) -> datetime | None:
-    """Return when the newest completed turn of the project ended, if any."""
-    latest: datetime | None = None
-    for session in foto.sessions:
-        if session.project_id != pid or session.is_terminated:
-            continue
-        turn = session.last_turn
-        if turn is None or turn.state != "completed":
-            continue
-        finished_at = turn.completed_at or turn.started_at
-        if latest is None or finished_at > latest:
-            latest = finished_at
-    return latest
-
-
-def _quota_entry_text(project_id: str, wait: QuotaWait, machine: str) -> str:
+def _quota_entry_text(project_id: str, wait: QuotaWait, machine: str, now: datetime) -> str:
     friendly = _friendly_machine_name(machine)
-    if wait.resume_at is not None:
+    if wait.resume_at is not None and wait.resume_at > now:
         return (
             f"Se acabó la cuota en {project_id} (Timbre en {friendly}).\n"
             f"Retomo solo a las {format_vancouver_hhmm(wait.resume_at)} Vancouver. "
@@ -687,6 +652,75 @@ def _quota_entry_text(project_id: str, wait: QuotaWait, machine: str) -> str:
         f"Se acabó la cuota en {project_id} (Timbre en {friendly}).\n"
         f"Probaré cada 15 minutos y retomo solo cuando vuelva. No necesitas hacer nada."
     )
+
+
+def _notify_quota_entry(
+    *,
+    pid: str,
+    wait: QuotaWait,
+    machine: str,
+    captured_at: datetime,
+    state: TimbreState,
+    state_path: Path,
+    notifier: Notifier,
+    config: TickConfig,
+    record_event: Callable[[dict[str, Any]], None],
+    silence: SilenceStore,
+) -> None:
+    captured_str = format_utc_timestamp(captured_at)
+    wait.notice_pending = False
+    text = _quota_entry_text(pid, wait, machine, captured_at)
+    if config.dry_run:
+        record_event(
+            {
+                "ts": captured_str,
+                "event": "dry_run_quota_notify_david",
+                "project_id": pid,
+                "kind": "quota_wait",
+                "text": text,
+            }
+        )
+    elif silence.is_silenced(pid):
+        record_event(
+            {
+                "ts": captured_str,
+                "event": "quota_notice_silenced",
+                "project_id": pid,
+                "kind": "quota_wait",
+            }
+        )
+    else:
+        res = _send_or_queue_david(
+            state=state,
+            state_path=state_path,
+            notifier=notifier,
+            fact_key=f"quota_enter:{pid}:{wait.source_turn_id}",
+            text=text,
+            now_dt=captured_at,
+            kind="quota_wait",
+            project_id=pid,
+        )
+        if res.ok:
+            wait.david_notified_at = captured_at
+            state.hourly_sends.setdefault(pid, []).append(captured_str)
+            record_event(
+                {
+                    "ts": captured_str,
+                    "event": "notified_david",
+                    "project_id": pid,
+                    "kind": "quota_wait",
+                }
+            )
+        else:
+            record_event(
+                {
+                    "ts": captured_str,
+                    "event": "notify_david_failed",
+                    "project_id": pid,
+                    "kind": "quota_wait",
+                    "detail": res.detail,
+                }
+            )
 
 
 def _apply_quota_waits(
@@ -700,195 +734,136 @@ def _apply_quota_waits(
     record_event: Callable[[dict[str, Any]], None],
     silence: SilenceStore,
 ) -> tuple[set[str], list[Hecho]]:
-    """Enter, refresh, and probe quota waits. Returns blocked projects and probes due now."""
+    """Resolve the current incident before deciding whether the project can wake."""
     blocked: set[str] = set()
     quota_back: list[Hecho] = []
     captured_str = format_utc_timestamp(captured_at)
+    timeline = _quota_timeline(curr_foto)
 
-    for pid, failures in _quota_failure_candidates(
-        curr_foto, state, captured_at
-    ).items():
+    for pid in dict.fromkeys((*state.quota_wait, *timeline)):
         if config.only_projects is not None and pid not in config.only_projects:
             continue
-        session, turn = failures[0]
-        seen_turn_ids = [item[1].id for item in failures]
-        failed_at = turn.completed_at or turn.started_at
-        newest_hour = parse_quota_resume(turn.error, failed_at=failed_at)
         wait = state.quota_wait.get(pid)
-        if wait is not None and _healthy_turn_since(curr_foto, pid, wait.since) is not None:
-            # A turn ended after the incident opened: the second loop closes it.
-            continue
+        had_wait = wait is not None
+        turns = timeline.get(pid, [])
+        completions = [(at, turn) for at, _, turn in turns if turn.state == "completed"]
+        latest_healthy = completions[-1][0] if completions else None
+        ignored = set(state.ignored_failed_turns.get(pid, ()))
+        failures = [
+            (at, session, turn)
+            for at, session, turn in turns
+            if turn.state == "failed" and turn.id not in ignored
+        ]
+        active = [item for item in failures if latest_healthy is None or item[0] > latest_healthy]
+        if latest_healthy is not None:
+            active_ids = {turn.id for _, _, turn in active}
+            # Retire every visible failure already answered by a completion, even
+            # when it was never observed alone and even if the completion later ages out.
+            ignored.update(turn.id for _, _, turn in failures if turn.id not in active_ids)
+            if wait is not None and latest_healthy > wait.since:
+                healthy = next(turn for at, turn in completions if at > wait.since)
+                ignored.update(
+                    turn_id
+                    for turn_id in (*wait.seen_turn_ids, wait.source_turn_id)
+                    if turn_id and turn_id not in active_ids
+                )
+                del state.quota_wait[pid]
+                wait = None
+                record_event(
+                    {
+                        "ts": captured_str,
+                        "event": "quota_wait_exit",
+                        "project_id": pid,
+                        "reason": "healthy_turn",
+                        "turn_id": healthy.id,
+                    }
+                )
+            if ignored:
+                state.ignored_failed_turns[pid] = sorted(ignored)
+
         if wait is None:
-            # Failures older than the last healthy turn belong to an incident that
-            # already ended; a success between two failures separates two incidents.
-            last_healthy = _last_healthy_turn_at(curr_foto, pid)
+            # Ignore stale failures at entry. For projects without a saved
+            # incident, a later running turn with output also rules out a wait.
             active = [
-                item
-                for item in failures
-                if (item[1].completed_at or item[1].started_at)
-                > (last_healthy or datetime.min.replace(tzinfo=timezone.utc))
+                (at, session, turn)
+                for at, session, turn in active
+                if captured_at - at <= timedelta(hours=6)
+                and (had_wait or not _resumed_after_failure(session, at))
             ]
-            if not active:
-                continue
-            incident_start = min(
-                (item[1].completed_at or item[1].started_at) for item in active
-            )
-            # Read the hour from the newest active failure that carries one: two
-            # workers can fail in the same tick and only one error may have it.
-            resume_at: datetime | None = None
-            for _, failed_turn in active:
-                failed_instant = failed_turn.completed_at or failed_turn.started_at
-                candidate = parse_quota_resume(
-                    failed_turn.error, failed_at=failed_instant
+        resume_at = None
+        resume_source = None
+        for failed_at, _, turn in reversed(active):
+            # Keep the newest reported hour as evidence even if it is already spent.
+            resume_at = parse_quota_resume(turn.error, failed_at=None)
+            if resume_at is not None:
+                resume_source = (failed_at, turn.id)
+                break
+
+        if active:
+            _, session, turn = active[-1]
+            entered = wait is None
+            if wait is None:
+                since, source_session, source_turn = active[0]
+                wait = QuotaWait(
+                    since=since,
+                    source_session_id=source_session.id,
+                    source_turn_id=source_turn.id,
+                    resume_at=None,
+                    next_check=max(since + QUOTA_RETRY_NO_TIME, captured_at),
+                    tz_label="sin hora",
+                    error_excerpt=(source_turn.error or "")[:200],
+                    notice_pending=True,
                 )
-                if candidate is not None:
-                    resume_at = candidate
-                    break
-            next_check = (
-                resume_at if resume_at is not None else failed_at + QUOTA_RETRY_NO_TIME
+                state.quota_wait[pid] = wait
+                state.unanswered_streak[pid] = 0
+                state.last_alert_check.pop(pid, None)
+
+            new_ids = [turn.id for _, _, turn in active if turn.id not in wait.seen_turn_ids]
+            wait.seen_turn_ids.extend(new_ids)
+            adopted_hour = resume_source is not None and (
+                wait.resume_source is None
+                or resume_source > wait.resume_source
+                or (resume_source == wait.resume_source and resume_at != wait.resume_at)
             )
-            wait = QuotaWait(
-                since=incident_start,
-                source_session_id=session.id,
-                source_turn_id=turn.id,
-                resume_at=resume_at,
-                next_check=max(next_check, captured_at),
-                tz_label=QUOTA_TEXT_TZ_LABEL if resume_at is not None else "sin hora",
-                error_excerpt=(turn.error or "")[:200],
-                seen_turn_ids=seen_turn_ids,
-            )
-            state.quota_wait[pid] = wait
-            state.unanswered_streak[pid] = 0
-            state.last_alert_check.pop(pid, None)
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "quota_wait_enter",
-                    "project_id": pid,
-                    "session_id": session.id,
-                    "turn_id": turn.id,
-                    "resume_at": (
-                        format_utc_timestamp(resume_at) if resume_at is not None else None
-                    ),
-                    "tz": wait.tz_label,
-                }
-            )
-            text = _quota_entry_text(pid, wait, curr_foto.machine)
-            if config.dry_run:
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "dry_run_quota_notify_david",
-                        "project_id": pid,
-                        "kind": "quota_wait",
-                        "text": text,
-                    }
-                )
-            elif silence.is_silenced(pid):
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "quota_notice_silenced",
-                        "project_id": pid,
-                        "kind": "quota_wait",
-                    }
-                )
-            else:
-                res = _send_or_queue_david(
-                    state=state,
-                    state_path=state_path,
-                    notifier=notifier,
-                    fact_key=f"quota_enter:{pid}:{turn.id}",
-                    text=text,
-                    now_dt=captured_at,
-                    kind="quota_wait",
-                    project_id=pid,
-                )
-                if res.ok:
-                    wait.david_notified_at = captured_at
-                    state.hourly_sends.setdefault(pid, []).append(captured_str)
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "notified_david",
-                            "project_id": pid,
-                            "kind": "quota_wait",
-                        }
-                    )
-                else:
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "notify_david_failed",
-                            "project_id": pid,
-                            "kind": "quota_wait",
-                            "detail": res.detail,
-                        }
-                    )
-        else:
-            for turn_id in seen_turn_ids:
-                if turn_id not in wait.seen_turn_ids:
-                    wait.seen_turn_ids.append(turn_id)
-            turn_changed = turn.id != wait.source_turn_id
-            if turn_changed:
-                wait.source_session_id = session.id
-                wait.source_turn_id = turn.id
-                wait.error_excerpt = (turn.error or "")[:200]
-            adopted_hour = newest_hour is not None and (
-                turn_changed or wait.resume_at is None
-            )
-            if adopted_hour:
-                # Only this retry's hour can move the timer. An older failure's hour
-                # is already spent and would fire a probe on every tick.
-                wait.resume_at = newest_hour
+            if adopted_hour and resume_at is not None:
+                wait.resume_source = resume_source
+                wait.resume_at = resume_at
                 wait.tz_label = QUOTA_TEXT_TZ_LABEL
-                wait.next_check = max(newest_hour, captured_at)
-            elif turn_changed:
-                if wait.resume_at is not None and wait.resume_at > captured_at:
-                    wait.next_check = wait.resume_at
-                else:
-                    wait.next_check = captured_at + QUOTA_RETRY_NO_TIME
-            if turn_changed or adopted_hour:
+                if resume_at >= captured_at:
+                    wait.next_check = resume_at
+            if entered or new_ids or adopted_hour:
                 record_event(
                     {
                         "ts": captured_str,
-                        "event": "quota_wait_update",
+                        "event": "quota_wait_enter" if entered else "quota_wait_update",
                         "project_id": pid,
                         "session_id": session.id,
                         "turn_id": turn.id,
                         "resume_at": (
                             format_utc_timestamp(wait.resume_at)
-                            if wait.resume_at is not None
-                            else None
+                            if wait.resume_at is not None else None
                         ),
                         "tz": wait.tz_label,
                     }
                 )
-        blocked.add(pid)
 
-    for pid in list(state.quota_wait):
-        if config.only_projects is not None and pid not in config.only_projects:
-            continue
-        wait = state.quota_wait[pid]
-        healthy = _healthy_turn_since(curr_foto, pid, wait.since)
-        if healthy is not None:
-            ids = state.ignored_failed_turns.get(pid, [])
-            for turn_id in (*wait.seen_turn_ids, wait.source_turn_id):
-                if turn_id and turn_id not in ids:
-                    ids.append(turn_id)
-            state.ignored_failed_turns[pid] = ids
-            del state.quota_wait[pid]
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "quota_wait_exit",
-                    "project_id": pid,
-                    "reason": "healthy_turn",
-                    "turn_id": healthy.id,
-                }
-            )
+        if wait is None:
             continue
         blocked.add(pid)
+        orch = _find_live_orchestrator(curr_foto.sessions, pid)
+        if wait.notice_pending and orch is not None:
+            _notify_quota_entry(
+                pid=pid,
+                wait=wait,
+                machine=curr_foto.machine,
+                captured_at=captured_at,
+                state=state,
+                state_path=state_path,
+                notifier=notifier,
+                config=config,
+                record_event=record_event,
+                silence=silence,
+            )
         if config.dry_run:
             record_event(
                 {
@@ -896,38 +871,12 @@ def _apply_quota_waits(
                     "event": "dry_run_quota_hold",
                     "project_id": pid,
                     "resume_at": (
-                        format_utc_timestamp(wait.resume_at)
-                        if wait.resume_at is not None
-                        else None
+                        format_utc_timestamp(wait.resume_at) if wait.resume_at is not None else None
                     ),
                     "next_check": format_utc_timestamp(wait.next_check),
                 }
             )
-            if captured_at >= wait.next_check:
-                orch = _find_live_orchestrator(curr_foto.sessions, pid)
-                if orch is not None:
-                    quota_back.append(
-                        Hecho(
-                            kind="Q_quota_back",
-                            project_id=pid,
-                            target="orchestrator",
-                            orchestrator_id=orch.id,
-                            fact_key=_quota_probe_key(pid, wait),
-                            detected_at=captured_at,
-                            summary=(
-                                "volvió la cuota. Revisa los trabajadores con turno fallido y "
-                                "reanúdalos con ao send; luego sigue el plan."
-                            ),
-                        )
-                    )
-            continue
-        if captured_at < wait.next_check:
-            continue
-        orch = _find_live_orchestrator(curr_foto.sessions, pid)
-        if orch is None:
-            # The incident belongs to the project, not to one coordinator. Keep the
-            # wait so a coordinator that comes back still gets the probe; F4 already
-            # tells David when the previous one terminated.
+        if captured_at < wait.next_check or orch is None:
             continue
         quota_back.append(
             Hecho(
@@ -1067,6 +1016,7 @@ def _retry_pending_david_alerts(
     skip_kinds: frozenset[str] = frozenset(),
     only_kinds: frozenset[str] | None = None,
     blocked_pids: frozenset[str] = frozenset(),
+    quota_notice_projects: frozenset[str] = frozenset(),
     silenced_pids: frozenset[str] = frozenset(),
 ) -> bool:
     """Retry queued David alerts, optionally split by kind and quota-blocked project."""
@@ -1088,6 +1038,11 @@ def _retry_pending_david_alerts(
             remaining.append(item)
             continue
         if only_kinds is not None and kind not in only_kinds:
+            remaining.append(item)
+            continue
+        if kind == "quota_wait" and (
+            not isinstance(item_pid, str) or item_pid not in quota_notice_projects
+        ):
             remaining.append(item)
             continue
         fk = str(item.get("fact_key", ""))
@@ -1408,7 +1363,7 @@ def run_tick(
 
         prev_foto = load_last_foto(last_foto_path)
 
-        # 1. Retry non-F5 pending David alerts; F5 waits until the quota state is known
+        # 1. Retry David alerts that do not depend on the current quota state.
         _retry_pending_david_alerts(
             state=state,
             state_path=state_path,
@@ -1416,7 +1371,7 @@ def run_tick(
             now_dt=now_dt,
             config=config,
             record_event=record_event,
-            skip_kinds=frozenset({"F5_stalled_2h"}),
+            skip_kinds=frozenset({"F5_stalled_2h", "quota_wait"}),
             silenced_pids=frozenset(silence.entries),
         )
 
@@ -1540,7 +1495,24 @@ def run_tick(
                 record_event=record_event,
             )
 
-        # 3. Quota waits run before any alert: while a project waits, nobody in it hears from us
+        # Retry queued quota notices only after confirming the coordinator is live.
+        _retry_pending_david_alerts(
+            state=state,
+            state_path=state_path,
+            notifier=active_notifier,
+            now_dt=now_dt,
+            config=config,
+            record_event=record_event,
+            only_kinds=frozenset({"quota_wait"}),
+            quota_notice_projects=frozenset(
+                session.project_id
+                for session in curr_foto.sessions
+                if session.role == "orchestrator" and not session.is_terminated
+            ),
+            silenced_pids=frozenset(silence.entries),
+        )
+
+        # 3. Resolve quota before any normal activity alert.
         blocked_pids, quota_back = _apply_quota_waits(
             state=state,
             state_path=state_path,

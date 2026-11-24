@@ -30,13 +30,14 @@ from timbre.dispatch import (
     LockViolationError,
     NotifyResult,
     TickConfig,
+    TickReport,
     _build_ssh_telegram_argv,
     fact_client_message_id,
     format_timbre_message,
     run_tick,
 )
 from timbre.lector import CmdResult
-from timbre.models import Hecho, SessionSnapshot, format_utc_timestamp
+from timbre.models import Hecho, SessionSnapshot, format_utc_timestamp, parse_utc_timestamp
 from timbre.state import (
     PidLock,
     QuotaWait,
@@ -4294,6 +4295,210 @@ class TestTheFalseSilenceOf20261124(unittest.TestCase):
             self.assertLessEqual(len(message), 400)
 
 
+
+class TestQuotaIncidentTransitions(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state_dir = Path(temp.name)
+        self.notifier = FakeNotifier()
+        self.world = FakeAoWorld(
+            sessions=[
+                _make_ao_session_json(
+                    session_id="orch-a",
+                    project_id="proj-a",
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=self.at(8, 50),
+                )
+            ]
+        )
+
+    def at(self, hour: int, minute: int, second: int = 0) -> datetime:
+        return _utc(2026, 11, 24, hour, minute, second)
+
+    def worker(self, session_id: str, *turns: dict[str, Any]) -> None:
+        self.world.sessions = [s for s in self.world.sessions if s["id"] != session_id]
+        self.world.sessions.append(
+            _make_ao_session_json(
+                session_id=session_id,
+                project_id="proj-a",
+                role="worker",
+                activity="idle",
+                last_activity_at=max(parse_utc_timestamp(t["completedAt"]) for t in turns),
+            )
+        )
+        self.world.turns_by_session[session_id] = list(turns)
+
+    def tick(self, at: datetime) -> TickReport:
+        return run_tick(
+            state_dir=self.state_dir,
+            machine="gon-pc",
+            runner=self.world,
+            notifier=self.notifier,
+            ao_bin="ao",
+            now=lambda: at,
+        )
+
+    def wait(self) -> QuotaWait:
+        return TimbreState.load(self.state_dir / "state.json").quota_wait["proj-a"]
+
+    def test_quota_closes_on_a_completed_turn_hidden_by_a_later_failure(self) -> None:
+        quota = _turn("quota", "failed", self.at(9, 0), self.at(9, 2), QUOTA_ERROR_2411)
+        self.worker("worker-a", quota)
+        self.tick(self.at(9, 3))
+        self.assertEqual(self.wait().source_turn_id, "quota")
+
+        self.worker(
+            "worker-a",
+            quota,
+            _turn("healthy", "completed", self.at(9, 9), self.at(9, 10, 10)),
+            _turn("other-error", "failed", self.at(9, 10, 20), self.at(9, 10, 40), "provider unavailable"),
+        )
+        report = self.tick(self.at(9, 15))
+        self.assertEqual(
+            [a["turn_id"] for a in report.actions if a["event"] == "quota_wait_exit"],
+            ["healthy"],
+        )
+        self.assertEqual(TimbreState.load(self.state_dir / "state.json").quota_wait, {})
+        self.assertTrue(any("F1_worker_idle" in " ".join(call) for call in self.world.send_calls))
+        self.assertEqual(len(self.notifier.messages), 1)
+
+    def test_quota_uses_failure_completion_order_across_workers(self) -> None:
+        self.worker(
+            "worker-a",
+            _turn(
+                "failed-first", "failed", self.at(9, 1), self.at(9, 2),
+                "Usage limit reached, reset at 2026-11-24 18:58:00",
+            ),
+        )
+        self.tick(self.at(9, 2, 30))
+        self.assertEqual(self.wait().next_check, self.at(11, 0))
+
+        self.worker(
+            "worker-b",
+            _turn(
+                "failed-second", "failed", self.at(9, 0), self.at(9, 3),
+                "Usage limit reached, reset at 2026-11-24 19:58:00",
+            ),
+        )
+        self.tick(self.at(9, 4))
+        self.assertEqual(self.wait().next_check, self.at(12, 0))
+        self.tick(self.at(11, 0))
+        self.assertEqual(self.world.send_calls, [])
+        self.tick(self.at(12, 0))
+        self.assertEqual(len(self.world.send_calls), 1)
+        self.assertIn("Q_quota_back", " ".join(self.world.send_calls[0]))
+        self.assertEqual(len(self.notifier.messages), 1)
+
+    def test_quota_closes_and_reopens_with_no_unblocked_tick(self) -> None:
+        self.worker("worker-old", _turn("old-quota", "failed", self.at(9, 0), self.at(9, 2), QUOTA_ERROR_2411))
+        self.tick(self.at(9, 3))
+        self.assertEqual(self.wait().source_turn_id, "old-quota")
+
+        self.worker("worker-healthy", _turn("healthy", "completed", self.at(9, 9), self.at(9, 10, 10)))
+        self.worker(
+            "worker-new",
+            _turn("new-quota", "failed", self.at(9, 8), self.at(9, 10, 20), "Usage limit reached"),
+        )
+        report = self.tick(self.at(9, 15))
+        self.assertEqual(
+            [(a["event"], a["turn_id"]) for a in report.actions
+             if a["event"] in {"quota_wait_exit", "quota_wait_enter"}],
+            [("quota_wait_exit", "healthy"), ("quota_wait_enter", "new-quota")],
+        )
+        wait = self.wait()
+        self.assertEqual(wait.since, self.at(9, 10, 20))
+        self.assertIsNone(wait.resume_at)
+        self.assertEqual(wait.seen_turn_ids, ["new-quota"])
+        self.assertTrue(
+            any(
+                a["event"] == "suppressed_quota_wait" and a["kind"] == "F1_worker_idle"
+                for a in report.actions
+            )
+        )
+        self.assertEqual(self.world.send_calls, [])
+        self.assertEqual(len(self.notifier.messages), 2)
+
+
+
+    def test_quota_reads_a_failure_hidden_by_a_newer_non_quota_turn(self) -> None:
+        self.worker(
+            "worker-a",
+            _turn("quota", "failed", self.at(9, 0), self.at(9, 1), QUOTA_ERROR_2411),
+            _turn("other", "failed", self.at(9, 2), self.at(9, 3), "provider unavailable"),
+        )
+        self.tick(self.at(9, 4))
+        self.assertEqual(self.wait().next_check, self.at(11, 6, 11))
+        self.assertEqual(len(self.notifier.messages), 1)
+        self.assertEqual(self.world.send_calls, [])
+
+    def test_an_expired_hour_keeps_the_next_probe_and_cannot_revert_to_an_older_hour(self) -> None:
+        self.worker(
+            "worker-a",
+            _turn("quota", "failed", self.at(9, 0), self.at(9, 1), QUOTA_ERROR_2411),
+        )
+        self.tick(self.at(9, 2))
+        self.tick(self.at(11, 7, 1))
+        self.assertEqual(len(self.world.send_calls), 1)
+
+        self.worker(
+            "worker-b",
+            _turn(
+                "expired", "failed", self.at(11, 7, 2), self.at(11, 7, 5),
+                "Usage limit reached, reset at 2026-11-24 19:05:04",
+            ),
+        )
+        self.tick(self.at(11, 8))
+        self.assertEqual(self.wait().resume_at, self.at(11, 7, 4))
+        self.assertEqual(self.wait().next_check, self.at(11, 22, 1))
+        self.assertEqual(len(self.world.send_calls), 1)
+
+        self.world.sessions = [s for s in self.world.sessions if s["id"] != "worker-b"]
+        self.tick(self.at(11, 22, 1))
+        self.assertEqual(self.wait().resume_at, self.at(11, 7, 4))
+        self.assertEqual(self.wait().next_check, self.at(11, 37, 1))
+        self.assertEqual(len(self.world.send_calls), 2)
+        self.assertEqual(len(self.notifier.messages), 1)
+        saved = TimbreState.load(self.state_dir / "state.json")
+        self.assertEqual(
+            sorted(key for key in saved.sent_keys if key.startswith("qback:")),
+            ["qback:proj-a:quota:0", "qback:proj-a:quota:1"],
+        )
+
+    def test_quota_defers_its_notice_and_probe_until_a_coordinator_is_live(self) -> None:
+        orch = self.world.sessions.pop()
+        self.worker(
+            "worker-a",
+            _turn("quota", "failed", self.at(9, 0), self.at(9, 1), "Usage limit reached"),
+        )
+        self.tick(self.at(9, 2))
+        self.tick(self.at(9, 17))
+        self.assertEqual(self.notifier.messages, [])
+        self.assertEqual(self.world.send_calls, [])
+        self.assertTrue(self.wait().notice_pending)
+
+        self.world.sessions.append(orch)
+        self.notifier.ok = False
+        self.tick(self.at(9, 18))
+        self.assertEqual(len(self.notifier.messages), 1)
+        self.assertEqual(len(self.world.send_calls), 1)
+        self.assertFalse(self.wait().notice_pending)
+
+        self.world.sessions.remove(orch)
+        self.notifier.ok = True
+        self.tick(self.at(9, 34))
+        self.assertEqual(len(self.notifier.messages), 1)
+        self.assertEqual(len(self.world.send_calls), 1)
+
+        self.world.sessions.append(orch)
+        self.tick(self.at(9, 35))
+        self.tick(self.at(9, 36))
+        self.assertEqual(len(self.notifier.messages), 2)  # One failed attempt, one delivery.
+        self.assertEqual(len(self.world.send_calls), 2)
+        self.assertEqual(TimbreState.load(self.state_dir / "state.json").pending_david_alerts, [])
+
+
 class TestQuotaWakeAndReplay(unittest.TestCase):
     def test_failed_turn_by_other_cause_is_not_a_wake(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -5222,7 +5427,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(len(notifier.messages), 1)
             self.assertIn("04:06", notifier.messages[0])
 
-    def test_a_retry_without_an_hour_does_not_probe_again_immediately(self) -> None:
+    def test_a_retry_without_an_hour_keeps_the_probe_cadence(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 24, 8, 58, 7)
@@ -5305,7 +5510,9 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(len(world.send_calls), 1)
             self.assertFalse(any(a["event"] == "sent" for a in after.actions))
             wait = TimbreState.load(state_dir / "state.json").quota_wait["proj-spent"]
-            self.assertEqual(wait.next_check, _utc(2026, 11, 24, 11, 23, 1))
+            # Keep the deadline measured from the last probe, even if a
+            # subsequent tick sees a new failure without a usable hour.
+            self.assertEqual(wait.next_check, _utc(2026, 11, 24, 11, 22, 1))
             self.assertEqual(len(notifier.messages), 1)
 
     def test_a_success_between_two_failures_starts_a_new_incident(self) -> None:

@@ -318,7 +318,10 @@ def _parse_entry_timestamp(entry: Mapping[str, Any]) -> datetime | None:
 
 @dataclass
 class QuotaWait:
-    """A project held while its provider quota is exhausted."""
+    """A project held while its provider quota is exhausted.
+
+    The source turn anchors probe keys. The hour can come from a different turn.
+    """
 
     since: datetime
     source_session_id: str
@@ -330,6 +333,8 @@ class QuotaWait:
     david_notified_at: datetime | None = None
     seen_turn_ids: list[str] = field(default_factory=list)
     probe_seq: int = 0
+    resume_source: tuple[datetime, str] | None = None
+    notice_pending: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -349,6 +354,11 @@ class QuotaWait:
             ),
             "seen_turn_ids": list(self.seen_turn_ids),
             "probe_seq": self.probe_seq,
+            "resume_source": (
+                [format_utc_timestamp(self.resume_source[0]), self.resume_source[1]]
+                if self.resume_source is not None else None
+            ),
+            "notice_pending": self.notice_pending,
         }
 
     @classmethod
@@ -381,6 +391,17 @@ class QuotaWait:
         )
         if not seen_turn_ids and source_turn_id:
             seen_turn_ids = [source_turn_id]
+        resume_source = None
+        source_raw = data.get("resume_source")
+        if (
+            isinstance(source_raw, list)
+            and len(source_raw) == 2
+            and all(isinstance(part, str) for part in source_raw)
+        ):
+            try:
+                resume_source = (parse_utc_timestamp(source_raw[0]), source_raw[1])
+            except ValueError:
+                pass
         probe_raw = data.get("probe_seq", 0)
         probe_seq = probe_raw if isinstance(probe_raw, int) and probe_raw >= 0 else 0
         return cls(
@@ -394,6 +415,8 @@ class QuotaWait:
             david_notified_at=notified_at,
             seen_turn_ids=seen_turn_ids,
             probe_seq=probe_seq,
+            resume_source=resume_source,
+            notice_pending=data.get("notice_pending") is True,
         )
 
 

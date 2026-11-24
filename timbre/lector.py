@@ -626,6 +626,7 @@ class TranscriptRead:
     failed_turns: tuple[TurnSnapshot, ...] = ()
     progress_readable: bool = True
     progress_covers_turn: bool = True
+    completed_turns: tuple[TurnSnapshot, ...] = ()
 
 
 def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
@@ -741,10 +742,11 @@ class ParsedTurns:
     last_finished: TurnSnapshot | None
     running: TurnSnapshot | None
     failed: tuple[TurnSnapshot, ...]
+    completed: tuple[TurnSnapshot, ...] = ()
 
 
 def _parse_turns(payload: Any) -> ParsedTurns | str:
-    """Pick the newest finished turn, the running turn, and every failed turn."""
+    """Pick the newest finished and running turns, and retain all failures and completions."""
     if not isinstance(payload, dict):
         return "session get payload is not a JSON object"
     transcript = payload.get("transcript")
@@ -847,7 +849,12 @@ def _parse_turns(payload: Any) -> ParsedTurns | str:
             reverse=True,
         )
     )
-    return ParsedTurns(last_finished=newest_finished, running=newest_running, failed=failed)
+    return ParsedTurns(
+        last_finished=newest_finished,
+        running=newest_running,
+        failed=failed,
+        completed=tuple(turn for turn in finished if turn.state == "completed"),
+    )
 
 
 def _window_covers_turn(payload: Mapping[str, Any], open_turn: TurnSnapshot | None) -> bool:
@@ -1002,6 +1009,7 @@ def _read_transcript(
             open_turn=parsed_turns.running,
             progress=progress,
             failed_turns=parsed_turns.failed,
+            completed_turns=parsed_turns.completed,
             progress_readable=progress_readable,
             progress_covers_turn=_window_covers_turn(turn_payload, parsed_turns.running),
         )
@@ -1293,6 +1301,7 @@ def read_foto(
                 open_turn=transcript_read.open_turn,
                 progress=transcript_read.progress,
                 failed_turns=transcript_read.failed_turns,
+                completed_turns=transcript_read.completed_turns,
                 progress_readable=transcript_read.progress_readable,
                 progress_covers_turn=transcript_read.progress_covers_turn,
             )
