@@ -475,17 +475,44 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertLessEqual(len(message), 400)
             self.assertEqual(notifier.messages, [])
 
-            # The same stop point must not sound twice.
+            # The same stop point must not sound twice: same simulator, so the
+            # counter would catch a duplicate send.
             second = run_tick(
                 state_dir=state_dir,
                 machine="Gon-PC",
-                runner=self._world(),
+                runner=world,
                 notifier=notifier,
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 0, 59, 0),
             )
             self.assertEqual(second.status, "ok")
             self.assertEqual(len(world.send_calls), 1)
+
+    def test_the_notice_sounds_at_the_first_tick_past_the_threshold(self) -> None:
+        # The worker's last output was 00:47:40Z. With the automation entry of
+        # 00:49:25Z counted as progress, the first sounding tick would be 00:59:25Z.
+        for tick_at, expected in (
+            (_utc(2026, 11, 24, 0, 57, 39), 0),
+            (_utc(2026, 11, 24, 0, 57, 40), 1),
+        ):
+            with self.subTest(tick_at=tick_at):
+                with tempfile.TemporaryDirectory() as td:
+                    world = self._world()
+                    report = run_tick(
+                        state_dir=Path(td),
+                        machine="Gon-PC",
+                        runner=world,
+                        notifier=FakeNotifier(),
+                        ao_bin="ao",
+                        now=lambda: tick_at,
+                    )
+                    self.assertEqual(report.status, "ok")
+                    self.assertEqual(len(world.send_calls), expected)
+                    if expected:
+                        message = world.send_calls[0][
+                            world.send_calls[0].index("--message") + 1
+                        ]
+                        self.assertIn("600s sin avance", message)
 
     def test_a_worker_that_keeps_writing_new_entries_stays_quiet(self) -> None:
         payload = json.loads(json.dumps(self.payload))
@@ -546,12 +573,9 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertLessEqual(len(message), 400)
             self.assertNotIn("...", message)
 
-    def test_a_cut_turn_wakes_the_coordinator(self) -> None:
+    def _cut_payload(self) -> dict[str, Any]:
+        """The real shape right after the cut: turn 1 failed, turn 2 already running."""
         payload = json.loads(json.dumps(self.payload))
-        payload["session"]["activity"] = {
-            "state": "idle",
-            "lastActivityAt": "2026-11-24T01:03:06Z",
-        }
         payload["transcript"]["turns"] = [
             {
                 "id": "e37336fe-66cb-46b7-b29a-c080e614b326",
@@ -564,32 +588,75 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                     'responding: no ACP output for 15m0s; failing the stalled prompt",'
                     '"data":{"providerData":{"ao.promptStalled":true}}}'
                 ),
-            }
+            },
+            {
+                "id": "4e700320-7745-4392-b7f1-83326fcf5111",
+                "state": "running",
+                "requestedAt": "2026-11-24T00:49:25Z",
+                "startedAt": "2026-11-24T01:03:06Z",
+                "completedAt": None,
+            },
         ]
+        return payload
+
+    def test_a_cut_turn_wakes_the_coordinator_even_with_the_next_turn_running(self) -> None:
+        payload = self._cut_payload()
         with tempfile.TemporaryDirectory() as td:
             world = self._world(payload)
-            world.sessions[1] = _make_ao_session_json(
-                session_id=self.session_id,
-                project_id=self.project_id,
-                role="worker",
-                activity="idle",
-                status="commented",
-                last_activity_at=_utc(2026, 11, 24, 1, 3, 6),
-            )
             report = run_tick(
                 state_dir=Path(td),
                 machine="Gon-PC",
                 runner=world,
                 notifier=FakeNotifier(),
                 ao_bin="ao",
-                now=lambda: _utc(2026, 11, 24, 1, 5, 0),
+                now=lambda: _utc(2026, 11, 24, 1, 4, 0),
             )
             self.assertEqual(report.status, "ok")
             self.assertEqual(len(world.send_calls), 1)
             message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
             self.assertTrue(message.startswith("[TIMBRE] F7_turn_cut"))
             self.assertIn("por falta de respuesta", message)
+            self.assertIn("2026-11-24T01:03:06Z", message)
             self.assertLessEqual(len(message), 400)
+
+    def test_a_quota_failure_does_not_block_a_session_that_resumed(self) -> None:
+        payload = json.loads(json.dumps(self.payload))
+        payload["transcript"]["turns"] = [
+            {
+                "id": "quota-turn",
+                "state": "failed",
+                "requestedAt": "2026-11-24T00:40:00Z",
+                "startedAt": "2026-11-24T00:40:05Z",
+                "completedAt": "2026-11-24T00:50:00Z",
+                "errorMessage": "provider.quota: usage limit reached for this 5 hour window",
+            },
+            {
+                "id": "resumed-turn",
+                "state": "running",
+                "requestedAt": "2026-11-24T00:54:00Z",
+                "startedAt": "2026-11-24T00:54:00Z",
+            },
+        ]
+        payload["transcript"]["entries"].append(
+            {"kind": "activity", "activityKind": "command", "createdAt": "2026-11-24T00:55:00Z"}
+        )
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = self._world(payload)
+            notifier = FakeNotifier()
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 0, 56, 0),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(notifier.messages, [])
+            state = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(state.quota_wait, {})
+            self.assertEqual(world.send_calls, [])
 
 
 class TestDispatchFlows(unittest.TestCase):

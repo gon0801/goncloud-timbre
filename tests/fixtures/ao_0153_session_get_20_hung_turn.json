@@ -29,8 +29,8 @@
     "order": "oldest_first",
     "requested": 20,
     "returned": 20,
-    "latestSequence": 102,
-    "oldestSequence": 83,
+    "latestSequence": 103,
+    "oldestSequence": 84,
     "hasMoreBefore": true,
     "cap": 200,
     "controller": "ready",
@@ -45,19 +45,6 @@
       }
     ],
     "entries": [
-      {
-        "activityKind": "mcp_tool",
-        "createdAt": "2026-11-24T00:12:08Z",
-        "detail": "(redacted)",
-        "id": "ea66baac-6620-4e21-a9b6-7dd162e78d3d",
-        "kind": "activity",
-        "providerItemId": "acp:41:29f6d621-54ce-4673-982a-fce7d97c67c8:root24:call_2982758056588788186",
-        "revision": 1,
-        "sequence": 83,
-        "status": "completed",
-        "summary": "File (ruta)",
-        "turnId": "e37336fe-66cb-46b7-b29a-c080e614b326"
-      },
       {
         "activityKind": "mcp_tool",
         "createdAt": "2026-11-24T00:12:08Z",
@@ -304,6 +291,20 @@
         "status": "completed",
         "summary": "(redacted)",
         "turnId": "e37336fe-66cb-46b7-b29a-c080e614b326"
+      },
+      {
+        "createdAt": "2026-11-24T00:49:25Z",
+        "editAvailable": false,
+        "id": "50d83d78-1ef5-4b5e-a3d7-320f57070a07",
+        "kind": "message",
+        "origin": "automation",
+        "revision": 0,
+        "role": "user",
+        "sequence": 103,
+        "streaming": false,
+        "text": "(redacted)",
+        "turnId": "4e700320-7745-4392-b7f1-83326fcf5111",
+        "summary": "(redacted)"
       }
     ]
   }

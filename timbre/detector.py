@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from timbre.models import (
+    MAX_NOTICE_LEN,
     DetectorConfig,
     Foto,
     Hecho,
+    ProgressSnapshot,
     SessionSnapshot,
     TurnSnapshot,
     format_utc_timestamp,
@@ -74,18 +76,46 @@ def _stalled_for(
     return int((captured_at - session.progress.last_entry_at).total_seconds())
 
 
+def _hung_summary(
+    project_id: str,
+    session_id: str,
+    stalled_seconds: int,
+    progress: ProgressSnapshot,
+    action: str,
+) -> str:
+    """Build the F6 notice so the action survives the message cap undamaged.
+
+    The glimpsed last step is the only variable part: it shrinks to whatever the
+    rest of the notice leaves, so no listener ever receives a cut-off action.
+    """
+    prefix = f"[TIMBRE] F6_worker_hung ({project_id}): "
+    head = (
+        f"{session_id} lleva {stalled_seconds}s sin avance "
+        f"(última entrada {format_utc_timestamp(progress.last_entry_at)}; último paso: "
+    )
+    tail = f"). {action}"
+    budget = MAX_NOTICE_LEN - len(prefix) - len(head) - len(tail)
+    step = " ".join(progress.last_step.split())
+    if budget < 12:
+        step = "sin detalle"
+    else:
+        step = step[:budget] or "sin detalle"
+    return f"{head}{step}{tail}"
+
+
 def _cut_turn(
     session: SessionSnapshot,
     captured_at: datetime,
     config: DetectorConfig,
 ) -> TurnSnapshot | None:
-    """Return the turn AO cut for silence, when it is the newest thing that happened.
+    """Return the turn AO cut for silence, while nothing has moved since.
 
-    A newer in-flight turn, or a newer finished turn, means the cut was already
-    superseded and the coordinator does not need to hear about it.
+    A newer turn may already be running: in the real stop the second turn started
+    in the same second the first was cut. What rules the alert out is output, not
+    a new turn, so a transcript entry newer than the cut ends the episode.
     """
     turn = session.last_turn
-    if turn is None or session.open_turn is not None:
+    if turn is None:
         return None
     if turn.state != "failed" or not is_cut_turn_error(turn.error):
         return None
@@ -94,6 +124,8 @@ def _cut_turn(
     finished_at = turn.completed_at or turn.started_at
     age = (captured_at - finished_at).total_seconds()
     if age < 0 or age > config.cut_turn_fresh_seconds:
+        return None
+    if session.progress is not None and session.progress.last_entry_at > finished_at:
         return None
     return turn
 
@@ -239,6 +271,25 @@ def detect_with_held(
             if session.status == "merged":
                 continue
 
+            cut = _cut_turn(session, curr_foto.captured_at, config)
+            if cut is not None:
+                emitted.append(
+                    Hecho(
+                        kind="F7_turn_cut",
+                        project_id=pid,
+                        target="orchestrator",
+                        orchestrator_id=orch.id,
+                        fact_key=f"f7:{pid}:{session.id}:{cut.id}",
+                        detected_at=curr_foto.captured_at,
+                        summary=f"AO cortó el turno de {session.id} por falta de respuesta "
+                        f"(falló {format_utc_timestamp(cut.completed_at or cut.started_at)}). "
+                        + _F7_ACTION.format(session=session.id),
+                        session_id=session.id,
+                    )
+                )
+                flagged_sessions.add(session.id)
+                continue
+
             stalled_seconds = _stalled_for(session, curr_foto.captured_at)
             if (
                 _is_working(session)
@@ -247,7 +298,6 @@ def detect_with_held(
                 and session.progress is not None
             ):
                 progress = session.progress
-                step = " ".join(progress.last_step.split())[:40] or "sin detalle"
                 emitted.append(
                     Hecho(
                         kind="F6_worker_hung",
@@ -259,32 +309,12 @@ def detect_with_held(
                             f"{format_utc_timestamp(progress.last_entry_at)}"
                         ),
                         detected_at=curr_foto.captured_at,
-                        summary=(
-                            f"{session.id} lleva {stalled_seconds}s sin avance "
-                            f"(última entrada "
-                            f"{format_utc_timestamp(progress.last_entry_at)}, "
-                            f"último paso: {step}). "
-                            + _F6_ACTION.format(session=session.id)
-                        ),
-                        session_id=session.id,
-                    )
-                )
-                flagged_sessions.add(session.id)
-
-            cut = _cut_turn(session, curr_foto.captured_at, config)
-            if cut is not None:
-                emitted.append(
-                    Hecho(
-                        kind="F7_turn_cut",
-                        project_id=pid,
-                        target="orchestrator",
-                        orchestrator_id=orch.id,
-                        fact_key=f"f7:{pid}:{session.id}:{cut.id}",
-                        detected_at=curr_foto.captured_at,
-                        summary=(
-                            f"AO cortó el turno de {session.id} por falta de respuesta "
-                            f"(falló {format_utc_timestamp(cut.completed_at or cut.started_at)}). "
-                            + _F7_ACTION.format(session=session.id)
+                        summary=_hung_summary(
+                            pid,
+                            session.id,
+                            stalled_seconds,
+                            progress,
+                            _F6_ACTION.format(session=session.id),
                         ),
                         session_id=session.id,
                     )

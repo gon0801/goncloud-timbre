@@ -10,6 +10,9 @@ from typing import Any, Literal
 
 SCHEMA_VERSION = 1
 
+# Longest notice the dispatcher accepts in one `ao send`.
+MAX_NOTICE_LEN = 400
+
 SessionRole = Literal["orchestrator", "worker"]
 ActivityState = Literal["active", "idle", "exited", "waiting_input", "unknown"]
 TurnState = Literal["completed", "failed", "running", "queued", "recovered"]

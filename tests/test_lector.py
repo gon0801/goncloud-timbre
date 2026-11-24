@@ -2194,6 +2194,47 @@ class TestTurnReading(unittest.TestCase):
             "2026-11-23T18:18:07Z",
         )
 
+    def test_unreadable_date_on_a_running_turn_does_not_stop_the_tick(self) -> None:
+        responses = self._base_responses({**self._session(), "activity": "active"})
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [{"id": "turn-x", "state": "running", "requestedAt": "soon"}],
+                        "entries": [{"createdAt": "2026-11-24T00:47:40Z", "kind": "activity"}],
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertIsNone(outcome.foto.sessions[0].open_turn)
+        self.assertIsNotNone(outcome.foto.sessions[0].progress)
+
+    def test_model_input_entries_are_not_progress(self) -> None:
+        responses = self._base_responses({**self._session(), "activity": "active"})
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=self._fixture("ao_0153_session_get_20_hung_turn.json"),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        progress = outcome.foto.sessions[0].progress
+        self.assertIsNotNone(progress)
+        assert progress is not None
+        self.assertEqual(
+            format_utc_timestamp(progress.last_entry_at), "2026-11-24T00:47:40Z"
+        )
+
     def test_undated_in_flight_turn_is_skipped_not_fatal(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[

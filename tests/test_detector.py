@@ -1372,7 +1372,7 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
             updated_at=_ts("2026-11-24T01:17:31Z"),
             pr_numbers=(),
             last_turn=cut_turn,
-            progress=self._progress(_ts("2026-11-24T01:16:58Z")),
+            progress=self._progress(_ts("2026-11-24T00:47:40Z")),
         )
         hechos = self._detect(worker, orch, _ts("2026-11-24T01:05:00Z"))
         self.assertEqual([h.kind for h in hechos], ["F7_turn_cut"])
@@ -1386,6 +1386,73 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         self.assertIn("sin cambiar de modelo", hecho.summary)
         self.assertEqual(hecho.target, "orchestrator")
         self.assertNotIn("F1_worker_idle", [h.kind for h in hechos])
+
+    def test_a_cut_turn_is_not_replayed_once_its_successor_produces_output(self) -> None:
+        from timbre.models import TurnSnapshot
+
+        orch = _session(
+            "goncloud-orbit-32",
+            "goncloud-orbit",
+            role="orchestrator",
+            status="working",
+            activity="idle",
+            last_activity_at=_ts("2026-11-24T01:20:00Z"),
+        )
+        worker = SessionSnapshot(
+            id="goncloud-orbit-35",
+            project_id="goncloud-orbit",
+            role="worker",
+            status="working",
+            activity="active",
+            is_terminated=False,
+            last_activity_at=_ts("2026-11-24T01:11:31Z"),
+            updated_at=_ts("2026-11-24T01:11:31Z"),
+            pr_numbers=(),
+            last_turn=TurnSnapshot(
+                id="cut-turn",
+                state="failed",
+                started_at=_ts("2026-11-24T00:02:08Z"),
+                completed_at=_ts("2026-11-24T01:03:06Z"),
+                error=self.CUT_ERROR,
+            ),
+            open_turn=self._open_turn(_ts("2026-11-24T01:03:06Z")),
+            progress=self._progress(_ts("2026-11-24T01:11:31Z")),
+        )
+        self.assertEqual(self._detect(worker, orch, _ts("2026-11-24T01:12:00Z")), ())
+
+    def test_cut_turn_still_tells_the_coordinator_when_a_new_turn_started(self) -> None:
+        from timbre.models import TurnSnapshot
+
+        orch = _session(
+            "goncloud-orbit-32",
+            "goncloud-orbit",
+            role="orchestrator",
+            status="working",
+            activity="idle",
+            last_activity_at=_ts("2026-11-24T01:02:00Z"),
+        )
+        worker = SessionSnapshot(
+            id="goncloud-orbit-35",
+            project_id="goncloud-orbit",
+            role="worker",
+            status="working",
+            activity="active",
+            is_terminated=False,
+            last_activity_at=_ts("2026-11-24T01:03:06Z"),
+            updated_at=_ts("2026-11-24T01:03:06Z"),
+            pr_numbers=(),
+            last_turn=TurnSnapshot(
+                id="cut-turn",
+                state="failed",
+                started_at=_ts("2026-11-24T00:02:08Z"),
+                completed_at=_ts("2026-11-24T01:03:06Z"),
+                error=self.CUT_ERROR,
+            ),
+            open_turn=self._open_turn(_ts("2026-11-24T01:03:06Z")),
+            progress=self._progress(_ts("2026-11-24T00:47:40Z")),
+        )
+        hechos = self._detect(worker, orch, _ts("2026-11-24T01:04:00Z"))
+        self.assertEqual([h.kind for h in hechos], ["F7_turn_cut"])
 
     def test_old_cut_turn_is_not_replayed(self) -> None:
         from timbre.models import TurnSnapshot

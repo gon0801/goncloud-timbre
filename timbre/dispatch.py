@@ -28,6 +28,7 @@ from timbre.lector import (
     resolve_ao_binary,
 )
 from timbre.models import (
+    MAX_NOTICE_LEN,
     CliContractError,
     DaemonOffline,
     DetectorConfig,
@@ -68,7 +69,7 @@ class ActionGuard:
 
     ALLOWED_AO_SUBCOMMANDS: frozenset[str] = frozenset({"send"})
     MESSAGE_PREFIX: str = "[TIMBRE] "
-    MAX_MESSAGE_LEN: int = 400
+    MAX_MESSAGE_LEN: int = MAX_NOTICE_LEN
 
     def __init__(self, sessions: Sequence[SessionSnapshot]) -> None:
         self._sessions: dict[str, SessionSnapshot] = {s.id: s for s in sessions}
@@ -620,6 +621,11 @@ def _quota_failure_candidates(
         if turn.completed_at is not None and captured_at - turn.completed_at > timedelta(
             hours=6
         ):
+            continue
+        failed_at = turn.completed_at or turn.started_at
+        if session.progress is not None and session.progress.last_entry_at > failed_at:
+            # Work came after the failure: the session was resumed and is producing
+            # output, so the project is not waiting on quota.
             continue
         if turn.id in state.ignored_failed_turns.get(session.project_id, ()):
             continue

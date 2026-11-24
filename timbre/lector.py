@@ -617,7 +617,12 @@ class TranscriptRead:
 
 
 def _parse_progress(payload: Any) -> ProgressSnapshot | None | str:
-    """Return the newest transcript entry, or None when the window has none we can date."""
+    """Return the newest transcript entry the harness itself produced.
+
+    Entries addressed *to* the model are not progress: a queued prompt, a review
+    comment injected by an automation, or a human message all appear in the
+    transcript while the worker may still be stuck.
+    """
     if not isinstance(payload, dict):
         return "session get payload is not a JSON object"
     transcript = payload.get("transcript")
@@ -633,6 +638,8 @@ def _parse_progress(payload: Any) -> ProgressSnapshot | None | str:
     newest_entry: Mapping[str, Any] | None = None
     for item in raw_entries:
         if not isinstance(item, Mapping):
+            continue
+        if _is_model_input(item):
             continue
         raw_at = item.get("createdAt")
         if not isinstance(raw_at, str) or not raw_at:
@@ -655,6 +662,13 @@ def _parse_progress(payload: Any) -> ProgressSnapshot | None | str:
         last_step=_describe_entry(newest_entry),
         turn_id=turn_id,
     )
+
+
+def _is_model_input(entry: Mapping[str, Any]) -> bool:
+    """Return True for an entry that carries a prompt into the session."""
+    if entry.get("role") == "user":
+        return True
+    return entry.get("origin") in ("human", "automation")
 
 
 def _describe_entry(entry: Mapping[str, Any]) -> str:
@@ -714,14 +728,20 @@ def _parse_turns(payload: Any) -> tuple[TurnSnapshot | None, TurnSnapshot | None
         try:
             started_at = parse_utc_timestamp(started_raw)
         except ValueError as exc:
-            return f"turn invalid 'requestedAt': {exc}"
+            if state in _FINISHED_TURN_STATES:
+                return f"turn invalid 'requestedAt': {exc}"
+            # Same for an in-flight turn with a date we cannot read: the tick keeps
+            # running for every other project.
+            continue
         completed_at: datetime | None = None
         completed_raw = item.get("completedAt")
         if isinstance(completed_raw, str) and completed_raw:
             try:
                 completed_at = parse_utc_timestamp(completed_raw)
             except ValueError as exc:
-                return f"turn invalid 'completedAt': {exc}"
+                if state in _FINISHED_TURN_STATES:
+                    return f"turn invalid 'completedAt': {exc}"
+                completed_at = None
         raw_error = item.get("errorMessage")
         if raw_error is not None and not isinstance(raw_error, str):
             return "turn 'errorMessage' must be a string or null"

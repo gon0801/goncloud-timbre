@@ -9,13 +9,17 @@ Copias derivadas de respuestas reales de Agent Orchestrator 0.15.3:
   sesión. Devuelve 294 entradas y **sí** trae `turns`, con los dos turnos reales.
 - `ao_0153_session_get_20_hung_turn.json`: el caso del turno colgado
   (`goncloud-orbit-35`, 2026-11-24). Se tomó del volcado real de la sesión
-  (`--transcript 500`), recortado a las 20 últimas entradas de su primer turno,
-  que son las que había cuando el turno llevaba 15 minutos sin producir nada.
+  (`--transcript 500`), recortado a las 20 entradas que había cuando el turno
+  llevaba 15 minutos sin producir nada: las 19 últimas del turno colgado más la
+  entrada 103, el comentario de revisión que una automatización inyectó a las
+  00:49:25Z como mensaje del usuario (`origin: automation`, `role: user`).
   Conserva los identificadores, las horas reales de cada entrada, la secuencia y
   el turno abierto (`state: running`, sin `completedAt`), y reproduce el estado
-  que AO mostraba mientras colgaba (`activity: active`). El volcado original se
-  tomó después del corte, así que el turno aparece aquí como estaba en el momento
-  del fallo y no como quedó al final.
+  que AO mostraba mientras colgaba (`activity: active`). Esa entrada 103 es la
+  que hace que el aviso llegue 105 s tarde si el lector cuenta como avance
+  cualquier entrada nueva. El volcado original se tomó después del corte, así que
+  el turno aparece aquí como estaba en el momento del fallo y no como quedó al
+  final.
 
 Los campos de texto, comandos, contenido de herramientas, rutas, URLs y nombres
 de personas están redactados, pero los contenedores (`content`, `input`,
@@ -24,5 +28,5 @@ redactan sus hojas. Los identificadores de sesión y proyecto se conservan para
 que cada fixture sea trazable a su caso. `entries` se recorta para no arrastrar
 el transcript completo al repositorio. Los dos primeros sirven para probar que un
 transcript sin `turns` no tumba el tick y que el reintento con una ventana mayor
-encuentra el turno; el tercero, para probar que un turno abierto sin entradas
-nuevas despierta al coordinador.
+encuentra el turno; el tercero, para probar que un turno abierto sin salida del
+trabajador despierta al coordinador.
