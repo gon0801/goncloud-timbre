@@ -602,6 +602,17 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 "completedAt": None,
             },
         ]
+        # Entry 104 of the real transcript: the successor's first output, five
+        # seconds after the cut. It must not hide the cut from the coordinator.
+        payload["transcript"]["entries"].append(
+            {
+                "kind": "activity",
+                "activityKind": "reasoning",
+                "summary": "(redacted)",
+                "createdAt": "2026-11-24T01:03:11Z",
+                "turnId": "4e700320-7745-4392-b7f1-83326fcf5111",
+            }
+        )
         return payload
 
     def test_a_cut_turn_wakes_the_coordinator_even_with_the_next_turn_running(self) -> None:

@@ -56,7 +56,7 @@ TURN_TRANSCRIPT_ENTRIES = 20
 TURN_TRANSCRIPT_RETRY_ENTRIES = 60
 TURN_TRANSCRIPT_CAP = 200
 _FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed", "recovered"})
-_IN_FLIGHT_TURN_STATES: frozenset[str] = frozenset({"running", "queued"})
+_RUNNING_TURN_STATES: frozenset[str] = frozenset({"running"})
 _NO_TRANSCRIPT_MARKERS: tuple[str, ...] = (
     "no durable transcript",
     "terminal ui",
@@ -614,6 +614,8 @@ class TranscriptRead:
     last_turn: TurnSnapshot | None
     open_turn: TurnSnapshot | None
     progress: ProgressSnapshot | None
+    failed_turns: tuple[TurnSnapshot, ...] = ()
+    progress_readable: bool = True
 
 
 def _parse_progress(payload: Any) -> ProgressSnapshot | None:
@@ -681,21 +683,30 @@ def _describe_entry(entry: Mapping[str, Any]) -> str:
     return f"{label}: {detail[:120]}"
 
 
-def _parse_turns(payload: Any) -> tuple[TurnSnapshot | None, TurnSnapshot | None] | str:
-    """Pick the newest finished turn and the newest in-flight turn from one payload."""
+@dataclass(frozen=True, slots=True)
+class ParsedTurns:
+    """Turns worth acting on, each with the order the coordinator reasons about."""
+
+    last_finished: TurnSnapshot | None
+    running: TurnSnapshot | None
+    failed: tuple[TurnSnapshot, ...]
+
+
+def _parse_turns(payload: Any) -> ParsedTurns | str:
+    """Pick the newest finished turn, the running turn, and every failed turn."""
     if not isinstance(payload, dict):
         return "session get payload is not a JSON object"
     transcript = payload.get("transcript")
     if not isinstance(transcript, dict):
         return "session get payload is missing the 'transcript' object"
     if "turns" not in transcript or transcript.get("turns") is None:
-        return None, None
+        return ParsedTurns(last_finished=None, running=None, failed=())
     raw_turns = transcript.get("turns")
     if not isinstance(raw_turns, list):
         return "field 'turns' must be a list"
 
     finished: list[TurnSnapshot] = []
-    in_flight: list[TurnSnapshot] = []
+    running: list[TurnSnapshot] = []
     unknown_positions: list[datetime] = []
     unorderable_unknown = False
     for item in raw_turns:
@@ -715,7 +726,13 @@ def _parse_turns(payload: Any) -> tuple[TurnSnapshot | None, TurnSnapshot | None
             else:
                 unorderable_unknown = True
             continue
-        started_raw = item.get("requestedAt") or item.get("startedAt")
+        if state in _RUNNING_TURN_STATES:
+            # A running turn is timed from when it started, not when it was asked
+            # for: the real successor was requested at 00:49:25Z and started at
+            # 01:03:06Z, and using the request time hides 14 minutes of silence.
+            started_raw = item.get("startedAt") or item.get("requestedAt")
+        else:
+            started_raw = item.get("requestedAt") or item.get("startedAt")
         if not isinstance(started_raw, str) or not started_raw:
             if state in _FINISHED_TURN_STATES:
                 return "finished turn missing 'requestedAt'"
@@ -751,8 +768,8 @@ def _parse_turns(payload: Any) -> tuple[TurnSnapshot | None, TurnSnapshot | None
         )
         if state in _FINISHED_TURN_STATES:
             finished.append(snapshot)
-        elif state in _IN_FLIGHT_TURN_STATES:
-            in_flight.append(snapshot)
+        elif state in _RUNNING_TURN_STATES:
+            running.append(snapshot)
 
     newest_finished: TurnSnapshot | None = None
     if finished:
@@ -763,16 +780,23 @@ def _parse_turns(payload: Any) -> tuple[TurnSnapshot | None, TurnSnapshot | None
             if unknown_positions and max(unknown_positions) >= newest_finished.started_at:
                 newest_finished = None
 
-    newest_in_flight: TurnSnapshot | None = None
-    if in_flight:
+    newest_running: TurnSnapshot | None = None
+    if running:
         if unorderable_unknown:
-            newest_in_flight = None
+            newest_running = None
         else:
-            newest_in_flight = max(in_flight, key=lambda turn: (turn.started_at, turn.id))
-            if unknown_positions and max(unknown_positions) >= newest_in_flight.started_at:
-                newest_in_flight = None
+            newest_running = max(running, key=lambda turn: (turn.started_at, turn.id))
+            if unknown_positions and max(unknown_positions) >= newest_running.started_at:
+                newest_running = None
 
-    return newest_finished, newest_in_flight
+    failed = tuple(
+        sorted(
+            (turn for turn in finished if turn.state == "failed"),
+            key=lambda turn: (turn.started_at, turn.id),
+            reverse=True,
+        )
+    )
+    return ParsedTurns(last_finished=newest_finished, running=newest_running, failed=failed)
 
 
 def _read_transcript(
@@ -791,6 +815,7 @@ def _read_transcript(
     """
     windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
     progress: ProgressSnapshot | None = None
+    progress_readable = True
 
     def contract(detail: str) -> CliContractError:
         return CliContractError(
@@ -837,8 +862,13 @@ def _read_transcript(
         transcript = turn_payload.get("transcript")
         if not isinstance(transcript, dict):
             return contract("session get payload is missing the 'transcript' object")
+        entries_readable = isinstance(transcript.get("entries"), list) or (
+            transcript.get("entries") is None
+        )
         parsed_progress = _parse_progress(turn_payload)
-        if parsed_progress is not None:
+        if not entries_readable:
+            progress_readable = False
+        elif parsed_progress is not None:
             progress = parsed_progress
         if "turns" not in transcript or transcript.get("turns") is None:
             continue
@@ -846,11 +876,18 @@ def _read_transcript(
         if isinstance(parsed_turns, str):
             return contract(parsed_turns)
         return TranscriptRead(
-            last_turn=parsed_turns[0],
-            open_turn=parsed_turns[1],
+            last_turn=parsed_turns.last_finished,
+            open_turn=parsed_turns.running,
             progress=progress,
+            failed_turns=parsed_turns.failed,
+            progress_readable=progress_readable,
         )
-    return TranscriptRead(last_turn=None, open_turn=None, progress=progress)
+    return TranscriptRead(
+        last_turn=None,
+        open_turn=None,
+        progress=progress,
+        progress_readable=progress_readable,
+    )
 
 
 def read_foto(
@@ -1132,6 +1169,8 @@ def read_foto(
                 last_turn=transcript_read.last_turn,
                 open_turn=transcript_read.open_turn,
                 progress=transcript_read.progress,
+                failed_turns=transcript_read.failed_turns,
+                progress_readable=transcript_read.progress_readable,
             )
         )
     sessions = enriched_sessions

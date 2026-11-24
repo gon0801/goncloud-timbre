@@ -226,6 +226,8 @@ class SessionSnapshot:
     activity_detail: str | None = None
     progress: ProgressSnapshot | None = None
     open_turn: TurnSnapshot | None = None
+    failed_turns: tuple[TurnSnapshot, ...] = ()
+    progress_readable: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -242,6 +244,8 @@ class SessionSnapshot:
             "activity_detail": self.activity_detail,
             "progress": self.progress.to_dict() if self.progress is not None else None,
             "open_turn": self.open_turn.to_dict() if self.open_turn is not None else None,
+            "failed_turns": [turn.to_dict() for turn in self.failed_turns],
+            "progress_readable": self.progress_readable,
         }
 
     @classmethod
@@ -263,6 +267,12 @@ class SessionSnapshot:
         raw_open_turn = data.get("open_turn")
         if raw_open_turn is not None and not isinstance(raw_open_turn, Mapping):
             raise ValueError("field 'open_turn' must be an object or null")
+        raw_failed = data.get("failed_turns", [])
+        if not isinstance(raw_failed, list):
+            raise ValueError("field 'failed_turns' must be a list")
+        raw_readable = data.get("progress_readable", True)
+        if not isinstance(raw_readable, bool):
+            raise ValueError("field 'progress_readable' must be bool")
         return cls(
             id=_require_str(data, "id"),
             project_id=_require_str(data, "project_id"),
@@ -287,6 +297,8 @@ class SessionSnapshot:
                 if isinstance(raw_open_turn, Mapping)
                 else None
             ),
+            failed_turns=tuple(TurnSnapshot.from_dict(turn) for turn in raw_failed),
+            progress_readable=raw_readable,
         )
 
 

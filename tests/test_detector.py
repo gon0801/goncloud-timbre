@@ -1438,6 +1438,97 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         self.assertEqual(hecho.target, "orchestrator")
         self.assertNotIn("F1_worker_idle", [h.kind for h in hechos])
 
+    def test_a_cut_turn_sounds_when_its_successor_already_finished(self) -> None:
+        from timbre.models import TurnSnapshot
+
+        orch = _session(
+            "goncloud-orbit-32",
+            "goncloud-orbit",
+            role="orchestrator",
+            status="working",
+            activity="idle",
+            last_activity_at=_ts("2026-11-24T01:17:00Z"),
+        )
+        cut = TurnSnapshot(
+            id="cut-turn",
+            state="failed",
+            started_at=_ts("2026-11-24T00:02:08Z"),
+            completed_at=_ts("2026-11-24T01:03:06Z"),
+            error=self.CUT_ERROR,
+        )
+        successor = TurnSnapshot(
+            id="successor",
+            state="completed",
+            started_at=_ts("2026-11-24T01:03:06Z"),
+            completed_at=_ts("2026-11-24T01:17:31Z"),
+            error=None,
+        )
+        worker = replace(
+            _session(
+                "goncloud-orbit-35",
+                "goncloud-orbit",
+                status="commented",
+                activity="idle",
+                last_activity_at=_ts("2026-11-24T01:17:31Z"),
+            ),
+            last_turn=successor,
+            failed_turns=(cut,),
+            progress=self._progress(_ts("2026-11-24T01:16:58Z")),
+        )
+        hechos = self._detect(worker, orch, _ts("2026-11-24T01:18:01Z"))
+        self.assertEqual([h.kind for h in hechos], ["F7_turn_cut"])
+        self.assertEqual(
+            hechos[0].fact_key, "f7:goncloud-orbit:goncloud-orbit-35:cut-turn"
+        )
+
+    def test_a_successor_that_also_stalls_gets_its_own_f6_after_the_cut(self) -> None:
+        from timbre.models import TurnSnapshot
+
+        orch = _session(
+            "goncloud-orbit-32",
+            "goncloud-orbit",
+            role="orchestrator",
+            status="working",
+            activity="idle",
+            last_activity_at=_ts("2026-11-24T01:02:00Z"),
+        )
+        cut = TurnSnapshot(
+            id="cut-turn",
+            state="failed",
+            started_at=_ts("2026-11-24T00:02:08Z"),
+            completed_at=_ts("2026-11-24T01:03:06Z"),
+            error=self.CUT_ERROR,
+        )
+        worker = replace(
+            _session(
+                "goncloud-orbit-35",
+                "goncloud-orbit",
+                status="working",
+                activity="active",
+                last_activity_at=_ts("2026-11-24T01:13:00Z"),
+            ),
+            last_turn=cut,
+            open_turn=self._open_turn(_ts("2026-11-24T01:03:06Z")),
+            progress=self._progress(_ts("2026-11-24T00:47:40Z")),
+        )
+        # 62 s before the successor's own ten minutes: only the cut is news.
+        early = self._detect(worker, orch, _ts("2026-11-24T01:04:00Z"))
+        self.assertEqual([h.kind for h in early], ["F7_turn_cut"])
+        # Once the successor itself has been silent ten minutes, it needs its own notice.
+        late = self._detect(worker, orch, _ts("2026-11-24T01:13:30Z"))
+        self.assertEqual(
+            sorted(h.kind for h in late), ["F6_worker_hung", "F7_turn_cut"]
+        )
+        f6 = next(h for h in late if h.kind == "F6_worker_hung")
+        self.assertEqual(
+            f6.fact_key, "f6:goncloud-orbit:goncloud-orbit-35:2026-11-24T01:03:06Z"
+        )
+
+    def test_unreadable_transcript_is_not_reported_as_no_output(self) -> None:
+        orch, worker = self._pair()
+        worker = replace(worker, progress=None, progress_readable=False)
+        self.assertEqual(self._detect(worker, orch, self.CAPTURED_AT), ())
+
     def test_a_cut_turn_stops_sounding_after_the_freshness_window(self) -> None:
         from timbre.models import TurnSnapshot
 

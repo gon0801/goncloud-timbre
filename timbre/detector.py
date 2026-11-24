@@ -117,23 +117,25 @@ def _cut_turn(
 ) -> TurnSnapshot | None:
     """Return the newest turn AO gave up on, while it is still recent.
 
-    A successor turn is often already running: AO failed the real one at 01:03:06Z
-    and started the next in the same second. The coordinator still needs to hear
-    that work was cut, so only the turn id (one notice) and the age bound the
-    episode.
+    A successor turn is often already running, and may even have finished before
+    the coordinator is free to hear about it: AO failed the real one at 01:03:06Z
+    and the next turn ended at 01:17:31Z. So the cut is looked up across every
+    failed turn in the window, keyed by turn id, and bounded only by its age.
     """
-    turn = session.last_turn
-    if turn is None:
+    candidates = [
+        turn
+        for turn in (session.last_turn, *session.failed_turns)
+        if turn is not None and turn.state == "failed" and is_cut_turn_error(turn.error)
+    ]
+    candidates = [turn for turn in candidates if not is_quota_error(turn.error)]
+    if not candidates:
         return None
-    if turn.state != "failed" or not is_cut_turn_error(turn.error):
-        return None
-    if is_quota_error(turn.error):
-        return None
-    finished_at = turn.completed_at or turn.started_at
+    newest = max(candidates, key=lambda turn: (turn.started_at, turn.id))
+    finished_at = newest.completed_at or newest.started_at
     age = (captured_at - finished_at).total_seconds()
     if age < 0 or age > config.cut_turn_fresh_seconds:
         return None
-    return turn
+    return newest
 
 
 def _owned_prs(curr_foto: Foto, project_id: str) -> set[int]:
@@ -276,7 +278,9 @@ def detect_with_held(
                 continue
 
             cut = _cut_turn(session, curr_foto.captured_at, config)
+            cut_at: datetime | None = None
             if cut is not None:
+                cut_at = cut.completed_at or cut.started_at
                 emitted.append(
                     Hecho(
                         kind="F7_turn_cut",
@@ -286,21 +290,23 @@ def detect_with_held(
                         fact_key=f"f7:{pid}:{session.id}:{cut.id}",
                         detected_at=curr_foto.captured_at,
                         summary=f"AO cortó el turno de {session.id} por falta de respuesta "
-                        f"(falló {format_utc_timestamp(cut.completed_at or cut.started_at)}). "
+                        f"(falló {format_utc_timestamp(cut_at)}). "
                         + _F7_ACTION.format(session=session.id),
                         session_id=session.id,
                     )
                 )
                 flagged_sessions.add(session.id)
-                continue
 
-            if session.status == "merged":
+            if session.status == "merged" or not session.progress_readable:
                 continue
 
             reference = _stall_reference(session)
             if reference is None or not _is_working(session):
                 continue
             since, since_label = reference
+            if cut_at is not None and since < cut_at:
+                # The silence is the one the cut already reported: one notice per stall.
+                continue
             stalled_seconds = int((curr_foto.captured_at - since).total_seconds())
             if stalled_seconds < config.worker_stall_seconds:
                 continue

@@ -2194,6 +2194,78 @@ class TestTurnReading(unittest.TestCase):
             "2026-11-23T18:18:07Z",
         )
 
+    def test_a_queued_successor_does_not_shift_the_open_turn(self) -> None:
+        # The real shape at 00:57:40Z: turn 1 running, turn 2 requested but queued.
+        responses = self._base_responses({**self._session(), "activity": "active"})
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "turn-1",
+                                "state": "running",
+                                "requestedAt": "2026-11-24T00:02:00Z",
+                                "startedAt": "2026-11-24T00:02:08Z",
+                            },
+                            {
+                                "id": "turn-2",
+                                "state": "queued",
+                                "requestedAt": "2026-11-24T00:49:25Z",
+                            },
+                        ],
+                        "entries": [
+                            {"createdAt": "2026-11-24T00:47:40Z", "kind": "activity"}
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        open_turn = outcome.foto.sessions[0].open_turn
+        self.assertIsNotNone(open_turn)
+        assert open_turn is not None
+        self.assertEqual(open_turn.id, "turn-1")
+        self.assertEqual(
+            format_utc_timestamp(open_turn.started_at), "2026-11-24T00:02:08Z"
+        )
+
+    def test_unreadable_entries_are_not_an_empty_transcript(self) -> None:
+        responses = self._base_responses({**self._session(), "activity": "active"})
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "turn-1",
+                                "state": "running",
+                                "startedAt": "2026-11-24T00:02:08Z",
+                            }
+                        ],
+                        "entries": "nope",
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        session = outcome.foto.sessions[0]
+        self.assertIsNone(session.progress)
+        self.assertFalse(session.progress_readable)
+        self.assertIsNotNone(session.open_turn)
+
     def test_unreadable_date_on_a_running_turn_does_not_stop_the_tick(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
         responses[
