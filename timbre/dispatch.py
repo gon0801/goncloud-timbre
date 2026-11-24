@@ -1731,8 +1731,9 @@ def run_tick(
             pending_hechos.append(hecho)
 
         # A notice already going out for this worker tells the coordinator to read the
-        # same transcript. It only covers the report while it is still unsent: a fact
-        # dropped above as already delivered must not swallow a newer report.
+        # same transcript. It covers the report only while that notice is unsent, and
+        # it carries the report's key so the report never sounds again on its own.
+        covered_f8: dict[str, list[str]] = {}
         covered_sessions = {
             hecho.session_id
             for hecho in pending_hechos
@@ -1743,6 +1744,7 @@ def run_tick(
             kept_hechos: list[Hecho] = []
             for hecho in pending_hechos:
                 if hecho.kind == "F8_worker_report" and hecho.session_id in covered_sessions:
+                    covered_f8.setdefault(hecho.session_id, []).append(hecho.fact_key)
                     record_event(
                         {
                             "ts": captured_str,
@@ -1904,6 +1906,12 @@ def run_tick(
                 continue
 
             keys = tuple(hecho.fact_key for hecho in notice.facts)
+            keys += tuple(
+                key
+                for hecho in notice.facts
+                if hecho.kind in ("F1_worker_idle", "F6_worker_hung", "F7_turn_cut")
+                for key in covered_f8.get(hecho.session_id or "", ())
+            )
             if recovery_cid is not None:
                 cid = recovery_cid
                 covered = tuple(

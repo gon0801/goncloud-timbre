@@ -4706,6 +4706,51 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
             message = later.send_calls[0][later.send_calls[0].index("--message") + 1]
             self.assertTrue(message.startswith("[TIMBRE] F8_worker_report"), message)
 
+    def test_one_report_and_a_delivered_idle_notice_send_once_over_two_ticks(self) -> None:
+        # Tick 1 sends F1 and covers the report. With the coordinator still idle and
+        # no new turn, tick 2 must not send the same report again.
+        with tempfile.TemporaryDirectory() as td:
+            ao_dir = Path(td) / "ao"
+            ao_dir.mkdir()
+            _write_reports_db(
+                ao_dir / "ao.db",
+                [
+                    (
+                        "rpt_aaaaaaaa-0000-4000-8000-000000000003",
+                        "goncloud-orbit-40",
+                        "goncloud-orbit",
+                        "needs_input",
+                        "2026-11-24 17:41:05.000000 +0000 UTC",
+                        "pending",
+                    )
+                ],
+            )
+            state_dir = Path(td) / "state"
+            first = self._world(ao_dir, worker_last_at=_utc(2026, 11, 24, 17, 41, 0))
+            run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=first,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 43, 30),
+            )
+            self.assertEqual(len(first.send_calls), 1)
+            message = first.send_calls[0][first.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F1_worker_idle"), message)
+
+            second = self._world(ao_dir, worker_last_at=_utc(2026, 11, 24, 17, 41, 0))
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=second,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 17, 44, 30),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(second.send_calls, [])
+
     def test_a_done_report_of_a_terminated_worker_still_sounds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ao_dir = Path(td) / "ao"
