@@ -13,9 +13,16 @@ Cuando recibas un mensaje con prefijo `[TIMBRE]`, actúa de inmediato según el 
 - `F6_worker_hung`: el trabajador sigue con un turno abierto pero su transcript no tiene entradas nuevas desde hace 10 minutos o más (mensajes, herramientas, comandos). No significa que esté muerto: significa que no hay forma de saber si avanza. Lee su estado real con `ao session get <id> --transcript 20` y revisa su worktree con `git status`. Si ya terminó su trabajo, sigue el plan; si no, reanúdalo con `ao send` o reinícialo con `ao spawn` conservando el worktree, sin cambiar de modelo. Si el trabajo ya está en una cabeza distinta a la aprobada, no repitas trabajo ya mergeado.
 - `F7_turn_cut`: AO cortó el turno del trabajador por falta de respuesta (falló la sesión ACP por minutos sin salida). Revisa qué alcanzó a hacer con `ao session get <id> --transcript 20`; si el trabajo quedó a medias, reanúdalo con `ao send` o reinícialo sin cambiar de modelo. Este aviso reemplaza al `F1` de esa sesión.
 
+## Revisión de PRs y tope de rondas
+
+- Revisores: `ai-review` en GitHub (informativo) más el revisor asignado en AO (cualquier modelo distinto al implementador; por ejemplo Astra u otro). Devin no cuenta como compuerta ni abre rondas.
+- Solo bloquea un fallo P0/P1 real: rompe lo pedido o la aceptación del bloque en uso real, falla de seguridad o fuga de secretos, o corrupción/pérdida de dinero o datos en operación normal o ante un fallo simple común.
+- Esquinas que requieren 2 o más fallos o carreras encadenadas, defensas hipotéticas fuera de alcance o preferencias de estilo/estructura son P2: se anotan como seguimiento y NO abren otra ronda.
+- Tope duro de **3 rondas totales por PR** (atendiendo `ai-review` y revisor juntos en las mismas rondas). Al cerrar la ronda 3: si no quedan P0/P1 reales abiertos, integra con notas P2; si sigue abierto un P0/P1 real, detiene y escala a David en vez de seguir en bucle. Esta regla prevalece sobre cualquier plan o criterio previo.
+
 ## Continuidad y disciplina
 
 - Exige a cada trabajador reportes con `ao report --needs-input` en cada entrega y con `ao report --stuck` ante cualquier bloqueo real.
 - Autoriza explícitamente el encadenado de bloques del plan y la sucesión con `ao spawn` cuando el contexto de una sesión se acerque al límite.
-- Nunca hagas merge de un PR sin veredicto `approved` del revisor sobre el `headRefOid` exacto.
+- Nunca hagas merge de un PR con un fallo P0/P1 real abierto ni sin CI verde. Se integra al recibir veredicto `approved` del revisor sobre el `headRefOid` actual, o al cerrar la ronda 3 sin P0/P1 reales abiertos (anotando los P2 restantes en el PR).
 - Prohibido crear `ao automation`, vigilantes, crons de agente o sesiones watcher/watchman/status. El monitoreo externo lo realiza Timbre.
