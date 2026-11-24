@@ -1059,6 +1059,32 @@ def _retry_pending_david_alerts(
     return changed
 
 
+def _cover_idle_spell(
+    state: TimbreState,
+    notice: Notice,
+    sessions_by_id: Mapping[str, SessionSnapshot],
+) -> None:
+    """Mark the idle spell a delivered cut already reported for that session."""
+    for hecho in notice.facts:
+        if hecho.kind != "F7_turn_cut" or not hecho.session_id:
+            continue
+        session = sessions_by_id.get(hecho.session_id)
+        if session is not None:
+            state.covered_idle[hecho.session_id] = format_utc_timestamp(
+                session.last_activity_at
+            )
+
+
+def _is_covered_idle(state: TimbreState, hecho: Hecho) -> bool:
+    """Return True when a delivered cut already spoke for this idle spell."""
+    if hecho.kind != "F1_worker_idle" or not hecho.session_id:
+        return False
+    covered = state.covered_idle.get(hecho.session_id)
+    if not covered:
+        return False
+    return hecho.fact_key == f"f1:{hecho.project_id}:{hecho.session_id}:{covered}"
+
+
 def _remember_cuts(
     hechos: Sequence[Hecho],
     *,
@@ -1161,14 +1187,9 @@ def _remember_cuts(
     kept: list[Hecho] = []
     for hecho in hechos:
         if hecho.kind == "F1_worker_idle" and hecho.session_id in cut_sessions:
-            # The cut is this episode's notice; the F1 key is marked so the same
-            # idle spell cannot sound again once the cut is delivered.
-            state.sent_keys[hecho.fact_key] = {
-                "status": "sent",
-                "updated_at": captured_str,
-                "kind": hecho.kind,
-                "covered_by": "F7_turn_cut",
-            }
+            # The cut is this episode's notice. Its key is covered only when the cut
+            # is actually delivered (see _cover_idle_spell), so a cut that never
+            # arrives cannot swallow the F1 as well.
             record_event(
                 {
                     "ts": captured_str,
@@ -1608,6 +1629,17 @@ def run_tick(
                     }
                 )
                 continue
+            if _is_covered_idle(state, hecho):
+                record_event(
+                    {
+                        "ts": captured_str,
+                        "event": "f1_covered_by_cut",
+                        "project_id": hecho.project_id,
+                        "kind": hecho.kind,
+                        "fact_key": hecho.fact_key,
+                    }
+                )
+                continue
             prior = state.sent_keys.get(hecho.fact_key)
             if prior and prior.get("status") == "sent":
                 continue
@@ -1802,6 +1834,7 @@ def run_tick(
                             "client_message_id": cid,
                             "orch_id": orch.id,
                         }
+                    _cover_idle_spell(state, notice, sessions_by_id)
                     state.hourly_sends.setdefault(pid, []).append(captured_str)
                     state.last_alert_check[pid] = {
                         "orch_last_at": format_utc_timestamp(orch.last_activity_at),
@@ -1957,6 +1990,7 @@ def run_tick(
                         "client_message_id": cid,
                         "orch_id": orch.id,
                     }
+                _cover_idle_spell(state, notice, sessions_by_id)
                 state.hourly_sends.setdefault(pid, []).append(captured_str)
                 state.last_alert_check[pid] = {
                     "orch_last_at": format_utc_timestamp(orch.last_activity_at),

@@ -404,6 +404,7 @@ class TimbreState:
     ignored_failed_turns: dict[str, list[str]] = field(default_factory=dict)
     notified_nonstandard: dict[str, str] = field(default_factory=dict)
     pending_cuts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    covered_idle: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -419,6 +420,7 @@ class TimbreState:
             },
             "notified_nonstandard": self.notified_nonstandard,
             "pending_cuts": self.pending_cuts,
+            "covered_idle": self.covered_idle,
         }
 
     @classmethod
@@ -491,6 +493,13 @@ class TimbreState:
                 if isinstance(key, str) and isinstance(value, Mapping):
                     pending_cuts[key] = dict(value)
 
+        covered_idle: dict[str, str] = {}
+        covered_raw = data.get("covered_idle")
+        if isinstance(covered_raw, Mapping):
+            for key, value in covered_raw.items():
+                if isinstance(key, str) and isinstance(value, str):
+                    covered_idle[key] = value
+
         return cls(
             version=STATE_VERSION,
             sent_keys=sent_keys,
@@ -502,6 +511,7 @@ class TimbreState:
             ignored_failed_turns=ignored_failed_turns,
             notified_nonstandard=notified_nonstandard,
             pending_cuts=pending_cuts,
+            covered_idle=covered_idle,
         )
 
     @classmethod
@@ -547,6 +557,16 @@ class TimbreState:
             if recent:
                 kept_hourly[pid] = recent
         self.hourly_sends = kept_hourly
+
+        kept_covered: dict[str, str] = {}
+        for session_id, raw_ts in self.covered_idle.items():
+            try:
+                covered_at = parse_utc_timestamp(raw_ts)
+            except ValueError:
+                continue
+            if covered_at >= sent_cutoff:
+                kept_covered[session_id] = raw_ts
+        self.covered_idle = kept_covered
 
 
 @dataclass
