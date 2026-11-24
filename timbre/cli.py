@@ -124,6 +124,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=120,
         help="Threshold in seconds before an idle worker emits F1_worker_idle (default: 120).",
     )
+    detect_parser.add_argument(
+        "--stall-seconds",
+        type=int,
+        default=600,
+        help="Seconds without a new transcript entry before an open worker turn counts as hung (default: 600).",
+    )
 
     # --- tick ---
     tick_parser = subparsers.add_parser(
@@ -163,6 +169,12 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=120,
         help="Threshold in seconds before an idle worker emits F1_worker_idle (default: 120).",
+    )
+    tick_parser.add_argument(
+        "--stall-seconds",
+        type=int,
+        default=600,
+        help="Seconds without a new transcript entry before an open worker turn emits F6_worker_hung (default: 600).",
     )
     tick_parser.add_argument(
         "--ssh-host",
@@ -852,7 +864,10 @@ def main(
         hechos = detect(
             prev_foto,
             curr_foto,
-            config=DetectorConfig(worker_idle_seconds=args.idle_seconds),
+            config=DetectorConfig(
+                worker_idle_seconds=args.idle_seconds,
+                worker_stall_seconds=args.stall_seconds,
+            ),
         )
         if args.as_json:
             payload = {
@@ -884,6 +899,7 @@ def main(
             gh_bin=gh_bin,
             config=TickConfig(
                 idle_seconds=args.idle_seconds,
+                stall_seconds=args.stall_seconds,
                 only_projects=only_projects,
                 dry_run=args.dry_run,
             ),

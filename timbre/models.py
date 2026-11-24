@@ -23,6 +23,8 @@ FactKind = Literal[
     "F3_review_stalled",
     "F4_orch_terminated",
     "F5_stalled_2h",
+    "F6_worker_hung",
+    "F7_turn_cut",
     "Q_quota_back",
 ]
 FactTarget = Literal["orchestrator", "david"]
@@ -48,6 +50,8 @@ VALID_FACT_KINDS: frozenset[str] = frozenset(
         "F3_review_stalled",
         "F4_orch_terminated",
         "F5_stalled_2h",
+        "F6_worker_hung",
+        "F7_turn_cut",
         "Q_quota_back",
     }
 )
@@ -174,6 +178,37 @@ class TurnSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class ProgressSnapshot:
+    """Newest durable transcript entry: the only sign that a session is moving.
+
+    AO's `activity` flag says what the harness believes, not whether output kept
+    coming. A session can sit at `active` for an hour with no new entry.
+    """
+
+    last_entry_at: datetime
+    last_step: str
+    turn_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "last_entry_at": format_utc_timestamp(self.last_entry_at),
+            "last_step": self.last_step,
+            "turn_id": self.turn_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProgressSnapshot:
+        turn_id = data.get("turn_id")
+        if turn_id is not None and not isinstance(turn_id, str):
+            raise ValueError("field 'turn_id' must be str or None")
+        return cls(
+            last_entry_at=parse_utc_timestamp(_require_str(data, "last_entry_at")),
+            last_step=_require_str(data, "last_step"),
+            turn_id=turn_id,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class SessionSnapshot:
     id: str
     project_id: str
@@ -186,6 +221,8 @@ class SessionSnapshot:
     pr_numbers: tuple[int, ...]
     last_turn: TurnSnapshot | None = None
     activity_detail: str | None = None
+    progress: ProgressSnapshot | None = None
+    open_turn: TurnSnapshot | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -200,6 +237,8 @@ class SessionSnapshot:
             "pr_numbers": list(self.pr_numbers),
             "last_turn": self.last_turn.to_dict() if self.last_turn is not None else None,
             "activity_detail": self.activity_detail,
+            "progress": self.progress.to_dict() if self.progress is not None else None,
+            "open_turn": self.open_turn.to_dict() if self.open_turn is not None else None,
         }
 
     @classmethod
@@ -215,6 +254,12 @@ class SessionSnapshot:
         raw_detail = data.get("activity_detail")
         if raw_detail is not None and not isinstance(raw_detail, str):
             raise ValueError("field 'activity_detail' must be str or null")
+        raw_progress = data.get("progress")
+        if raw_progress is not None and not isinstance(raw_progress, Mapping):
+            raise ValueError("field 'progress' must be an object or null")
+        raw_open_turn = data.get("open_turn")
+        if raw_open_turn is not None and not isinstance(raw_open_turn, Mapping):
+            raise ValueError("field 'open_turn' must be an object or null")
         return cls(
             id=_require_str(data, "id"),
             project_id=_require_str(data, "project_id"),
@@ -229,6 +274,16 @@ class SessionSnapshot:
                 TurnSnapshot.from_dict(raw_turn) if isinstance(raw_turn, Mapping) else None
             ),
             activity_detail=raw_detail,
+            progress=(
+                ProgressSnapshot.from_dict(raw_progress)
+                if isinstance(raw_progress, Mapping)
+                else None
+            ),
+            open_turn=(
+                TurnSnapshot.from_dict(raw_open_turn)
+                if isinstance(raw_open_turn, Mapping)
+                else None
+            ),
         )
 
 
@@ -441,3 +496,5 @@ class DetectorConfig:
     worker_idle_seconds: int = 120
     review_stalled_seconds: int = 2700
     project_stalled_seconds: int = 7200
+    worker_stall_seconds: int = 600
+    cut_turn_fresh_seconds: int = 3600

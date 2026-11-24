@@ -12,6 +12,13 @@
 - Termina el turno cuando el lote acabe, con `ao report` del resultado.
 - Si no puedes seguir vigilando dentro del turno, usa `ao report --stuck` y di qué falta.
 
+## Comandos en segundo plano
+
+- Todo comando en segundo plano lleva límite de tiempo: `timeout 120 <comando>` en bash, o el equivalente del lenguaje o del sistema.
+- Un comando en segundo plano no puede pedir entrada. Ciérrale la entrada con `< /dev/null` y evita los procesos que esperan teclado o confirmación.
+- Antes de cerrar el turno, mata lo que hayas dejado corriendo y comprueba que no queda ningún proceso hijo esperando.
+- Si un comando se quedó esperando y ya no lo necesitas, mátalo y sigue; no cierres el turno dejándolo vivo.
+
 ## Continuidad y relevo
 
 - Si el plan tiene bloques siguientes autorizados por el coordinador, encadena el siguiente bloque sin esperar orden manual.

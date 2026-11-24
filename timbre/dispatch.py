@@ -433,6 +433,7 @@ class TickConfig:
     rate_cap_per_hour: int = 20
     max_unanswered_alerts: int = 2
     idle_seconds: int = 120
+    stall_seconds: int = 600
     only_projects: frozenset[str] | None = None
     dry_run: bool = False
 
@@ -1372,7 +1373,10 @@ def run_tick(
         detection = detect_with_held(
             prev_foto,
             curr_foto,
-            config=DetectorConfig(worker_idle_seconds=config.idle_seconds),
+            config=DetectorConfig(
+                worker_idle_seconds=config.idle_seconds,
+                worker_stall_seconds=config.stall_seconds,
+            ),
         )
         hechos = detection.hechos
         if config.only_projects is not None:

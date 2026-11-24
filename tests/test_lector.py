@@ -2147,6 +2147,106 @@ class TestTurnReading(unittest.TestCase):
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
         self.assertIsInstance(outcome, CliContractError)
 
+    def test_active_session_reports_progress_and_its_open_turn(self) -> None:
+        responses = self._base_responses({**self._session(), "activity": "active"})
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=self._fixture("ao_0153_session_get_20_hung_turn.json"),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        session = outcome.foto.sessions[0]
+        self.assertEqual(session.activity, "active")
+        self.assertIsNotNone(session.open_turn)
+        assert session.open_turn is not None
+        self.assertEqual(session.open_turn.state, "running")
+        self.assertIsNone(session.open_turn.completed_at)
+        self.assertIsNone(session.last_turn)
+        self.assertIsNotNone(session.progress)
+        assert session.progress is not None
+        self.assertEqual(
+            format_utc_timestamp(session.progress.last_entry_at), "2026-11-24T00:47:40Z"
+        )
+        self.assertEqual(session.progress.last_step, "command: (redacted)")
+        self.assertEqual(session.progress.turn_id, session.open_turn.id)
+
+    def test_progress_survives_a_window_without_turns(self) -> None:
+        responses = self._base_responses({**self._session(), "activity": "active"})
+        payload = json.loads(self._fixture("ao_0153_session_get_20_no_turns.json"))
+        response = CmdResult(returncode=0, stdout=json.dumps(payload), stderr="")
+        for window in ("20", "60"):
+            responses[
+                ("/bin/ao", "session", "get", "s-1", "--transcript", window, "--cap", "200", "--json")
+            ] = response
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        session = outcome.foto.sessions[0]
+        self.assertIsNone(session.last_turn)
+        self.assertIsNotNone(session.progress, "entries must still date the session")
+        assert session.progress is not None
+        self.assertEqual(
+            format_utc_timestamp(session.progress.last_entry_at),
+            "2026-11-23T18:18:07Z",
+        )
+
+    def test_undated_in_flight_turn_is_skipped_not_fatal(self) -> None:
+        responses = self._base_responses({**self._session(), "activity": "active"})
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [{"id": "turn-x", "state": "queued"}],
+                        "entries": [{"createdAt": "2026-11-24T00:47:40Z", "kind": "activity"}],
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        session = outcome.foto.sessions[0]
+        self.assertIsNone(session.open_turn)
+        self.assertIsNotNone(session.progress)
+
+    def test_undated_entries_leave_progress_unknown(self) -> None:
+        responses = self._base_responses({**self._session(), "activity": "active"})
+        responses[
+            ("/bin/ao", "session", "get", "s-1", "--transcript", "20", "--cap", "200", "--json")
+        ] = CmdResult(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "turn-1",
+                                "state": "running",
+                                "requestedAt": "2026-11-24T00:02:00Z",
+                            }
+                        ],
+                        "entries": [
+                            {"kind": "activity", "activityKind": "command", "summary": "s"},
+                            {"createdAt": "not-a-date", "summary": "s"},
+                        ],
+                    }
+                }
+            ),
+            stderr="",
+        )
+        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertIsNone(outcome.foto.sessions[0].progress)
+
     def test_real_0153_window_without_turns_retries_with_60_and_uses_its_turn(self) -> None:
         responses = self._base_responses(self._session())
         responses[

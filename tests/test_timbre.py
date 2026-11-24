@@ -128,6 +128,7 @@ class FakeAoWorld:
         send_stderr: str = "",
         on_send: Any = None,
         turns_by_session: dict[str, list[dict[str, Any]]] | None = None,
+        transcripts_by_session: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.ao_version = ao_version
         self.daemon_offline = daemon_offline
@@ -141,6 +142,7 @@ class FakeAoWorld:
         self.send_stderr = send_stderr
         self.on_send = on_send
         self.turns_by_session = turns_by_session or {}
+        self.transcripts_by_session = transcripts_by_session or {}
         self.send_calls: list[list[str]] = []
         self.all_calls: list[list[str]] = []
 
@@ -193,6 +195,10 @@ class FakeAoWorld:
 
         if len(args) == 8 and args[0] == "session" and args[1] == "get":
             session_id = args[2]
+            if session_id in self.transcripts_by_session:
+                return CmdResult(
+                    0, json.dumps(self.transcripts_by_session[session_id]), ""
+                )
             if session_id in self.turns_by_session:
                 return CmdResult(
                     0,
@@ -401,6 +407,150 @@ class TestActionGuard(unittest.TestCase):
             session_id="comparativa-encargos-1g3jgj4r-3",
         )
         self.assertLessEqual(len(format_timbre_message(hecho)), 400)
+
+class TestHungTurnFromTheRealStop(unittest.TestCase):
+    """2026-11-24: goncloud-orbit-35 stayed `active` with no new entry for 15+ min.
+
+    The fixture is a trimmed, redacted copy of the real `ao session get` payload for
+    that session while it hung: one open turn, and the last entry at 00:47:40Z.
+    """
+
+    FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ao_0153_session_get_20_hung_turn.json"
+    TICK_AT = _utc(2026, 11, 24, 0, 58, 0)
+
+    def setUp(self) -> None:
+        self.payload = json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        self.session_id = self.payload["session"]["id"]
+        self.project_id = self.payload["session"]["projectId"]
+
+    def _world(self, payload: dict[str, Any] | None = None) -> FakeAoWorld:
+        return FakeAoWorld(
+            projects=[{"id": self.project_id, "repo": None}],
+            sessions=[
+                _make_ao_session_json(
+                    session_id="goncloud-orbit-32",
+                    project_id=self.project_id,
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=_utc(2026, 11, 24, 0, 46, 0),
+                ),
+                _make_ao_session_json(
+                    session_id=self.session_id,
+                    project_id=self.project_id,
+                    role="worker",
+                    activity="active",
+                    last_activity_at=_utc(2026, 11, 24, 0, 47, 40),
+                ),
+            ],
+            transcripts_by_session={self.session_id: payload or self.payload},
+        )
+
+    def test_hung_turn_wakes_the_coordinator_once_with_the_real_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = self._world()
+            notifier = FakeNotifier()
+
+            report = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: self.TICK_AT,
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            sent = world.send_calls[0]
+            self.assertIn("--session", sent)
+            self.assertEqual(sent[sent.index("--session") + 1], "goncloud-orbit-32")
+            message = sent[sent.index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F6_worker_hung"))
+            self.assertIn(self.session_id, message)
+            self.assertIn("2026-11-24T00:47:40Z", message)
+            self.assertIn("sin avance", message)
+            self.assertIn("último paso: command: (redacted)", message)
+            self.assertIn(f"ao session get {self.session_id} --transcript 20", message)
+            self.assertIn("sin cambiar de modelo", message)
+            self.assertLessEqual(len(message), 400)
+            self.assertEqual(notifier.messages, [])
+
+            # The same stop point must not sound twice.
+            second = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=self._world(),
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 0, 59, 0),
+            )
+            self.assertEqual(second.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+
+    def test_a_worker_that_keeps_writing_new_entries_stays_quiet(self) -> None:
+        payload = json.loads(json.dumps(self.payload))
+        payload["transcript"]["entries"].append(
+            {"kind": "activity", "activityKind": "command", "createdAt": "2026-11-24T00:57:40Z"}
+        )
+        with tempfile.TemporaryDirectory() as td:
+            world = self._world(payload)
+            report = run_tick(
+                state_dir=Path(td),
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: self.TICK_AT,
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(world.send_calls, [])
+            self.assertEqual(report.hechos_count, 0)
+
+    def test_a_cut_turn_wakes_the_coordinator(self) -> None:
+        payload = json.loads(json.dumps(self.payload))
+        payload["session"]["activity"] = {
+            "state": "idle",
+            "lastActivityAt": "2026-11-24T01:03:06Z",
+        }
+        payload["transcript"]["turns"] = [
+            {
+                "id": "e37336fe-66cb-46b7-b29a-c080e614b326",
+                "state": "failed",
+                "requestedAt": "2026-11-24T00:02:00Z",
+                "startedAt": "2026-11-24T00:02:08Z",
+                "completedAt": "2026-11-24T01:03:06Z",
+                "errorMessage": (
+                    'ACP session/prompt: {"code":-32603,"message":"provider stopped '
+                    'responding: no ACP output for 15m0s; failing the stalled prompt",'
+                    '"data":{"providerData":{"ao.promptStalled":true}}}'
+                ),
+            }
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            world = self._world(payload)
+            world.sessions[1] = _make_ao_session_json(
+                session_id=self.session_id,
+                project_id=self.project_id,
+                role="worker",
+                activity="idle",
+                status="commented",
+                last_activity_at=_utc(2026, 11, 24, 1, 3, 6),
+            )
+            report = run_tick(
+                state_dir=Path(td),
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 5, 0),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F7_turn_cut"))
+            self.assertIn("por falta de respuesta", message)
+            self.assertLessEqual(len(message), 400)
+
 
 class TestDispatchFlows(unittest.TestCase):
     def test_normal_send_write_ahead_dedupe_and_wake_confirmed(self) -> None:

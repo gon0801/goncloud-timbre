@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
 import ntpath
@@ -36,6 +36,7 @@ from timbre.models import (
     FotoOk,
     ProjectInfo,
     PrSnapshot,
+    ProgressSnapshot,
     ReadOutcome,
     ReviewSnapshot,
     SessionSnapshot,
@@ -55,6 +56,7 @@ TURN_TRANSCRIPT_ENTRIES = 20
 TURN_TRANSCRIPT_RETRY_ENTRIES = 60
 TURN_TRANSCRIPT_CAP = 200
 _FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed", "recovered"})
+_IN_FLIGHT_TURN_STATES: frozenset[str] = frozenset({"running", "queued"})
 _NO_TRANSCRIPT_MARKERS: tuple[str, ...] = (
     "no durable transcript",
     "terminal ui",
@@ -605,20 +607,84 @@ def _parse_gh_prs(
     return snapshots
 
 
-def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
-    """Pick the newest finished turn from `ao session get --transcript --json`."""
+@dataclass(frozen=True, slots=True)
+class TranscriptRead:
+    """What one `ao session get` tells us: turns plus the newest durable entry."""
+
+    last_turn: TurnSnapshot | None
+    open_turn: TurnSnapshot | None
+    progress: ProgressSnapshot | None
+
+
+def _parse_progress(payload: Any) -> ProgressSnapshot | None | str:
+    """Return the newest transcript entry, or None when the window has none we can date."""
     if not isinstance(payload, dict):
         return "session get payload is not a JSON object"
     transcript = payload.get("transcript")
     if not isinstance(transcript, dict):
         return "session get payload is missing the 'transcript' object"
+    raw_entries = transcript.get("entries")
+    if raw_entries is None:
+        return None
+    if not isinstance(raw_entries, list):
+        return "field 'entries' must be a list"
+
+    newest_at: datetime | None = None
+    newest_entry: Mapping[str, Any] | None = None
+    for item in raw_entries:
+        if not isinstance(item, Mapping):
+            continue
+        raw_at = item.get("createdAt")
+        if not isinstance(raw_at, str) or not raw_at:
+            continue
+        try:
+            entry_at = parse_utc_timestamp(raw_at)
+        except ValueError:
+            continue
+        if newest_at is None or entry_at > newest_at:
+            newest_at = entry_at
+            newest_entry = item
+
+    if newest_at is None or newest_entry is None:
+        return None
+
+    raw_turn_id = newest_entry.get("turnId")
+    turn_id = raw_turn_id if isinstance(raw_turn_id, str) and raw_turn_id else None
+    return ProgressSnapshot(
+        last_entry_at=newest_at,
+        last_step=_describe_entry(newest_entry),
+        turn_id=turn_id,
+    )
+
+
+def _describe_entry(entry: Mapping[str, Any]) -> str:
+    """Name the last step in plain words for the coordinator's alert."""
+    kind = entry.get("activityKind") or entry.get("kind")
+    label = kind if isinstance(kind, str) and kind else "entrada"
+    summary = entry.get("summary")
+    if not isinstance(summary, str):
+        summary = entry.get("text")
+    detail = " ".join(summary.split()) if isinstance(summary, str) else ""
+    if not detail:
+        return label
+    return f"{label}: {detail[:120]}"
+
+
+def _parse_turns(payload: Any) -> tuple[TurnSnapshot | None, TurnSnapshot | None] | str:
+    """Pick the newest finished turn and the newest in-flight turn from one payload."""
+    if not isinstance(payload, dict):
+        return "session get payload is not a JSON object"
+    transcript = payload.get("transcript")
+    if not isinstance(transcript, dict):
+        return "session get payload is missing the 'transcript' object"
+    if "turns" not in transcript or transcript.get("turns") is None:
+        return None, None
     raw_turns = transcript.get("turns")
-    if raw_turns is None:
-        return "missing required field 'turns'"
     if not isinstance(raw_turns, list):
         return "field 'turns' must be a list"
 
     finished: list[TurnSnapshot] = []
+    in_flight: list[TurnSnapshot] = []
     unknown_positions: list[datetime] = []
     unorderable_unknown = False
     for item in raw_turns:
@@ -638,60 +704,76 @@ def _parse_last_turn(payload: Any) -> TurnSnapshot | None | str:
             else:
                 unorderable_unknown = True
             continue
-        if state not in _FINISHED_TURN_STATES:
-            continue
         started_raw = item.get("requestedAt") or item.get("startedAt")
         if not isinstance(started_raw, str) or not started_raw:
-            return "finished turn missing 'requestedAt'"
+            if state in _FINISHED_TURN_STATES:
+                return "finished turn missing 'requestedAt'"
+            # An undated in-flight turn cannot place itself on the timeline. Skip it
+            # rather than abort the tick: one bad turn must not stop the whole cycle.
+            continue
         try:
             started_at = parse_utc_timestamp(started_raw)
         except ValueError as exc:
-            return f"finished turn invalid 'requestedAt': {exc}"
+            return f"turn invalid 'requestedAt': {exc}"
         completed_at: datetime | None = None
         completed_raw = item.get("completedAt")
         if isinstance(completed_raw, str) and completed_raw:
             try:
                 completed_at = parse_utc_timestamp(completed_raw)
             except ValueError as exc:
-                return f"finished turn invalid 'completedAt': {exc}"
+                return f"turn invalid 'completedAt': {exc}"
         raw_error = item.get("errorMessage")
         if raw_error is not None and not isinstance(raw_error, str):
             return "turn 'errorMessage' must be a string or null"
-        finished.append(
-            TurnSnapshot(
-                id=turn_id,
-                state=state,  # type: ignore[arg-type]
-                started_at=started_at,
-                completed_at=completed_at,
-                error=raw_error or None,
-            )
+        snapshot = TurnSnapshot(
+            id=turn_id,
+            state=state,  # type: ignore[arg-type]
+            started_at=started_at,
+            completed_at=completed_at,
+            error=raw_error or None,
         )
+        if state in _FINISHED_TURN_STATES:
+            finished.append(snapshot)
+        elif state in _IN_FLIGHT_TURN_STATES:
+            in_flight.append(snapshot)
 
-    if not finished:
-        return None
-    if unorderable_unknown:
-        return None
-    newest = max(finished, key=lambda turn: (turn.started_at, turn.id))
-    if unknown_positions and max(unknown_positions) >= newest.started_at:
-        return None
-    return newest
+    newest_finished: TurnSnapshot | None = None
+    if finished:
+        if unorderable_unknown:
+            newest_finished = None
+        else:
+            newest_finished = max(finished, key=lambda turn: (turn.started_at, turn.id))
+            if unknown_positions and max(unknown_positions) >= newest_finished.started_at:
+                newest_finished = None
+
+    newest_in_flight: TurnSnapshot | None = None
+    if in_flight:
+        if unorderable_unknown:
+            newest_in_flight = None
+        else:
+            newest_in_flight = max(in_flight, key=lambda turn: (turn.started_at, turn.id))
+            if unknown_positions and max(unknown_positions) >= newest_in_flight.started_at:
+                newest_in_flight = None
+
+    return newest_finished, newest_in_flight
 
 
-def _read_last_turn(
+def _read_transcript(
     resolved_ao: str,
     session: SessionSnapshot,
     *,
     runner: CommandRunner,
     ao_timeout: float,
     ao_version: str,
-) -> TurnSnapshot | None | DaemonOffline | CliContractError:
-    """Read the newest finished turn, retrying once when the window omits `turns`.
+) -> TranscriptRead | None | DaemonOffline | CliContractError:
+    """Read the newest transcript window: turns plus the newest entry that dates it.
 
     AO 0.15.3 omits `turns` when the requested entry window does not cross a turn
     boundary. That is not a contract error: retry once with a wider window, then
-    leave the turn unknown so one session cannot stop the whole tick.
+    keep the turns unknown while still using the entries of the widest window.
     """
     windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
+    progress: ProgressSnapshot | None = None
 
     def contract(detail: str) -> CliContractError:
         return CliContractError(
@@ -702,7 +784,7 @@ def _read_last_turn(
             session_id=session.id,
         )
 
-    for index, window in enumerate(windows):
+    for window in windows:
         turn_cmd = (
             f"ao session get {session.id} --transcript {window} "
             f"--cap {TURN_TRANSCRIPT_CAP} --json"
@@ -738,17 +820,22 @@ def _read_last_turn(
         transcript = turn_payload.get("transcript")
         if not isinstance(transcript, dict):
             return contract("session get payload is missing the 'transcript' object")
-        if "turns" not in transcript:
-            if index + 1 < len(windows):
-                continue
-            return None
-        if not isinstance(transcript.get("turns"), list):
-            return contract("field 'turns' must be a list")
-        parsed_turn = _parse_last_turn(turn_payload)
-        if isinstance(parsed_turn, str):
-            return contract(parsed_turn)
-        return parsed_turn
-    return None
+        parsed_progress = _parse_progress(turn_payload)
+        if isinstance(parsed_progress, str):
+            return contract(parsed_progress)
+        if parsed_progress is not None:
+            progress = parsed_progress
+        if "turns" not in transcript or transcript.get("turns") is None:
+            continue
+        parsed_turns = _parse_turns(turn_payload)
+        if isinstance(parsed_turns, str):
+            return contract(parsed_turns)
+        return TranscriptRead(
+            last_turn=parsed_turns[0],
+            open_turn=parsed_turns[1],
+            progress=progress,
+        )
+    return TranscriptRead(last_turn=None, open_turn=None, progress=progress)
 
 
 def read_foto(
@@ -1004,22 +1091,34 @@ def read_foto(
             continue
         sessions.append(parsed)
 
-    # 4. Read the newest finished turn for live quiet sessions (wake sanity and quota state)
+    # 4. Read the transcript of every live session: the last finished turn, the open
+    #    turn, and the newest durable entry. AO's activity flag alone cannot tell a
+    #    working session from one that stopped producing output an hour ago.
     enriched_sessions: list[SessionSnapshot] = []
     for session in sessions:
-        if session.is_terminated or session.activity == "active":
+        if session.is_terminated:
             enriched_sessions.append(session)
             continue
-        turn = _read_last_turn(
+        transcript_read = _read_transcript(
             resolved_ao,
             session,
             runner=runner,
             ao_timeout=ao_timeout,
             ao_version=ao_version,
         )
-        if isinstance(turn, (DaemonOffline, CliContractError)):
-            return turn
-        enriched_sessions.append(replace(session, last_turn=turn))
+        if isinstance(transcript_read, (DaemonOffline, CliContractError)):
+            return transcript_read
+        if transcript_read is None:
+            enriched_sessions.append(session)
+            continue
+        enriched_sessions.append(
+            replace(
+                session,
+                last_turn=transcript_read.last_turn,
+                open_turn=transcript_read.open_turn,
+                progress=transcript_read.progress,
+            )
+        )
     sessions = enriched_sessions
 
     # 5. Read reviews for live non-terminated workers only

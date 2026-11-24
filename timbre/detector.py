@@ -10,8 +10,10 @@ from timbre.models import (
     Foto,
     Hecho,
     SessionSnapshot,
+    TurnSnapshot,
     format_utc_timestamp,
 )
+from timbre.quota import is_quota_error
 
 _F1_ACTION = (
     "Lee el último reporte: ao session get {session} --transcript 20. "
@@ -19,6 +21,75 @@ _F1_ACTION = (
     "reportar al acabar (no esperes sin turno). "
     "Si llegan reportes viejos, compáralos con el estado actual."
 )
+
+_F6_ACTION = (
+    "Lee su estado real: ao session get {session} --transcript 20. "
+    "Si ya terminó su trabajo, sigue el plan; si no, reanúdalo con ao send "
+    "o reinícialo sin cambiar de modelo."
+)
+
+_F7_ACTION = (
+    "Revisa qué alcanzó a hacer: ao session get {session} --transcript 20. "
+    "Si el trabajo quedó a medias, reanúdalo con ao send o reinícialo sin cambiar de modelo."
+)
+
+# A turn AO itself gave up on: the ACP host failed the prompt after minutes of
+# silence. These are the strings AO 0.15.x writes into the turn's errorMessage.
+_CUT_TURN_MARKERS: tuple[str, ...] = (
+    "promptstalled",
+    "no acp output",
+    "provider stopped responding",
+    "stalled prompt",
+)
+
+
+def is_cut_turn_error(error: str | None) -> bool:
+    """Return True when AO ended the turn because the harness stopped answering."""
+    if not error:
+        return False
+    lowered = error.lower()
+    return any(marker in lowered for marker in _CUT_TURN_MARKERS)
+
+
+def _is_working(session: SessionSnapshot) -> bool:
+    """Return True while the session is supposed to be producing output."""
+    if session.activity == "active":
+        return True
+    return session.open_turn is not None
+
+
+def _stalled_for(
+    session: SessionSnapshot,
+    captured_at: datetime,
+) -> int | None:
+    """Seconds since the newest durable entry, or None when we have no entry."""
+    if session.progress is None:
+        return None
+    return int((captured_at - session.progress.last_entry_at).total_seconds())
+
+
+def _cut_turn(
+    session: SessionSnapshot,
+    captured_at: datetime,
+    config: DetectorConfig,
+) -> TurnSnapshot | None:
+    """Return the turn AO cut for silence, when it is the newest thing that happened.
+
+    A newer in-flight turn, or a newer finished turn, means the cut was already
+    superseded and the coordinator does not need to hear about it.
+    """
+    turn = session.last_turn
+    if turn is None or session.open_turn is not None:
+        return None
+    if turn.state != "failed" or not is_cut_turn_error(turn.error):
+        return None
+    if is_quota_error(turn.error):
+        return None
+    finished_at = turn.completed_at or turn.started_at
+    age = (captured_at - finished_at).total_seconds()
+    if age < 0 or age > config.cut_turn_fresh_seconds:
+        return None
+    return turn
 
 
 def _owned_prs(curr_foto: Foto, project_id: str) -> set[int]:
@@ -153,8 +224,69 @@ def detect_with_held(
                 )
             continue
 
+        # F6/F7: a worker that is supposed to be working but stopped producing output, and
+        # a turn AO itself gave up on. Both wake the coordinator once per episode.
+        flagged_sessions: set[str] = set()
+        for session in project_sessions:
+            if session.role != "worker" or session.is_terminated:
+                continue
+
+            stalled_seconds = _stalled_for(session, curr_foto.captured_at)
+            if (
+                _is_working(session)
+                and stalled_seconds is not None
+                and stalled_seconds >= config.worker_stall_seconds
+                and session.progress is not None
+            ):
+                progress = session.progress
+                step = " ".join(progress.last_step.split())[:80] or "sin detalle"
+                emitted.append(
+                    Hecho(
+                        kind="F6_worker_hung",
+                        project_id=pid,
+                        target="orchestrator",
+                        orchestrator_id=orch.id,
+                        fact_key=(
+                            f"f6:{pid}:{session.id}:"
+                            f"{format_utc_timestamp(progress.last_entry_at)}"
+                        ),
+                        detected_at=curr_foto.captured_at,
+                        summary=(
+                            f"{session.id} lleva {stalled_seconds}s con un turno abierto "
+                            f"sin avance (última entrada "
+                            f"{format_utc_timestamp(progress.last_entry_at)}, "
+                            f"último paso: {step}). "
+                            + _F6_ACTION.format(session=session.id)
+                        ),
+                        session_id=session.id,
+                    )
+                )
+                flagged_sessions.add(session.id)
+
+            cut = _cut_turn(session, curr_foto.captured_at, config)
+            if cut is not None:
+                emitted.append(
+                    Hecho(
+                        kind="F7_turn_cut",
+                        project_id=pid,
+                        target="orchestrator",
+                        orchestrator_id=orch.id,
+                        fact_key=f"f7:{pid}:{session.id}:{cut.id}",
+                        detected_at=curr_foto.captured_at,
+                        summary=(
+                            f"AO cortó el turno de {session.id} por falta de respuesta "
+                            f"(falló {format_utc_timestamp(cut.completed_at or cut.started_at)}). "
+                            + _F7_ACTION.format(session=session.id)
+                        ),
+                        session_id=session.id,
+                    )
+                )
+                flagged_sessions.add(session.id)
+
         # F1: live idle worker whose last activity is strictly newer than the orchestrator's
         for session in project_sessions:
+            if session.id in flagged_sessions:
+                continue
             if (
                 session.role == "worker"
                 and not session.is_terminated
