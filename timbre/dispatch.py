@@ -636,6 +636,24 @@ def _quota_failure_candidates(
     return candidates
 
 
+def _quota_probe_key(pid: str, wait: QuotaWait) -> str:
+    """One key per probe of the same incident, so each probe sounds once."""
+    return f"qback:{pid}:{wait.source_turn_id}:{wait.probe_seq}"
+
+
+def _healthy_turn_since(foto: Foto, pid: str, since: datetime) -> TurnSnapshot | None:
+    """Return the first turn that completed after the incident opened, if any."""
+    for session in foto.sessions:
+        if session.project_id != pid or session.is_terminated:
+            continue
+        turn = session.last_turn
+        if turn is None or turn.state != "completed":
+            continue
+        if turn.started_at >= since:
+            return turn
+    return None
+
+
 def _quota_entry_text(project_id: str, wait: QuotaWait, machine: str) -> str:
     friendly = _friendly_machine_name(machine)
     if wait.resume_at is not None:
@@ -674,14 +692,19 @@ def _apply_quota_waits(
         session, turn = failures[0]
         seen_turn_ids = [item[1].id for item in failures]
         failed_at = turn.completed_at or turn.started_at
-        resume_at = parse_quota_resume(turn.error, failed_at=failed_at)
         wait = state.quota_wait.get(pid)
+        incident_since = wait.since if wait is not None else failed_at
+        if _healthy_turn_since(curr_foto, pid, incident_since) is not None:
+            # The quota returned and a turn completed: the second loop closes the
+            # incident. Do not reopen or block it from the stale failed turn.
+            continue
+        resume_at = parse_quota_resume(turn.error, failed_at=failed_at)
         if wait is None:
             next_check = (
                 resume_at if resume_at is not None else failed_at + QUOTA_RETRY_NO_TIME
             )
             wait = QuotaWait(
-                since=captured_at,
+                since=failed_at,
                 source_session_id=session.id,
                 source_turn_id=turn.id,
                 resume_at=resume_at,
@@ -765,12 +788,16 @@ def _apply_quota_waits(
             if turn.id != wait.source_turn_id:
                 wait.source_session_id = session.id
                 wait.source_turn_id = turn.id
-                wait.resume_at = resume_at
-                next_check = (
-                    resume_at if resume_at is not None else failed_at + QUOTA_RETRY_NO_TIME
-                )
-                wait.next_check = max(next_check, captured_at)
-                wait.tz_label = QUOTA_TEXT_TZ_LABEL if resume_at is not None else "sin hora"
+                # A retry that brings no hour must not erase the hour we already
+                # know: the incident keeps the first hour it could read.
+                if resume_at is not None:
+                    wait.resume_at = resume_at
+                    wait.tz_label = QUOTA_TEXT_TZ_LABEL
+                    wait.next_check = max(resume_at, captured_at)
+                elif wait.resume_at is not None and wait.resume_at > captured_at:
+                    wait.next_check = wait.resume_at
+                else:
+                    wait.next_check = captured_at + QUOTA_RETRY_NO_TIME
                 wait.error_excerpt = (turn.error or "")[:200]
                 state.last_alert_check.pop(pid, None)
                 record_event(
@@ -781,7 +808,9 @@ def _apply_quota_waits(
                         "session_id": session.id,
                         "turn_id": turn.id,
                         "resume_at": (
-                            format_utc_timestamp(resume_at) if resume_at is not None else None
+                            format_utc_timestamp(wait.resume_at)
+                            if wait.resume_at is not None
+                            else None
                         ),
                         "tz": wait.tz_label,
                     }
@@ -792,6 +821,24 @@ def _apply_quota_waits(
         if config.only_projects is not None and pid not in config.only_projects:
             continue
         wait = state.quota_wait[pid]
+        healthy = _healthy_turn_since(curr_foto, pid, wait.since)
+        if healthy is not None:
+            ids = state.ignored_failed_turns.get(pid, [])
+            for turn_id in (*wait.seen_turn_ids, wait.source_turn_id):
+                if turn_id and turn_id not in ids:
+                    ids.append(turn_id)
+            state.ignored_failed_turns[pid] = ids
+            del state.quota_wait[pid]
+            record_event(
+                {
+                    "ts": captured_str,
+                    "event": "quota_wait_exit",
+                    "project_id": pid,
+                    "reason": "healthy_turn",
+                    "turn_id": healthy.id,
+                }
+            )
+            continue
         blocked.add(pid)
         if config.dry_run:
             record_event(
@@ -816,7 +863,7 @@ def _apply_quota_waits(
                             project_id=pid,
                             target="orchestrator",
                             orchestrator_id=orch.id,
-                            fact_key=f"qback:{pid}:{wait.source_turn_id}",
+                            fact_key=_quota_probe_key(pid, wait),
                             detected_at=captured_at,
                             summary=(
                                 "volvió la cuota. Revisa los trabajadores con turno fallido y "
@@ -845,7 +892,7 @@ def _apply_quota_waits(
                 project_id=pid,
                 target="orchestrator",
                 orchestrator_id=orch.id,
-                fact_key=f"qback:{pid}:{wait.source_turn_id}",
+                fact_key=_quota_probe_key(pid, wait),
                 detected_at=captured_at,
                 summary=(
                     "volvió la cuota. Revisa los trabajadores con turno fallido y "
@@ -864,26 +911,32 @@ def _finalize_quota_backs(
     *,
     only_projects: frozenset[str] | None = None,
 ) -> None:
-    """Clear a wait once its quota-back notice was actually delivered."""
+    """Advance a delivered probe 15 minutes; the incident closes on a healthy turn.
+
+    Delivery proves the coordinator heard, not that the quota returned. Closing the
+    wait here opened a new incident on the next failed retry, which is how one
+    incident sent eight Telegram notices on 2026-11-24.
+    """
+    captured_at = parse_utc_timestamp(captured_str)
     for pid, wait in list(state.quota_wait.items()):
         if only_projects is not None and pid not in only_projects:
             continue
-        key = f"qback:{pid}:{wait.source_turn_id}"
+        key = _quota_probe_key(pid, wait)
         if state.sent_keys.get(key, {}).get("status") != "sent":
             continue
-        ids = state.ignored_failed_turns.get(pid, [])
-        for turn_id in (*wait.seen_turn_ids, wait.source_turn_id):
-            if turn_id and turn_id not in ids:
-                ids.append(turn_id)
-        state.ignored_failed_turns[pid] = ids
-        del state.quota_wait[pid]
+        wait.probe_seq += 1
+        if wait.resume_at is not None and wait.resume_at > captured_at:
+            wait.next_check = wait.resume_at
+        else:
+            wait.next_check = captured_at + QUOTA_RETRY_NO_TIME
         record_event(
             {
                 "ts": captured_str,
-                "event": "quota_wait_exit",
+                "event": "quota_wait_probe_sent",
                 "project_id": pid,
-                "reason": "quota_back_sent",
                 "turn_id": wait.source_turn_id,
+                "probe_seq": wait.probe_seq,
+                "next_check": format_utc_timestamp(wait.next_check),
             }
         )
 
@@ -1473,8 +1526,8 @@ def run_tick(
             if config.only_projects is not None and pid not in config.only_projects:
                 continue
             if pid in blocked_pids:
-                if not config.dry_run:
-                    del state.last_alert_check[pid]
+                # A quota probe is answered by a healthy turn, which also closes the
+                # incident. Keep the check: discarding it here would lose the wake.
                 continue
             orch = _find_live_orchestrator(
                 curr_foto.sessions,
@@ -1845,7 +1898,7 @@ def run_tick(
                         "sent_at": captured_str,
                         "orch_id": orch.id,
                     }
-                    if pid not in streak_incremented_this_tick:
+                    if pid not in streak_incremented_this_tick and kind_label != "Q_quota_back":
                         state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
                         streak_incremented_this_tick.add(pid)
                     state.save(state_path)
@@ -1898,6 +1951,7 @@ def run_tick(
 
             if (
                 pid not in streak_incremented_this_tick
+                and kind_label != "Q_quota_back"
                 and state.unanswered_streak.get(pid, 0) >= config.max_unanswered_alerts
             ):
                 reason = "orch_unresponsive_2_alerts"
@@ -2003,7 +2057,7 @@ def run_tick(
                     "sent_at": captured_str,
                     "orch_id": orch.id,
                 }
-                if pid not in streak_incremented_this_tick:
+                if pid not in streak_incremented_this_tick and kind_label != "Q_quota_back":
                     state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
                     streak_incremented_this_tick.add(pid)
                 state.save(state_path)

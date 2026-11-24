@@ -329,6 +329,7 @@ class QuotaWait:
     error_excerpt: str
     david_notified_at: datetime | None = None
     seen_turn_ids: list[str] = field(default_factory=list)
+    probe_seq: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -347,6 +348,7 @@ class QuotaWait:
                 else None
             ),
             "seen_turn_ids": list(self.seen_turn_ids),
+            "probe_seq": self.probe_seq,
         }
 
     @classmethod
@@ -379,6 +381,8 @@ class QuotaWait:
         )
         if not seen_turn_ids and source_turn_id:
             seen_turn_ids = [source_turn_id]
+        probe_raw = data.get("probe_seq", 0)
+        probe_seq = probe_raw if isinstance(probe_raw, int) and probe_raw >= 0 else 0
         return cls(
             since=since,
             source_session_id=str(data.get("source_session_id", "")),
@@ -389,6 +393,7 @@ class QuotaWait:
             error_excerpt=str(data.get("error_excerpt", "")),
             david_notified_at=notified_at,
             seen_turn_ids=seen_turn_ids,
+            probe_seq=probe_seq,
         )
 
 
