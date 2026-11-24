@@ -192,9 +192,34 @@ class TestProviderStopTexts(unittest.TestCase):
         self.assertNotIn("04:06", text)
         self.assertNotIn("Retomo solo a las", text)
 
-    def test_balance_without_a_known_provider_still_reads_in_spanish(self) -> None:
-        text = self._entry(ProviderStopKind.BALANCE)
-        self.assertIn("Se acabó el saldo en el proveedor para concentrador", text)
+    def test_balance_without_a_known_provider_names_the_project_default_as_context(self) -> None:
+        text = entry_text(
+            kind=ProviderStopKind.BALANCE,
+            project_id="concentrador",
+            machine_name="Gon-PC",
+            provider=None,
+            default_provider="DeepSeek",
+            resume_at=None,
+            now=_utc("2026-11-24T08:59:01Z"),
+        )
+        self.assertIn("Se acabó el saldo en concentrador", text)
+        self.assertIn("Proveedor por defecto del proyecto: DeepSeek.", text)
+        self.assertIn("Recarga saldo; retomo solo cuando haya", text)
+        self.assertNotIn("Retomo solo a las", text)
+
+    def test_balance_with_nothing_known_says_nothing_it_cannot_prove(self) -> None:
+        text = entry_text(
+            kind=ProviderStopKind.BALANCE,
+            project_id="concentrador",
+            machine_name="Gon-PC",
+            provider=None,
+            default_provider=None,
+            resume_at=None,
+            now=_utc("2026-11-24T08:59:01Z"),
+        )
+        self.assertIn("Se acabó el saldo en concentrador", text)
+        self.assertNotIn("por defecto", text)
+        self.assertNotIn("DeepSeek", text)
 
     def test_unknown_says_it_does_not_know_and_probes_every_15_minutes(self) -> None:
         text = self._entry(ProviderStopKind.UNKNOWN)

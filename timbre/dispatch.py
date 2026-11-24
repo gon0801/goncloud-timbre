@@ -664,17 +664,18 @@ def _provider_for_model(model: Any) -> str | None:
     return _MODEL_PROVIDERS.get(model.split("/", 1)[0].strip().lower())
 
 
-def _role_provider(
+def _project_default_provider(
     runner: CommandRunner,
     ao_bin: str,
     project_id: str,
     role: str,
 ) -> str | None:
-    """Name the account a role's model bills to, when the error text does not.
+    """Name the account a role runs by default, as context for a bare balance error.
 
-    A bare `402 - Insufficient Balance` says nothing about which account is empty;
-    the project's configured model does. A failed read leaves the notice without a
-    name, which is what it did before this lookup existed.
+    A bare `402 - Insufficient Balance` names no provider, and a session can be
+    spawned with a model of its own, so this is what the project is configured with,
+    never a claim about which account is empty. A failed read leaves it unnamed,
+    which is what the notice did before this lookup existed.
     """
     try:
         res = run_guarded(
@@ -706,6 +707,7 @@ def _quota_entry_text(project_id: str, wait: QuotaWait, machine: str, now: datet
         project_id=project_id,
         machine_name=_friendly_machine_name(machine),
         provider=wait.provider,
+        default_provider=wait.default_provider,
         resume_at=wait.resume_at,
         now=now,
     )
@@ -879,8 +881,9 @@ def _apply_quota_waits(
                 since, source_session, source_turn = active[0]
                 kind = stop.kind if stop is not None else ProviderStopKind.UNKNOWN
                 provider = stop.provider if stop is not None else None
+                default_provider = None
                 if kind is ProviderStopKind.BALANCE and provider is None:
-                    provider = _role_provider(
+                    default_provider = _project_default_provider(
                         runner, ao_bin, pid, (stop_session or session).role
                     )
                 wait = QuotaWait(
@@ -898,6 +901,7 @@ def _apply_quota_waits(
                     notice_pending=True,
                     kind=kind,
                     provider=provider,
+                    default_provider=default_provider,
                 )
                 if wait.resume_at is not None:
                     wait.resume_source = resume_source
@@ -918,8 +922,9 @@ def _apply_quota_waits(
                 # again: a quota hour that moved is not news he can act on.
                 wait.kind = stop.kind
                 wait.provider = stop.provider
+                wait.default_provider = None
                 if stop.kind is ProviderStopKind.BALANCE and wait.provider is None:
-                    wait.provider = _role_provider(
+                    wait.default_provider = _project_default_provider(
                         runner, ao_bin, pid, (stop_session or session).role
                     )
                 wait.resume_at = None
@@ -964,6 +969,7 @@ def _apply_quota_waits(
                         "turn_id": turn.id,
                         "kind": wait.kind.value,
                         "provider": wait.provider,
+                        "default_provider": wait.default_provider,
                         "resume_at": (
                             format_utc_timestamp(wait.resume_at)
                             if wait.resume_at is not None else None

@@ -172,10 +172,17 @@ def entry_text(
     project_id: str,
     machine_name: str,
     provider: str | None,
+    default_provider: str | None = None,
     resume_at: datetime | None,
     now: datetime,
 ) -> str:
-    """The one notice David gets when a project enters a provider wait."""
+    """The one notice David gets when a project enters a provider wait.
+
+    `provider` is the account the error text named, which is certain. A session can
+    be spawned with a model of its own, so the project default is context, never a
+    claim about which account is empty: sending David to top up the wrong one costs
+    a top-up and leaves the project stopped.
+    """
     if (
         kind is ProviderStopKind.QUOTA_WITH_TIME
         and resume_at is not None
@@ -187,10 +194,20 @@ def entry_text(
             f"Retomo solo a las {hour} Vancouver. No necesitas hacer nada."
         )
     if kind is ProviderStopKind.BALANCE:
-        who = provider or "el proveedor"
+        if provider is not None:
+            return (
+                f"Se acabó el saldo en {provider} para {project_id} "
+                f"(Timbre en {machine_name}).\n"
+                "Recarga saldo; retomo solo cuando haya. No necesitas hacer nada más."
+            )
+        hint = (
+            f"Proveedor por defecto del proyecto: {default_provider}. "
+            if default_provider is not None
+            else ""
+        )
         return (
-            f"Se acabó el saldo en {who} para {project_id} (Timbre en {machine_name}).\n"
-            "Recarga saldo; retomo solo cuando haya. No necesitas hacer nada más."
+            f"Se acabó el saldo en {project_id} (Timbre en {machine_name}).\n"
+            f"{hint}Recarga saldo; retomo solo cuando haya. No necesitas hacer nada más."
         )
     return (
         f"Se paró el proveedor en {project_id} (Timbre en {machine_name}).\n"

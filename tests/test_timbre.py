@@ -6695,9 +6695,11 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         self.assertEqual(len(notified), 1)
         self.assertEqual(notified[0]["kind"], "quota_wait")
 
-    def test_a_bare_402_names_the_account_from_the_model_that_failed(self) -> None:
-        # DeepSeek's own 402 text carries no provider name, so the notice takes it
-        # from the model the role runs. Without that, David would read "el proveedor".
+    def test_a_bare_402_names_the_project_default_without_claiming_it_failed(self) -> None:
+        # DeepSeek's own 402 text carries no provider name, so the notice offers the
+        # project default as context. It must not say that account is the one that
+        # failed: a worker can be spawned with a model of its own, and sending David
+        # to top up the wrong account leaves the project stopped.
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 24, 19, 30, 5)
@@ -6751,11 +6753,15 @@ class TestBalanceIsNotQuota(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 24, 19, 31, 1),
             )
             self.assertEqual(len(notifier.messages), 1, notifier.messages)
-            self.assertIn("Se acabó el saldo en DeepSeek para concentrador", notifier.messages[0])
-            self.assertIn("Recarga saldo; retomo solo cuando haya", notifier.messages[0])
-            self.assertNotIn("Vancouver", notifier.messages[0])
+            notice = notifier.messages[0]
+            self.assertIn("Se acabó el saldo en concentrador (Timbre en Gon-PC).", notice)
+            self.assertIn("Proveedor por defecto del proyecto: DeepSeek.", notice)
+            self.assertNotIn("Se acabó el saldo en DeepSeek para concentrador", notice)
+            self.assertIn("Recarga saldo; retomo solo cuando haya", notice)
+            self.assertNotIn("Vancouver", notice)
             wait = TimbreState.load(state_dir / "state.json").quota_wait["concentrador"]
-            self.assertEqual(wait.provider, "DeepSeek")
+            self.assertIsNone(wait.provider)
+            self.assertEqual(wait.default_provider, "DeepSeek")
 
     def test_an_unreadable_project_model_leaves_the_notice_without_a_guess(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -6796,8 +6802,64 @@ class TestBalanceIsNotQuota(unittest.TestCase):
             )
             self.assertEqual(len(notifier.messages), 1, notifier.messages)
             # No name to print, so it says the truth and never guesses one.
-            self.assertIn("Se acabó el saldo en el proveedor para proj-nomodel", notifier.messages[0])
+            self.assertIn("Se acabó el saldo en proj-nomodel", notifier.messages[0])
+            self.assertNotIn("por defecto", notifier.messages[0])
             self.assertNotIn("DeepSeek", notifier.messages[0])
+
+    def test_a_session_on_another_model_never_gets_its_account_confused_with_the_default(
+        self,
+    ) -> None:
+        # Astra's round 2: the project default is opencode, but the worker ran
+        # deepseek. The notice may not tell David to top up opencode.
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            failed_at = _utc(2026, 11, 24, 19, 30, 5)
+            world = FakeAoWorld(
+                projects=[
+                    {
+                        "id": "concentrador",
+                        "repo": None,
+                        "config": {
+                            "worker": {"agentConfig": {"model": "opencode/gpt-6.2-sol"}},
+                        },
+                    }
+                ],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="w-deepseek",
+                        project_id="concentrador",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=failed_at,
+                    )
+                ],
+                turns_by_session={
+                    "w-deepseek": [
+                        _turn(
+                            "turn-deepseek-402",
+                            "failed",
+                            _utc(2026, 11, 24, 19, 30, 0),
+                            failed_at,
+                            'ACP session/prompt: {"code":-32603,"message":'
+                            '"Internal error: 402 - Insufficient Balance"}',
+                        )
+                    ]
+                },
+            )
+            notifier = FakeNotifier()
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 19, 31, 1),
+            )
+            self.assertEqual(len(notifier.messages), 1, notifier.messages)
+            notice = notifier.messages[0]
+            self.assertNotIn("Se acabó el saldo en OpenCode", notice)
+            self.assertIn("Proveedor por defecto del proyecto: OpenCode.", notice)
+            self.assertIn("Recarga saldo", notice)
 
     def test_an_unreadable_hour_now_says_it_does_not_know_instead_of_promising(self) -> None:
         with tempfile.TemporaryDirectory() as td:

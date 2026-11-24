@@ -340,6 +340,7 @@ class QuotaWait:
     notice_pending: bool = False
     kind: ProviderStopKind = ProviderStopKind.UNKNOWN
     provider: str | None = None
+    default_provider: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -366,6 +367,7 @@ class QuotaWait:
             "notice_pending": self.notice_pending,
             "kind": self.kind.value,
             "provider": self.provider,
+            "default_provider": self.default_provider,
         }
 
     @classmethod
@@ -415,6 +417,7 @@ class QuotaWait:
         # quota with a time, no hour means Timbre never knew when it returns.
         kind = _stop_kind(data.get("kind"), resume_at)
         provider_raw = data.get("provider")
+        default_raw = data.get("default_provider")
         return cls(
             since=since,
             source_session_id=str(data.get("source_session_id", "")),
@@ -430,6 +433,9 @@ class QuotaWait:
             notice_pending=data.get("notice_pending") is True,
             kind=kind,
             provider=provider_raw if isinstance(provider_raw, str) else None,
+            default_provider=(
+                default_raw if isinstance(default_raw, str) else None
+            ),
         )
 
 
