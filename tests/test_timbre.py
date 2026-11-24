@@ -4466,37 +4466,82 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
             ["qback:proj-a:quota:0", "qback:proj-a:quota:1"],
         )
 
-    def test_quota_defers_its_notice_and_probe_until_a_coordinator_is_live(self) -> None:
+    def test_quota_notifies_at_entry_when_recovery_precedes_coordinator_return(self) -> None:
         orch = self.world.sessions.pop()
         self.worker(
             "worker-a",
             _turn("quota", "failed", self.at(9, 0), self.at(9, 1), "Usage limit reached"),
         )
         self.tick(self.at(9, 2))
-        self.tick(self.at(9, 17))
-        self.assertEqual(self.notifier.messages, [])
+        self.assertEqual(len(self.notifier.messages), 1)
         self.assertEqual(self.world.send_calls, [])
-        self.assertTrue(self.wait().notice_pending)
+
+        self.worker(
+            "worker-b",
+            _turn("healthy", "completed", self.at(9, 3), self.at(9, 4)),
+        )
+        report = self.tick(self.at(9, 5))
+        self.assertTrue(any(a["event"] == "quota_wait_exit" for a in report.actions))
+        self.assertEqual(TimbreState.load(self.state_dir / "state.json").quota_wait, {})
 
         self.world.sessions.append(orch)
-        self.notifier.ok = False
         self.tick(self.at(9, 18))
         self.assertEqual(len(self.notifier.messages), 1)
-        self.assertEqual(len(self.world.send_calls), 1)
-        self.assertFalse(self.wait().notice_pending)
+        self.assertFalse(any("Q_quota_back" in " ".join(call) for call in self.world.send_calls))
 
-        self.world.sessions.remove(orch)
-        self.notifier.ok = True
-        self.tick(self.at(9, 34))
+    def test_failed_quota_notice_and_due_probe_wait_for_a_live_coordinator(self) -> None:
+        orch = self.world.sessions.pop()
+        self.notifier.ok = False
+        self.worker(
+            "worker-a",
+            _turn("quota", "failed", self.at(9, 0), self.at(9, 1), "Usage limit reached"),
+        )
+        self.tick(self.at(9, 2))
         self.assertEqual(len(self.notifier.messages), 1)
-        self.assertEqual(len(self.world.send_calls), 1)
+        saved = TimbreState.load(self.state_dir / "state.json")
+        self.assertEqual([a["kind"] for a in saved.pending_david_alerts], ["quota_wait"])
+
+        self.notifier.ok = True
+        self.tick(self.at(9, 17))
+        self.assertEqual(len(self.notifier.messages), 1)
+        self.assertEqual(self.world.send_calls, [])
 
         self.world.sessions.append(orch)
-        self.tick(self.at(9, 35))
-        self.tick(self.at(9, 36))
+        self.tick(self.at(9, 18))
+        self.tick(self.at(9, 19))
         self.assertEqual(len(self.notifier.messages), 2)  # One failed attempt, one delivery.
-        self.assertEqual(len(self.world.send_calls), 2)
+        self.assertEqual(len(self.world.send_calls), 1)
+        self.assertIn("Q_quota_back", " ".join(self.world.send_calls[0]))
         self.assertEqual(TimbreState.load(self.state_dir / "state.json").pending_david_alerts, [])
+
+    def test_first_readable_hour_already_expired_triggers_the_first_probe(self) -> None:
+        failed_at = self.at(11, 3)
+        TimbreState(
+            quota_wait={
+                "proj-a": QuotaWait(
+                    since=failed_at,
+                    source_session_id="worker-a",
+                    source_turn_id="quota",
+                    resume_at=None,
+                    next_check=self.at(11, 18),
+                    tz_label="sin hora",
+                    error_excerpt="Usage limit reached",
+                )
+            }
+        ).save(self.state_dir / "state.json")
+        self.worker(
+            "worker-a",
+            _turn("quota", "failed", self.at(11, 2), failed_at, QUOTA_ERROR_2411),
+        )
+
+        self.tick(self.at(11, 7, 1))
+        self.assertEqual(len(self.world.send_calls), 1)
+        self.assertIn("Q_quota_back", " ".join(self.world.send_calls[0]))
+        wait = self.wait()
+        self.assertEqual(wait.resume_at, self.at(11, 6, 11))
+        self.assertEqual(wait.probe_seq, 1)
+        self.assertEqual(wait.next_check, self.at(11, 22, 1))
+        self.assertEqual(self.notifier.messages, [])
 
 
 class TestQuotaWakeAndReplay(unittest.TestCase):

@@ -829,8 +829,8 @@ def _apply_quota_waits(
                 wait.resume_source = resume_source
                 wait.resume_at = resume_at
                 wait.tz_label = QUOTA_TEXT_TZ_LABEL
-                if resume_at >= captured_at:
-                    wait.next_check = resume_at
+                if resume_at >= captured_at or wait.probe_seq == 0:
+                    wait.next_check = max(resume_at, captured_at)
             if entered or new_ids or adopted_hour:
                 record_event(
                     {
@@ -851,7 +851,7 @@ def _apply_quota_waits(
             continue
         blocked.add(pid)
         orch = _find_live_orchestrator(curr_foto.sessions, pid)
-        if wait.notice_pending and orch is not None:
+        if wait.notice_pending:
             _notify_quota_entry(
                 pid=pid,
                 wait=wait,
