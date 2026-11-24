@@ -500,4 +500,4 @@ class DetectorConfig:
     review_stalled_seconds: int = 2700
     project_stalled_seconds: int = 7200
     worker_stall_seconds: int = 600
-    cut_turn_fresh_seconds: int = 3600
+    cut_turn_fresh_seconds: int = 900

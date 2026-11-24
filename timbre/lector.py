@@ -616,23 +616,20 @@ class TranscriptRead:
     progress: ProgressSnapshot | None
 
 
-def _parse_progress(payload: Any) -> ProgressSnapshot | None | str:
-    """Return the newest transcript entry the harness itself produced.
+def _parse_progress(payload: Any) -> ProgressSnapshot | None:
+    """Return the newest transcript entry the harness itself produced, or None.
 
-    Entries addressed *to* the model are not progress: a queued prompt, a review
-    comment injected by an automation, or a human message all appear in the
-    transcript while the worker may still be stuck.
+    Every failure here degrades to "no evidence": a shape we cannot read must not
+    stop a tick that watches every project on the machine.
     """
     if not isinstance(payload, dict):
-        return "session get payload is not a JSON object"
+        return None
     transcript = payload.get("transcript")
     if not isinstance(transcript, dict):
-        return "session get payload is missing the 'transcript' object"
-    raw_entries = transcript.get("entries")
-    if raw_entries is None:
         return None
+    raw_entries = transcript.get("entries")
     if not isinstance(raw_entries, list):
-        return "field 'entries' must be a list"
+        return None
 
     newest_at: datetime | None = None
     newest_entry: Mapping[str, Any] | None = None
@@ -841,8 +838,6 @@ def _read_transcript(
         if not isinstance(transcript, dict):
             return contract("session get payload is missing the 'transcript' object")
         parsed_progress = _parse_progress(turn_payload)
-        if isinstance(parsed_progress, str):
-            return contract(parsed_progress)
         if parsed_progress is not None:
             progress = parsed_progress
         if "turns" not in transcript or transcript.get("turns") is None:

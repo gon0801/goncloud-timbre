@@ -537,7 +537,10 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
         payload = json.loads(json.dumps(self.payload))
         payload["session"]["id"] = "comparativa-encargos-1g3jgj4r-3"
         payload["session"]["projectId"] = "comparativa-encargos-1g3jgj4r"
-        payload["transcript"]["entries"][-1]["summary"] = "x" * 200
+        for entry in reversed(payload["transcript"]["entries"]):
+            if entry.get("role") != "user":
+                entry["summary"] = "x" * 200
+                break
         with tempfile.TemporaryDirectory() as td:
             world = FakeAoWorld(
                 projects=[{"id": "comparativa-encargos-1g3jgj4r", "repo": None}],
@@ -572,6 +575,8 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
             self.assertLessEqual(len(message), 400)
             self.assertNotIn("...", message)
+            self.assertIn("sin cambiar de modelo", message)
+            self.assertIn("x" * 20, message)
 
     def _cut_payload(self) -> dict[str, Any]:
         """The real shape right after the cut: turn 1 failed, turn 2 already running."""

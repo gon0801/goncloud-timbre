@@ -38,7 +38,7 @@ once the mistake cannot happen.
 | Rule | Enforced by |
 | --- | --- |
 | A worker's progress comes from new transcript entries, not from AO's `activity` flag | `SessionSnapshot.progress` + `F6_worker_hung` in `timbre/detector.py`; `tests/test_timbre.py::TestHungTurnFromTheRealStop`, `tests/test_detector.py::TestHungTurnAndCutTurn` |
-| AO cutting a turn for silence must wake the coordinator once | `F7_turn_cut`; `tests/test_timbre.py::TestHungTurnFromTheRealStop::test_a_cut_turn_wakes_the_coordinator` |
+| AO cutting a turn for silence must wake the coordinator once | `F7_turn_cut`; `tests/test_timbre.py::TestHungTurnFromTheRealStop::test_a_cut_turn_wakes_the_coordinator_even_with_the_next_turn_running` |
 | An unseen or missing AO value degrades to unknown and never aborts the tick | `timbre/lector.py` (`RAW_ACTIVITY_STATES`, `_parse_turns`, `_parse_progress`); `tests/test_lector.py::TestTurnReading` |
 | A background command carries a timeout and cannot read stdin | the worker applies it: `rules/worker.md` §Comandos en segundo plano, synced into the project by `timbre rules sync`. Timbre cannot look inside a shell, so `F6`/`F7` only report the silence or the cut that a command ignoring the rule leaves behind |
 | One fact sounds once per episode | `sent_keys` + `fact_client_message_id` in `timbre/dispatch.py`; `test_hung_turn_wakes_the_coordinator_once_with_the_real_fixture` |

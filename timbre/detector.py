@@ -10,7 +10,6 @@ from timbre.models import (
     DetectorConfig,
     Foto,
     Hecho,
-    ProgressSnapshot,
     SessionSnapshot,
     TurnSnapshot,
     format_utc_timestamp,
@@ -66,21 +65,29 @@ def _is_working(session: SessionSnapshot) -> bool:
     return session.open_turn is not None
 
 
-def _stalled_for(
-    session: SessionSnapshot,
-    captured_at: datetime,
-) -> int | None:
-    """Seconds since the newest durable entry, or None when we have no entry."""
-    if session.progress is None:
+def _stall_reference(session: SessionSnapshot) -> tuple[datetime, str] | None:
+    """Start counting from the newest of the last output and the open turn's start.
+
+    A worker resumed today after a turn from yesterday must not be declared hung on
+    the first tick, and a first turn that produces nothing still has a start time.
+    """
+    references: list[tuple[datetime, str]] = []
+    if session.progress is not None:
+        references.append((session.progress.last_entry_at, "entrada"))
+    if session.open_turn is not None:
+        references.append((session.open_turn.started_at, "inicio"))
+    if not references:
         return None
-    return int((captured_at - session.progress.last_entry_at).total_seconds())
+    return max(references, key=lambda item: item[0])
 
 
 def _hung_summary(
     project_id: str,
     session_id: str,
     stalled_seconds: int,
-    progress: ProgressSnapshot,
+    since: datetime,
+    since_label: str,
+    step: str,
     action: str,
 ) -> str:
     """Build the F6 notice so the action survives the message cap undamaged.
@@ -91,16 +98,16 @@ def _hung_summary(
     prefix = f"[TIMBRE] F6_worker_hung ({project_id}): "
     head = (
         f"{session_id} lleva {stalled_seconds}s sin avance "
-        f"(última entrada {format_utc_timestamp(progress.last_entry_at)}; último paso: "
+        f"({since_label} {format_utc_timestamp(since)}; último paso: "
     )
     tail = f"). {action}"
     budget = MAX_NOTICE_LEN - len(prefix) - len(head) - len(tail)
-    step = " ".join(progress.last_step.split())
+    collapsed = " ".join(step.split())
     if budget < 12:
-        step = "sin detalle"
+        viewed = "sin detalle"
     else:
-        step = step[:budget] or "sin detalle"
-    return f"{head}{step}{tail}"
+        viewed = collapsed[:budget] or "sin detalle"
+    return f"{head}{viewed}{tail}"
 
 
 def _cut_turn(
@@ -108,11 +115,12 @@ def _cut_turn(
     captured_at: datetime,
     config: DetectorConfig,
 ) -> TurnSnapshot | None:
-    """Return the turn AO cut for silence, while nothing has moved since.
+    """Return the newest turn AO gave up on, while it is still recent.
 
-    A newer turn may already be running: in the real stop the second turn started
-    in the same second the first was cut. What rules the alert out is output, not
-    a new turn, so a transcript entry newer than the cut ends the episode.
+    A successor turn is often already running: AO failed the real one at 01:03:06Z
+    and started the next in the same second. The coordinator still needs to hear
+    that work was cut, so only the turn id (one notice) and the age bound the
+    episode.
     """
     turn = session.last_turn
     if turn is None:
@@ -124,8 +132,6 @@ def _cut_turn(
     finished_at = turn.completed_at or turn.started_at
     age = (captured_at - finished_at).total_seconds()
     if age < 0 or age > config.cut_turn_fresh_seconds:
-        return None
-    if session.progress is not None and session.progress.last_entry_at > finished_at:
         return None
     return turn
 
@@ -268,8 +274,6 @@ def detect_with_held(
         for session in project_sessions:
             if session.role != "worker" or session.is_terminated:
                 continue
-            if session.status == "merged":
-                continue
 
             cut = _cut_turn(session, curr_foto.captured_at, config)
             if cut is not None:
@@ -290,36 +294,42 @@ def detect_with_held(
                 flagged_sessions.add(session.id)
                 continue
 
-            stalled_seconds = _stalled_for(session, curr_foto.captured_at)
-            if (
-                _is_working(session)
-                and stalled_seconds is not None
-                and stalled_seconds >= config.worker_stall_seconds
-                and session.progress is not None
-            ):
-                progress = session.progress
-                emitted.append(
-                    Hecho(
-                        kind="F6_worker_hung",
-                        project_id=pid,
-                        target="orchestrator",
-                        orchestrator_id=orch.id,
-                        fact_key=(
-                            f"f6:{pid}:{session.id}:"
-                            f"{format_utc_timestamp(progress.last_entry_at)}"
-                        ),
-                        detected_at=curr_foto.captured_at,
-                        summary=_hung_summary(
-                            pid,
-                            session.id,
-                            stalled_seconds,
-                            progress,
-                            _F6_ACTION.format(session=session.id),
-                        ),
-                        session_id=session.id,
-                    )
+            if session.status == "merged":
+                continue
+
+            reference = _stall_reference(session)
+            if reference is None or not _is_working(session):
+                continue
+            since, since_label = reference
+            stalled_seconds = int((curr_foto.captured_at - since).total_seconds())
+            if stalled_seconds < config.worker_stall_seconds:
+                continue
+            step = (
+                session.progress.last_step
+                if session.progress is not None
+                else "ninguna salida desde que empezó el turno"
+            )
+            emitted.append(
+                Hecho(
+                    kind="F6_worker_hung",
+                    project_id=pid,
+                    target="orchestrator",
+                    orchestrator_id=orch.id,
+                    fact_key=f"f6:{pid}:{session.id}:{format_utc_timestamp(since)}",
+                    detected_at=curr_foto.captured_at,
+                    summary=_hung_summary(
+                        pid,
+                        session.id,
+                        stalled_seconds,
+                        since,
+                        "última entrada" if since_label == "entrada" else "empezó el turno",
+                        step,
+                        _F6_ACTION.format(session=session.id),
+                    ),
+                    session_id=session.id,
                 )
-                flagged_sessions.add(session.id)
+            )
+            flagged_sessions.add(session.id)
 
         # F1: live idle worker whose last activity is strictly newer than the orchestrator's
         for session in project_sessions:

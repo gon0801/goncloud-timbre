@@ -1343,6 +1343,57 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         worker = replace(worker, status="merged")
         self.assertEqual(self._detect(worker, orch, self.CAPTURED_AT), ())
 
+    def test_a_resumed_worker_is_not_hung_on_its_first_tick(self) -> None:
+        orch = _session(
+            "goncloud-orbit-32",
+            "goncloud-orbit",
+            role="orchestrator",
+            status="working",
+            activity="idle",
+            last_activity_at=_ts("2026-11-24T09:59:00Z"),
+        )
+        worker = replace(
+            _session(
+                "goncloud-orbit-35",
+                "goncloud-orbit",
+                status="working",
+                activity="active",
+                last_activity_at=_ts("2026-11-24T09:59:00Z"),
+            ),
+            # Last output belongs to a turn from the day before.
+            progress=self._progress(_ts("2026-11-23T18:12:11Z")),
+            open_turn=self._open_turn(_ts("2026-11-24T09:58:00Z")),
+        )
+        self.assertEqual(self._detect(worker, orch, _ts("2026-11-24T10:00:00Z")), ())
+
+    def test_a_first_turn_that_never_produces_output_is_hung(self) -> None:
+        orch = _session(
+            "goncloud-orbit-32",
+            "goncloud-orbit",
+            role="orchestrator",
+            status="working",
+            activity="idle",
+            last_activity_at=_ts("2026-11-24T09:59:00Z"),
+        )
+        worker = replace(
+            _session(
+                "goncloud-orbit-35",
+                "goncloud-orbit",
+                status="working",
+                activity="active",
+                last_activity_at=_ts("2026-11-24T10:10:00Z"),
+            ),
+            progress=None,
+            open_turn=self._open_turn(_ts("2026-11-24T10:00:00Z")),
+        )
+        hechos = self._detect(worker, orch, _ts("2026-11-24T10:11:00Z"))
+        self.assertEqual([h.kind for h in hechos], ["F6_worker_hung"])
+        self.assertIn("empezó el turno 2026-11-24T10:00:00Z", hechos[0].summary)
+        self.assertIn("ninguna salida desde que empezó el turno", hechos[0].summary)
+        self.assertEqual(
+            hechos[0].fact_key, "f6:goncloud-orbit:goncloud-orbit-35:2026-11-24T10:00:00Z"
+        )
+
     def test_cut_turn_wakes_the_coordinator_once_and_replaces_f1(self) -> None:
         from timbre.models import TurnSnapshot
 
@@ -1387,7 +1438,7 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         self.assertEqual(hecho.target, "orchestrator")
         self.assertNotIn("F1_worker_idle", [h.kind for h in hechos])
 
-    def test_a_cut_turn_is_not_replayed_once_its_successor_produces_output(self) -> None:
+    def test_a_cut_turn_stops_sounding_after_the_freshness_window(self) -> None:
         from timbre.models import TurnSnapshot
 
         orch = _session(
@@ -1418,7 +1469,11 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
             open_turn=self._open_turn(_ts("2026-11-24T01:03:06Z")),
             progress=self._progress(_ts("2026-11-24T01:11:31Z")),
         )
-        self.assertEqual(self._detect(worker, orch, _ts("2026-11-24T01:12:00Z")), ())
+        # A running successor does not hide the cut, but an old one is not replayed.
+        fresh = self._detect(worker, orch, _ts("2026-11-24T01:12:00Z"))
+        self.assertEqual([h.kind for h in fresh], ["F7_turn_cut"])
+        stale = self._detect(worker, orch, _ts("2026-11-24T01:20:00Z"))
+        self.assertEqual(stale, ())
 
     def test_cut_turn_still_tells_the_coordinator_when_a_new_turn_started(self) -> None:
         from timbre.models import TurnSnapshot
