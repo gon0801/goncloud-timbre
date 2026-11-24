@@ -642,14 +642,20 @@ def _quota_probe_key(pid: str, wait: QuotaWait) -> str:
 
 
 def _healthy_turn_since(foto: Foto, pid: str, since: datetime) -> TurnSnapshot | None:
-    """Return the first turn that completed after the incident opened, if any."""
+    """Return the first turn that ended after the incident opened, if any.
+
+    A finished turn's `started_at` is its `requestedAt`; a turn queued before the
+    failure and answered after it still proves the quota returned. Its completion
+    instant is the honest signal.
+    """
     for session in foto.sessions:
         if session.project_id != pid or session.is_terminated:
             continue
         turn = session.last_turn
         if turn is None or turn.state != "completed":
             continue
-        if turn.started_at >= since:
+        finished_at = turn.completed_at or turn.started_at
+        if finished_at >= since:
             return turn
     return None
 
@@ -692,19 +698,31 @@ def _apply_quota_waits(
         session, turn = failures[0]
         seen_turn_ids = [item[1].id for item in failures]
         failed_at = turn.completed_at or turn.started_at
+        # The incident starts at the first failed turn, not the newest one.
+        incident_start = min(
+            (item[1].completed_at or item[1].started_at) for item in failures
+        )
         wait = state.quota_wait.get(pid)
-        incident_since = wait.since if wait is not None else failed_at
+        incident_since = wait.since if wait is not None else incident_start
         if _healthy_turn_since(curr_foto, pid, incident_since) is not None:
             # The quota returned and a turn completed: the second loop closes the
             # incident. Do not reopen or block it from the stale failed turn.
             continue
-        resume_at = parse_quota_resume(turn.error, failed_at=failed_at)
+        # Read the hour from the newest failure that carries one: two workers can
+        # fail in the same tick and only one error may include "reset at".
+        resume_at: datetime | None = None
+        for _, failed_turn in failures:
+            failed_instant = failed_turn.completed_at or failed_turn.started_at
+            candidate = parse_quota_resume(failed_turn.error, failed_at=failed_instant)
+            if candidate is not None:
+                resume_at = candidate
+                break
         if wait is None:
             next_check = (
                 resume_at if resume_at is not None else failed_at + QUOTA_RETRY_NO_TIME
             )
             wait = QuotaWait(
-                since=failed_at,
+                since=incident_start,
                 source_session_id=session.id,
                 source_turn_id=turn.id,
                 resume_at=resume_at,
@@ -876,6 +894,14 @@ def _apply_quota_waits(
             continue
         orch = _find_live_orchestrator(curr_foto.sessions, pid)
         if orch is None:
+            # Nobody to wake. F4 tells David the coordinator is gone; the same
+            # failed turn must not reopen the incident and send another Telegram
+            # on every tick.
+            ids = state.ignored_failed_turns.get(pid, [])
+            for turn_id in (*wait.seen_turn_ids, wait.source_turn_id):
+                if turn_id and turn_id not in ids:
+                    ids.append(turn_id)
+            state.ignored_failed_turns[pid] = ids
             del state.quota_wait[pid]
             record_event(
                 {
