@@ -43,11 +43,17 @@ from timbre.models import (
     parse_utc_timestamp,
 )
 from timbre.quota import (
-    QUOTA_RETRY_NO_TIME,
+    NO_HOUR_LABEL,
     QUOTA_TEXT_TZ_LABEL,
-    format_vancouver_hhmm,
+    ProviderStop,
+    ProviderStopKind,
+    classify_provider_stop,
+    entry_next_check,
+    entry_text,
     is_quota_error,
-    parse_quota_resume,
+    next_check_after_probe,
+    probe_summary,
+    supersedes,
 )
 from timbre.state import (
     PidLock,
@@ -60,6 +66,7 @@ from timbre.state import (
     load_last_foto,
     save_last_foto,
 )
+from timbre.source import code_commit
 
 AO_SEND_TIMEOUT_SECONDS = 15.0
 
@@ -447,12 +454,14 @@ class TickReport:
     hechos_count: int
     machine: str
     ao_version: str | None = None
+    code_commit: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
             "machine": self.machine,
             "ao_version": self.ao_version,
+            "code_commit": self.code_commit,
             "hechos_count": self.hechos_count,
             "actions": list(self.actions),
         }
@@ -618,7 +627,7 @@ def _quota_timeline(
             finished_at = turn.completed_at
             if finished_at is None:
                 continue
-            if turn.state == "failed" and not is_quota_error(turn.error):
+            if turn.state == "failed" and classify_provider_stop(turn.error) is None:
                 continue
             projects.setdefault(session.project_id, []).append((finished_at, session, turn))
     for turns in projects.values():
@@ -641,16 +650,13 @@ def _quota_probe_key(pid: str, wait: QuotaWait) -> str:
 
 
 def _quota_entry_text(project_id: str, wait: QuotaWait, machine: str, now: datetime) -> str:
-    friendly = _friendly_machine_name(machine)
-    if wait.resume_at is not None and wait.resume_at > now:
-        return (
-            f"Se acabó la cuota en {project_id} (Timbre en {friendly}).\n"
-            f"Retomo solo a las {format_vancouver_hhmm(wait.resume_at)} Vancouver. "
-            f"No necesitas hacer nada."
-        )
-    return (
-        f"Se acabó la cuota en {project_id} (Timbre en {friendly}).\n"
-        f"Probaré cada 15 minutos y retomo solo cuando vuelva. No necesitas hacer nada."
+    return entry_text(
+        kind=wait.kind,
+        project_id=project_id,
+        machine_name=_friendly_machine_name(machine),
+        provider=wait.provider,
+        resume_at=wait.resume_at,
+        now=now,
     )
 
 
@@ -790,48 +796,102 @@ def _apply_quota_waits(
                 if captured_at - at <= timedelta(hours=6)
                 and (had_wait or not _resumed_after_failure(session, at))
             ]
-        resume_at = None
+        stop: ProviderStop | None = None
         resume_source = None
+        newest_unknown: tuple[ProviderStop, tuple[datetime, str]] | None = None
         for failed_at, _, turn in reversed(active):
-            # Keep the newest reported hour as evidence even if it is already spent.
-            resume_at = parse_quota_resume(turn.error, failed_at=None)
-            if resume_at is not None:
-                resume_source = (failed_at, turn.id)
+            # Money outranks everything: only David can clear a balance, so an hour
+            # from another provider would promise a return that cannot happen.
+            # Otherwise the newest failure that prints an hour names the reason, and
+            # a spent hour still counts as evidence of which kind it was.
+            candidate = classify_provider_stop(turn.error, failed_at=None)
+            if candidate is None:
+                continue
+            if candidate.kind is ProviderStopKind.BALANCE:
+                stop, resume_source = candidate, (failed_at, turn.id)
                 break
+            if candidate.kind is ProviderStopKind.QUOTA_WITH_TIME:
+                stop, resume_source = candidate, (failed_at, turn.id)
+                break
+            if newest_unknown is None:
+                newest_unknown = (candidate, (failed_at, turn.id))
+        if stop is None and newest_unknown is not None:
+            stop, resume_source = newest_unknown
 
         if active:
             _, session, turn = active[-1]
             entered = wait is None
             if wait is None:
                 since, source_session, source_turn = active[0]
+                kind = stop.kind if stop is not None else ProviderStopKind.UNKNOWN
                 wait = QuotaWait(
                     since=since,
                     source_session_id=source_session.id,
                     source_turn_id=source_turn.id,
-                    resume_at=None,
-                    next_check=max(since + QUOTA_RETRY_NO_TIME, captured_at),
-                    tz_label="sin hora",
+                    resume_at=stop.resume_at if kind is ProviderStopKind.QUOTA_WITH_TIME else None,
+                    next_check=entry_next_check(kind, since, captured_at),
+                    tz_label=(
+                        QUOTA_TEXT_TZ_LABEL
+                        if kind is ProviderStopKind.QUOTA_WITH_TIME
+                        else NO_HOUR_LABEL
+                    ),
                     error_excerpt=(source_turn.error or "")[:200],
                     notice_pending=True,
+                    kind=kind,
+                    provider=stop.provider if stop is not None else None,
                 )
+                if wait.resume_at is not None:
+                    wait.resume_source = resume_source
+                    # A first hour already spent means this tick is the first touch.
+                    wait.next_check = max(wait.resume_at, captured_at)
                 state.quota_wait[pid] = wait
                 state.unanswered_streak[pid] = 0
                 state.last_alert_check.pop(pid, None)
 
             new_ids = [turn.id for _, _, turn in active if turn.id not in wait.seen_turn_ids]
             wait.seen_turn_ids.extend(new_ids)
-            adopted_hour = resume_source is not None and (
-                wait.resume_source is None
-                or resume_source > wait.resume_source
-                or (resume_source == wait.resume_source and resume_at != wait.resume_at)
-            )
-            if adopted_hour and resume_at is not None:
+            # A later failure that knows less never downgrades the wait: a retry
+            # without an hour is expected, and it must not reschedule the cadence.
+            kind_changed = stop is not None and supersedes(stop.kind, wait.kind)
+            adopted_hour = False
+            if kind_changed:
+                # The blocker changed under the same wait. Only money wakes David
+                # again: a quota hour that moved is not news he can act on.
+                wait.kind = stop.kind
+                wait.provider = stop.provider
+                wait.resume_at = None
+                wait.resume_source = None
+                wait.tz_label = NO_HOUR_LABEL
+                wait.next_check = entry_next_check(stop.kind, captured_at, captured_at)
+                if stop.kind is ProviderStopKind.BALANCE:
+                    wait.notice_pending = True
+                record_event(
+                    {
+                        "ts": captured_str,
+                        "event": "quota_wait_kind",
+                        "project_id": pid,
+                        "kind": stop.kind.value,
+                        "provider": stop.provider,
+                    }
+                )
+            if (
+                stop is not None
+                and stop.kind is ProviderStopKind.QUOTA_WITH_TIME
+                and stop.resume_at is not None
+                and resume_source is not None
+                and (
+                    wait.resume_source is None
+                    or resume_source > wait.resume_source
+                    or (resume_source == wait.resume_source and stop.resume_at != wait.resume_at)
+                )
+            ):
+                adopted_hour = True
                 wait.resume_source = resume_source
-                wait.resume_at = resume_at
+                wait.resume_at = stop.resume_at
                 wait.tz_label = QUOTA_TEXT_TZ_LABEL
-                if resume_at >= captured_at or wait.probe_seq == 0:
-                    wait.next_check = max(resume_at, captured_at)
-            if entered or new_ids or adopted_hour:
+                if stop.resume_at >= captured_at or wait.probe_seq == 0:
+                    wait.next_check = max(stop.resume_at, captured_at)
+            if entered or new_ids or adopted_hour or kind_changed:
                 record_event(
                     {
                         "ts": captured_str,
@@ -839,6 +899,8 @@ def _apply_quota_waits(
                         "project_id": pid,
                         "session_id": session.id,
                         "turn_id": turn.id,
+                        "kind": wait.kind.value,
+                        "provider": wait.provider,
                         "resume_at": (
                             format_utc_timestamp(wait.resume_at)
                             if wait.resume_at is not None else None
@@ -886,10 +948,7 @@ def _apply_quota_waits(
                 orchestrator_id=orch.id,
                 fact_key=_quota_probe_key(pid, wait),
                 detected_at=captured_at,
-                summary=(
-                    "volvió la cuota. Revisa los trabajadores con turno fallido y "
-                    "reanúdalos con ao send; luego sigue el plan."
-                ),
+                summary=probe_summary(wait.kind, wait.provider),
             )
         )
 
@@ -917,10 +976,7 @@ def _finalize_quota_backs(
         if state.sent_keys.get(key, {}).get("status") != "sent":
             continue
         wait.probe_seq += 1
-        if wait.resume_at is not None and wait.resume_at > captured_at:
-            wait.next_check = wait.resume_at
-        else:
-            wait.next_check = captured_at + QUOTA_RETRY_NO_TIME
+        wait.next_check = next_check_after_probe(wait.kind, captured_at, wait.resume_at)
         record_event(
             {
                 "ts": captured_str,
@@ -1275,6 +1331,9 @@ def run_tick(
 ) -> TickReport:
     """Execute one idempotent, guarded Timbre tick."""
     resolved_machine = machine if machine is not None else socket.gethostname()
+    # Every tick leaves the commit it ran, so production can be told apart from a
+    # build folder sitting on another branch.
+    commit = code_commit()
     if not config.dry_run:
         state_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1294,6 +1353,7 @@ def run_tick(
                 hechos_count=0,
                 machine=resolved_machine,
                 ao_version=None,
+                code_commit=commit,
             )
 
         now_dt = (now() if now is not None else datetime.now(timezone.utc)).astimezone(
@@ -1355,6 +1415,7 @@ def run_tick(
                 hechos_count=0,
                 machine=resolved_machine,
                 ao_version=None,
+                code_commit=commit,
             )
 
         if not config.dry_run and corrupt_marker_path.exists():
@@ -1402,6 +1463,7 @@ def run_tick(
                 hechos_count=0,
                 machine=resolved_machine,
                 ao_version=None,
+                code_commit=commit,
             )
 
         if isinstance(outcome, CliContractError):
@@ -1462,6 +1524,7 @@ def run_tick(
                 hechos_count=0,
                 machine=resolved_machine,
                 ao_version=outcome.ao_version,
+                code_commit=commit,
             )
 
         assert isinstance(outcome, FotoOk)
@@ -2174,6 +2237,7 @@ def run_tick(
             hechos_count=len(hechos),
             machine=curr_foto.machine,
             ao_version=curr_foto.ao_version,
+            code_commit=commit,
         )
 
 

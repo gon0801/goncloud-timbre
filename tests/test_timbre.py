@@ -4252,6 +4252,18 @@ QUOTA_ERROR_2411 = (
     '"service":"session"}}}'
 )
 
+# Real text of the turn that failed at 2026-11-24T17:45:37Z in concentrador-71, read
+# from Agent Orchestrator before that session was deleted. The workspace id in the
+# billing URL is replaced; `provider.quota` arrives exactly like that, which is why
+# the label alone used to read this as an exhausted quota with no hour.
+BALANCE_ERROR_1745 = (
+    'ACP session/prompt: {"code":-32603,"message":"Internal error: Insufficient balance. '
+    "This request is pay-as-you-go, billed to OpenCode Models credits. Top up at "
+    "https://opencode.ai/console/<workspace>/billing?credits=1. OpenCode Go covers only "
+    'requests to the OpenCode Go provider.","data":{"providerData":'
+    '{"errorName":"provider.quota","service":"session"}}}'
+)
+
 
 def _turn(
     turn_id: str,
@@ -6534,7 +6546,415 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertLess(stop_after_return, 2 * 3600 + 20 * 60 + 8)
 
 
+class TestBalanceIsNotQuota(unittest.TestCase):
+    def test_the_real_1745_balance_waits_with_one_notice_touches_every_30_min_and_closes_healthy(
+        self,
+    ) -> None:
+        # Real data: concentrador-71 failed at 17:45:37Z with "Insufficient balance"
+        # carrying provider.quota. The notice must ask for a top-up and promise no
+        # hour, the coordinator is touched every 30 minutes, repeat evidence never
+        # spends a second notice, and the first healthy turn closes the incident.
+        failed_at = _utc(2026, 11, 24, 17, 45, 37)
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        state_dir = Path(td.name)
+        healthy_before = _utc(2026, 11, 24, 17, 40, 0)
+        world = FakeAoWorld(
+            ao_version="0.15.3",
+            projects=[{"id": "concentrador", "repo": None}],
+            sessions=[
+                _make_ao_session_json(
+                    session_id="concentrador-orch",
+                    project_id="concentrador",
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=healthy_before,
+                ),
+                _make_ao_session_json(
+                    session_id="concentrador-71",
+                    project_id="concentrador",
+                    role="worker",
+                    activity="idle",
+                    last_activity_at=failed_at,
+                ),
+            ],
+            turns_by_session={
+                "concentrador-orch": [
+                    _turn(
+                        "turn-orch-1740",
+                        "completed",
+                        _utc(2026, 11, 24, 17, 39, 0),
+                        healthy_before,
+                    )
+                ],
+                "concentrador-71": [
+                    _turn(
+                        "turn-71-balance",
+                        "failed",
+                        _utc(2026, 11, 24, 17, 45, 32),
+                        failed_at,
+                        BALANCE_ERROR_1745,
+                    )
+                ],
+            },
+        )
+        notifier = FakeNotifier()
+        sends: list[tuple[datetime, str]] = []
+        world.on_send = lambda cmd: sends.append((now_holder[0], cmd[-1]))
+        now_holder: list[datetime] = [_utc(2026, 11, 24, 17, 46, 1)]
+
+        # Each touch wakes the coordinator: it retries and the provider answers the
+        # same balance error, until the top-up lands after the third touch.
+        retries = (
+            (_utc(2026, 11, 24, 18, 16, 30), "failed"),
+            (_utc(2026, 11, 24, 18, 46, 30), "failed"),
+            (_utc(2026, 11, 24, 19, 16, 30), "completed"),
+        )
+
+        def advance_to(moment: datetime) -> None:
+            turns = [
+                _turn(
+                    "turn-orch-1740",
+                    "completed",
+                    _utc(2026, 11, 24, 17, 39, 0),
+                    healthy_before,
+                )
+            ]
+            last_end = healthy_before
+            for index, (end, state) in enumerate(retries, start=1):
+                if end > moment:
+                    break
+                turns.append(
+                    _turn(
+                        f"turn-orch-retry-{index}",
+                        state,
+                        _utc(2026, 11, 24, end.hour, end.minute, 5),
+                        end,
+                        BALANCE_ERROR_1745 if state == "failed" else None,
+                    )
+                )
+                last_end = end
+            world.sessions[0] = _make_ao_session_json(
+                session_id="concentrador-orch",
+                project_id="concentrador",
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=last_end,
+            )
+            world.turns_by_session["concentrador-orch"] = turns
+
+        moment = _utc(2026, 11, 24, 17, 46, 1)
+        end_at = _utc(2026, 11, 24, 19, 20, 1)
+        while moment <= end_at:
+            advance_to(moment)
+            now_holder[0] = moment
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda moment=moment: moment,
+            )
+            moment += timedelta(minutes=1)
+
+        events = [
+            json.loads(line)
+            for line in (state_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        enters = [e for e in events if e.get("event") == "quota_wait_enter"]
+        self.assertEqual(len(enters), 1)
+        self.assertEqual(enters[0]["kind"], "balance")
+        self.assertIsNone(enters[0]["resume_at"])
+        self.assertEqual(enters[0]["provider"], "OpenCode")
+
+        notices = notifier.messages
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("Se acabó el saldo en OpenCode para concentrador", notices[0])
+        self.assertIn("Recarga saldo; retomo solo cuando haya", notices[0])
+        self.assertNotIn("Vancouver", notices[0])
+        self.assertNotIn("04:06", notices[0])
+
+        probe_times = [sent_at for sent_at, text in sends if "Q_quota_back" in text]
+        self.assertEqual(
+            probe_times,
+            [
+                _utc(2026, 11, 24, 18, 16, 1),
+                _utc(2026, 11, 24, 18, 46, 1),
+                _utc(2026, 11, 24, 19, 16, 1),
+            ],
+        )
+        self.assertTrue(
+            all("saldo en OpenCode" in text for _, text in sends),
+            sends,
+        )
+        self.assertTrue(any("sin cambiar de modelo" in text for _, text in sends))
+
+        state_after = TimbreState.load(state_dir / "state.json")
+        self.assertEqual(state_after.quota_wait, {})
+        notified = [e for e in events if e.get("event") == "notified_david"]
+        self.assertEqual(len(notified), 1)
+        self.assertEqual(notified[0]["kind"], "quota_wait")
+
+    def test_an_unreadable_hour_now_says_it_does_not_know_instead_of_promising(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            failed_at = _utc(2026, 11, 24, 10, 10, 37)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-unknown", "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-u",
+                        project_id="proj-unknown",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=_utc(2026, 11, 24, 10, 5, 0),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-u",
+                        project_id="proj-unknown",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=failed_at,
+                    ),
+                ],
+                turns_by_session={
+                    "w-u": [
+                        _turn(
+                            "turn-u-quota",
+                            "failed",
+                            _utc(2026, 11, 24, 10, 10, 30),
+                            failed_at,
+                            'ACP session/prompt: {"code":-32603,"message":'
+                            '"Internal error: Usage limit reached for 5 hour."}',
+                        )
+                    ]
+                },
+            )
+            notifier = FakeNotifier()
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 10, 11, 1),
+            )
+            self.assertEqual(len(notifier.messages), 1)
+            text = notifier.messages[0]
+            self.assertIn("No sé cuándo vuelve; pruebo cada 15 min.", text)
+            self.assertNotIn("Retomo solo a las", text)
+            self.assertNotIn("Vancouver", text)
+            wait = TimbreState.load(state_dir / "state.json").quota_wait["proj-unknown"]
+            self.assertEqual(wait.kind.value, "unknown")
+            self.assertEqual(wait.next_check, _utc(2026, 11, 24, 10, 25, 37))
+
+    def test_f5_stays_quiet_while_a_balance_wait_last_and_still_fires_elsewhere(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            captured = _utc(2026, 11, 24, 17, 46, 1)
+            quiet_since = _utc(2026, 11, 24, 14, 45, 37)
+            world = FakeAoWorld(
+                projects=[
+                    {"id": "proj-balance", "repo": None},
+                    {"id": "proj-other", "repo": None},
+                ],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-balance",
+                        project_id="proj-balance",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=quiet_since,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-balance",
+                        project_id="proj-balance",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=quiet_since,
+                    ),
+                    _make_ao_session_json(
+                        session_id="orch-other",
+                        project_id="proj-other",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=quiet_since,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-other",
+                        project_id="proj-other",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=quiet_since,
+                    ),
+                ],
+                turns_by_session={
+                    "orch-balance": [
+                        _turn(
+                            "turn-orch-balance-1440",
+                            "completed",
+                            _utc(2026, 11, 24, 14, 39, 0),
+                            _utc(2026, 11, 24, 14, 40, 0),
+                        )
+                    ],
+                    "w-balance": [
+                        _turn(
+                            "turn-balance",
+                            "failed",
+                            _utc(2026, 11, 24, 14, 45, 32),
+                            quiet_since,
+                            BALANCE_ERROR_1745,
+                        )
+                    ],
+                },
+            )
+            notifier = FakeNotifier()
+            sends: list[str] = []
+            world.on_send = lambda cmd: sends.append(cmd[-1])
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: captured,
+            )
+
+            balance_notices = [m for m in notifier.messages if "Recarga saldo" in m]
+            self.assertEqual(len(balance_notices), 1)
+            f5_notices = [m for m in notifier.messages if "2 horas sin avance" in m]
+            self.assertEqual(len(f5_notices), 1, notifier.messages)
+            self.assertIn("proj-other", f5_notices[0])
+            f5_sends = [text for text in sends if "F5_stalled_2h" in text]
+            self.assertEqual(len(f5_sends), 1, sends)
+            self.assertIn("(proj-other)", f5_sends[0])
+            self.assertFalse(any("F5_stalled_2h (proj-balance)" in text for text in sends))
+
+    def test_a_balance_error_upgrades_a_quota_wait_because_money_outranks_an_hour(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            quota_failed = _utc(2026, 11, 24, 8, 58, 7)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-mix", "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-mix",
+                        project_id="proj-mix",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=_utc(2026, 11, 24, 8, 45, 0),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-quota",
+                        project_id="proj-mix",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=quota_failed,
+                    ),
+                ],
+                turns_by_session={
+                    "w-quota": [
+                        _turn(
+                            "turn-mix-quota",
+                            "failed",
+                            _utc(2026, 11, 24, 7, 21, 51),
+                            quota_failed,
+                            QUOTA_ERROR_2411,
+                        )
+                    ]
+                },
+            )
+            notifier = FakeNotifier()
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 8, 59, 1),
+            )
+            self.assertEqual(len(notifier.messages), 1)
+            self.assertIn("04:06", notifier.messages[0])
+
+            # Five minutes later a second worker of the same project comes back with
+            # an empty account: the hour cannot be honoured, so David hears money.
+            balance_failed = _utc(2026, 11, 24, 9, 4, 0)
+            world.sessions.append(
+                _make_ao_session_json(
+                    session_id="w-balance",
+                    project_id="proj-mix",
+                    role="worker",
+                    activity="idle",
+                    last_activity_at=balance_failed,
+                )
+            )
+            world.turns_by_session["w-balance"] = [
+                _turn(
+                    "turn-mix-balance",
+                    "failed",
+                    _utc(2026, 11, 24, 9, 3, 55),
+                    balance_failed,
+                    BALANCE_ERROR_1745,
+                )
+            ]
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 9, 5, 1),
+            )
+            self.assertEqual(len(notifier.messages), 2, notifier.messages)
+            self.assertIn("Recarga saldo", notifier.messages[1])
+            self.assertNotIn("04:06", notifier.messages[1])
+            wait = TimbreState.load(state_dir / "state.json").quota_wait["proj-mix"]
+            self.assertEqual(wait.kind.value, "balance")
+            self.assertIsNone(wait.resume_at)
+            self.assertEqual(wait.next_check, _utc(2026, 11, 24, 9, 35, 1))
+
+
 class TestStateAndCli(unittest.TestCase):
+    def test_the_tick_records_the_commit_it_ran(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(projects=[], sessions=[])
+            notifier = FakeNotifier()
+            report = run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 18, 5, 1),
+            )
+            # Let git itself name the head, so the check does not repeat the
+            # reading code it is checking.
+            root = Path(__file__).resolve().parent.parent
+            git_head = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+            )
+            if git_head.returncode == 0:
+                self.assertEqual(report.code_commit, git_head.stdout.strip())
+            self.assertEqual(report.to_dict()["code_commit"], report.code_commit)
+
+            # The task log is the tick registry, so the commit has to be in the line.
+            buf = io.StringIO()
+            rc = main(
+                ["tick", "--state-dir", str(state_dir), "--dry-run"],
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                stdout=buf,
+            )
+            self.assertEqual(rc, EXIT_OK)
+            self.assertIn(f"commit={report.code_commit or '-'}", buf.getvalue())
+
     def test_state_cleanup_and_default_state_dir(self) -> None:
         now = _utc(2026, 11, 22, 12, 0, 0)
         state = TimbreState(

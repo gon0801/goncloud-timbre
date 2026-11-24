@@ -30,6 +30,35 @@ content, client names and tokens: redact the leaves, keep the container types.
 - Timbre reads AO's public CLI. The one exception is AO's own database, opened
   `mode=ro`, for the reports AO stores and never delivers; nothing else touches it.
   Writes go through `state.atomic_write_json`.
+- `state.quota_wait` holds every provider stop of a project, whatever its kind.
+  `kind` (`quota_with_time`, `balance`, `unknown`) decides what the notice may
+  promise and how often the coordinator is touched.
+- What runs in production is a separate clone of `main`, never a build branch.
+
+## Where the tick runs: production folder
+
+Each machine runs the tick from a production clone that only moves at a deploy.
+Nothing is built there: `git status` stays clean, and the build folder is free to
+sit on any branch.
+
+| Machine | Production folder | Build folder |
+| --- | --- | --- |
+| Gon-PC | `C:\Users\ehven\timbre-produccion` | `C:\dev\goncloud-timbre` |
+| MacBook Pro | `/Users/dn/timbre-produccion` | `/Users/dn/dev/goncloud-timbre` |
+| Mac Mini | `/Users/gon/timbre-produccion` | `/Users/gon/dev/goncloud-timbre` |
+
+Poner en marcha, in order, on each machine:
+
+1. First time only, clone it: `git clone https://github.com/gon0801/goncloud-timbre.git <production>`.
+2. Move it to `main`, only with the merge already on the remote:
+   `git -C <production> fetch origin && git -C <production> checkout main && git -C <production> pull --ff-only`.
+3. Point the task at that folder, from inside it (so the installer is the code it
+   installs), once, and again after any move:
+   - Gon-PC: `C:\Python314\python.exe -m timbre autostart install --repo-dir "C:\Users\ehven\timbre-produccion" --json`
+   - macOS: `<python> -m timbre autostart install --repo-dir "/Users/<user>/timbre-produccion" --json`,
+     with the same interpreter the LaunchAgent should run.
+4. Check the next tick: `commit=<sha>` in the tick registry must equal
+   `git -C <production> rev-parse HEAD`, and `status=ok`.
 
 ## Rules and what enforces them
 
@@ -45,6 +74,10 @@ once the mistake cannot happen.
 | A background command carries a timeout and cannot read stdin | the worker applies it: `rules/worker.md` §Comandos en segundo plano, synced into the project by `timbre rules sync`. Timbre cannot look inside a shell, so `F6`/`F7` only report the silence or the cut that a command ignoring the rule leaves behind |
 | One fact sounds once per episode | `sent_keys` + `fact_client_message_id` in `timbre/dispatch.py`; `test_hung_turn_wakes_the_coordinator_once_with_the_real_fixture` |
 | A quota incident keeps one wait and one Telegram until a healthy turn. Visible quota failures and healthy turns are ordered by completion time, and a new incident takes over in the same tick. | `_apply_quota_waits` + `_finalize_quota_backs` in `timbre/dispatch.py`; `tests/test_timbre.py::TestQuotaIncidentTransitions` and `TestQuotaWakeAndReplay` |
+| A missing balance is not a quota: the kind comes from the error text, never from the `provider.quota` label | `classify_provider_stop` in `timbre/quota.py`; `tests/test_quota.py::TestProviderStopKinds`, `tests/test_timbre.py::TestBalanceIsNotQuota` |
+| A balance notice asks for a top-up and never names an hour; its wait touches the coordinator every 30 minutes, and a quota hour or an unrecognised stop every 15 | `entry_text`, `probe_interval`, `next_check_after_probe` in `timbre/quota.py`; `TestBalanceIsNotQuota::test_the_real_1745_balance_waits_with_one_notice_touches_every_30_min_and_closes_healthy` |
+| A later failure that knows less never downgrades a wait or reschedules its cadence | `supersedes` in `timbre/quota.py`; `TestProviderStopKinds::test_a_later_kind_never_downgrades_the_wait`, `TestQuotaWakeAndReplay::test_a_retry_without_an_hour_keeps_the_probe_cadence` |
+| Each tick records the commit it ran, read from its own checkout | `code_commit` in `timbre/source.py`, `TickReport.code_commit`; `tests/test_source.py`, `TestStateAndCli::test_the_tick_records_the_commit_it_ran` |
 | A quota hour is read from the whole error, never a truncated one | `TURN_TRANSCRIPT_CAP`, `TURN_TRANSCRIPT_FULL_CAP`, `_quota_error_lost_its_middle` in `timbre/lector.py`; `test_a_truncated_quota_error_is_read_again_without_cap` |
 | F6 never claims silence it could not see | `progress_covers_turn` in `timbre/lector.py` and `unknown_progress` in `timbre/detector.py`; `tests/test_timbre.py::TestTheFalseSilenceOf20261124` |
 | A report AO never delivered is news even when no turn moved | `F8_worker_report` in `timbre/detector.py`; `tests/test_timbre.py::TestTheReportThatNeverWokeAnyone`, `tests/test_detector.py::TestTheReportTheCoordinatorNeverSaw` |
