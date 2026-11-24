@@ -861,6 +861,18 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             events = [a["event"] for a in second.actions]
             self.assertIn("f1_replaced_by_cut", events)
 
+            # The replaced F1 must not come back once the cut is gone.
+            third = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 8, 0),
+            )
+            self.assertEqual(third.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+
     def test_a_quota_failure_does_not_block_a_session_that_resumed(self) -> None:
         payload = json.loads(json.dumps(self.payload))
         payload["transcript"]["turns"] = [

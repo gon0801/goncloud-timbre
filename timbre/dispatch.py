@@ -1161,6 +1161,14 @@ def _remember_cuts(
     kept: list[Hecho] = []
     for hecho in hechos:
         if hecho.kind == "F1_worker_idle" and hecho.session_id in cut_sessions:
+            # The cut is this episode's notice; the F1 key is marked so the same
+            # idle spell cannot sound again once the cut is delivered.
+            state.sent_keys[hecho.fact_key] = {
+                "status": "sent",
+                "updated_at": captured_str,
+                "kind": hecho.kind,
+                "covered_by": "F7_turn_cut",
+            }
             record_event(
                 {
                     "ts": captured_str,

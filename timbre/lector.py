@@ -669,11 +669,12 @@ def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
         return None, not (undated_sequences or undated_unordered)
 
     # An entry we cannot date may still be the newest output. Its sequence settles
-    # that: anything past the dated entry we found means we cannot time the window.
+    # that: anything past the dated entry we found means we cannot time the window,
+    # and without a sequence on the dated entry we cannot prove the order at all.
     if undated_unordered:
         return None, False
-    if newest_sequence is not None and undated_sequences:
-        if max(undated_sequences) > newest_sequence:
+    if undated_sequences:
+        if newest_sequence is None or max(undated_sequences) > newest_sequence:
             return None, False
 
     raw_turn_id = newest_entry.get("turnId")
@@ -695,8 +696,11 @@ def _entry_sequence(entry: Mapping[str, Any]) -> int | None:
         return None
     if isinstance(raw, int):
         return raw
-    if isinstance(raw, str) and raw.strip().isdigit():
-        return int(raw)
+    if isinstance(raw, str) and raw.strip().isdecimal():
+        try:
+            return int(raw)
+        except ValueError:
+            return None
     return None
 
 
