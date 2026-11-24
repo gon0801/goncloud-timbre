@@ -1005,6 +1005,95 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 final_state.sent_keys,
             )
 
+    def test_recovering_a_lost_cut_covers_the_spell_it_was_sent_with(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            notifier = FakeNotifier()
+            responses = [
+                CmdResult(1, "", "transient ipc write error"),
+                CmdResult(0, "ok", ""),
+            ]
+
+            def handle_send(cmd: list[str]) -> CmdResult:
+                return responses.pop(0) if responses else CmdResult(0, "ok", "")
+
+            # Tick 1: the cut notice reaches the daemon but the confirmation is lost.
+            world = self._world(self._cut_payload())
+            world.sessions[1] = _make_ao_session_json(
+                session_id=self.session_id,
+                project_id=self.project_id,
+                role="worker",
+                activity="idle",
+                status="commented",
+                last_activity_at=_utc(2026, 11, 24, 1, 3, 6),
+            )
+            world.on_send = handle_send
+            first = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 4, 0),
+            )
+            self.assertEqual(first.status, "ok")
+            state = TimbreState.load(state_dir / "state.json")
+            cut_key = "f7:goncloud-orbit:goncloud-orbit-35:e37336fe-66cb-46b7-b29a-c080e614b326"
+            self.assertEqual(state.sent_keys[cut_key]["status"], "pending_send")
+            self.assertEqual(
+                state.sent_keys[cut_key]["covered_idle"],
+                {self.session_id: "2026-11-24T01:03:06Z"},
+            )
+
+            # Tick 2: the worker moved on before the confirmation arrived. Recovery
+            # must cover the spell the message was sent with, not the new one.
+            later = self._world()
+            later.transcripts_by_session[self.session_id] = self._window_without_the_cut(
+                "2026-11-24T01:05:00Z"
+            )
+            later.sessions[1] = _make_ao_session_json(
+                session_id=self.session_id,
+                project_id=self.project_id,
+                role="worker",
+                activity="idle",
+                status="commented",
+                last_activity_at=_utc(2026, 11, 24, 1, 4, 30),
+            )
+            later.sessions[0] = _make_ao_session_json(
+                session_id="goncloud-orbit-32",
+                project_id=self.project_id,
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=_utc(2026, 11, 24, 1, 4, 0),
+            )
+            later.on_send = handle_send
+            second = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=later,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 6, 0),
+            )
+            self.assertEqual(second.status, "ok")
+            recovered = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(recovered.covered_idle[self.session_id], "2026-11-24T01:03:06Z")
+
+            # The new spell is still free to sound.
+            third = run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=later,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 1, 7, 0),
+            )
+            self.assertEqual(third.status, "ok")
+            sent_messages = [
+                call[call.index("--message") + 1] for call in later.send_calls if "--message" in call
+            ]
+            self.assertTrue(any(m.startswith("[TIMBRE] F1_worker_idle") for m in sent_messages))
+
     def test_a_quota_failure_does_not_block_a_session_that_resumed(self) -> None:
         payload = json.loads(json.dumps(self.payload))
         payload["transcript"]["turns"] = [
@@ -2344,7 +2433,7 @@ class TestDispatchFlows(unittest.TestCase):
             responses = [
                 CmdResult(1, "", "transient ipc write error"),
                 CmdResult(1, "", f"client-message-id {cid} not found in daemon"),
-                CmdResult(0, "ok\n", ""),
+                CmdResult(0, "ok", ""),
             ]
             delivered_to_daemon = False
 
@@ -2418,7 +2507,7 @@ class TestDispatchFlows(unittest.TestCase):
             responses2 = [
                 CmdResult(1, "", "temporary rpc timeout"),
                 CmdResult(1, "", "temporary rpc timeout"),
-                CmdResult(0, "ok\n", ""),
+                CmdResult(0, "ok", ""),
             ]
             world2 = FakeAoWorld(
                 sessions=[
@@ -3125,10 +3214,10 @@ class TestDispatchFlows(unittest.TestCase):
 
         def refuse_first_message(cmd: list[str]) -> CmdResult:
             if "--recover-only" in cmd:
-                return CmdResult(0, "ok\n", "")
+                return CmdResult(0, "ok", "")
             text = cmd[cmd.index("--message") + 1]
             if "PR #10" in text:
-                return CmdResult(0, "ok\n", "")
+                return CmdResult(0, "ok", "")
             return CmdResult(1, "", "daemon dropped the acknowledgement")
 
         with tempfile.TemporaryDirectory() as td:
@@ -3193,7 +3282,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         def lost_then_accepted(cmd: list[str]) -> CmdResult:
             if "--recover-only" in cmd:
-                return CmdResult(0, "ok\n", "")
+                return CmdResult(0, "ok", "")
             return CmdResult(1, "", "daemon dropped the acknowledgement")
 
         with tempfile.TemporaryDirectory() as td:
@@ -3296,7 +3385,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         def lost_then_accepted(cmd: list[str]) -> CmdResult:
             if "--recover-only" in cmd:
-                return CmdResult(0, "ok\n", "")
+                return CmdResult(0, "ok", "")
             return CmdResult(1, "", "daemon dropped the acknowledgement")
 
         def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
