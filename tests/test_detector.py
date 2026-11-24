@@ -15,6 +15,7 @@ from timbre import (
     DetectorConfig,
     Foto,
     Hecho,
+    PendingReport,
     ProjectInfo,
     PrSnapshot,
     ReviewSnapshot,
@@ -38,6 +39,7 @@ def _make_foto(
     sessions: tuple[SessionSnapshot, ...] = (),
     reviews: tuple[ReviewSnapshot, ...] = (),
     open_prs: tuple[PrSnapshot, ...] = (),
+    pending_reports: tuple[PendingReport, ...] = (),
     machine: str = "macbook-pro",
     ao_version: str = "0.15.3",
 ) -> Foto:
@@ -50,6 +52,7 @@ def _make_foto(
         sessions=sessions,
         reviews=reviews,
         open_prs=open_prs,
+        pending_reports=pending_reports,
     )
 
 
@@ -1675,6 +1678,164 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         )
         hechos = self._detect(worker, orch, _ts("2026-11-24T00:52:00Z"))
         self.assertNotIn("F7_turn_cut", [h.kind for h in hechos])
+
+
+class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
+    """A pending report is news for the coordinator even without a new turn.
+
+    Real values from 2026-11-24: `goncloud-orbit-40`'s only turn ended at
+    17:14:45.362816Z, `goncloud-orbit-39` finished its turn at 17:17:18Z, and the
+    reports at 17:17:28, 17:42:32 and 17:44:15 stayed pending in `ao.db`.
+    """
+
+    PROJECT = "goncloud-orbit"
+    ORCH = "goncloud-orbit-39"
+    WORKER = "goncloud-orbit-40"
+
+    def _orch(self, last_at: str = "2026-11-24T17:17:18Z", activity: str = "idle") -> SessionSnapshot:
+        return _session(
+            self.ORCH,
+            self.PROJECT,
+            role="orchestrator",
+            status="idle",
+            activity=activity,
+            last_activity_at=_ts(last_at),
+        )
+
+    def _worker(
+        self,
+        last_at: str = "2026-11-24T17:14:45.362816Z",
+        *,
+        activity: str = "idle",
+        is_terminated: bool = False,
+    ) -> SessionSnapshot:
+        return _session(
+            self.WORKER,
+            self.PROJECT,
+            role="worker",
+            activity=activity,
+            is_terminated=is_terminated,
+            last_activity_at=_ts(last_at),
+        )
+
+    def _report(self, report_id: str, created_at: str, *, session: str | None = None) -> PendingReport:
+        return PendingReport(
+            id=report_id,
+            session_id=session or self.WORKER,
+            project_id=self.PROJECT,
+            state="needs_input",
+            created_at=_ts(created_at),
+        )
+
+    def _foto(
+        self,
+        captured_at: str,
+        *,
+        orch: SessionSnapshot | None = None,
+        worker: SessionSnapshot | None = None,
+        reports: tuple[PendingReport, ...] = (),
+    ) -> Foto:
+        return _make_foto(
+            _ts(captured_at),
+            projects=(ProjectInfo(id=self.PROJECT, github_repo=None),),
+            sessions=(orch or self._orch(), worker or self._worker()),
+            pending_reports=reports,
+        )
+
+    def test_a_pending_report_newer_than_the_coordinator_wakes_it_once(self) -> None:
+        reports = (
+            self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
+        )
+        hechos = detect(None, self._foto("2026-11-24T17:45:01Z", reports=reports))
+        self.assertEqual([h.kind for h in hechos], ["F8_worker_report"])
+        hecho = hechos[0]
+        self.assertEqual(hecho.target, "orchestrator")
+        self.assertEqual(hecho.orchestrator_id, self.ORCH)
+        self.assertEqual(hecho.session_id, self.WORKER)
+        self.assertEqual(
+            hecho.fact_key, f"f8:{self.PROJECT}:{self.WORKER}:rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64"
+        )
+        self.assertIn("1 reporte sin entregar", hecho.summary)
+        self.assertIn("2026-11-24T17:42:32Z", hecho.summary)
+        self.assertIn(f"ao session get {self.WORKER} --transcript 20", hecho.summary)
+        self.assertEqual(hecho.event_at, _ts("2026-11-24T17:42:32.575454Z"))
+
+    def test_a_report_the_coordinator_already_answered_is_not_news(self) -> None:
+        # The coordinator's turn finished at 18:28:23Z, after every report.
+        reports = (
+            self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z"),
+        )
+        hechos = detect(
+            None,
+            self._foto(
+                "2026-11-24T18:29:01Z",
+                orch=self._orch("2026-11-24T18:28:23Z"),
+                worker=self._worker("2026-11-24T18:26:24.8092607Z"),
+                reports=reports,
+            ),
+        )
+        self.assertEqual(hechos, ())
+
+    def test_the_same_report_keeps_the_same_key_while_it_waits(self) -> None:
+        reports = (
+            self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
+        )
+        first = detect(None, self._foto("2026-11-24T17:45:01Z", reports=reports))
+        later = detect(None, self._foto("2026-11-24T17:52:01Z", reports=reports))
+        self.assertEqual([h.fact_key for h in first], [h.fact_key for h in later])
+
+    def test_two_reports_in_one_tick_are_one_fact_keyed_by_the_newest(self) -> None:
+        reports = (
+            self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
+            self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z"),
+        )
+        hechos = detect(None, self._foto("2026-11-24T17:45:01Z", reports=reports))
+        self.assertEqual([h.kind for h in hechos], ["F8_worker_report"])
+        self.assertTrue(hechos[0].fact_key.endswith("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b"))
+        self.assertIn("2 reportes sin entregar", hechos[0].summary)
+        self.assertIn("el último 2026-11-24T17:44:15Z", hechos[0].summary)
+
+    def test_a_new_report_after_a_delivered_one_sounds_again(self) -> None:
+        old = self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z")
+        new = self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z")
+        self.assertNotEqual(
+            detect(None, self._foto("2026-11-24T17:43:20Z", reports=(old,)))[0].fact_key,
+            detect(None, self._foto("2026-11-24T17:45:01Z", reports=(old, new)))[0].fact_key,
+        )
+
+    def test_a_terminated_worker_report_is_not_news(self) -> None:
+        reports = (
+            self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
+        )
+        hechos = detect(
+            None,
+            self._foto(
+                "2026-11-24T17:45:01Z",
+                worker=self._worker(is_terminated=True),
+                reports=reports,
+            ),
+        )
+        self.assertEqual(hechos, ())
+
+    def test_a_report_does_not_duplicate_the_idle_notice_of_the_same_tick(self) -> None:
+        # A turn ended at 17:41:00Z and the report came 5 s later: F1 already says
+        # "lee el último reporte", so one notice is the whole bar.
+        worker = self._worker("2026-11-24T17:41:00Z")
+        reports = (
+            self._report("rpt_aaaaaaaa-0000-4000-8000-000000000001", "2026-11-24T17:41:05Z"),
+        )
+        hechos = detect(None, self._foto("2026-11-24T17:43:30Z", worker=worker, reports=reports))
+        self.assertEqual([h.kind for h in hechos], ["F1_worker_idle"])
+        self.assertIn(f"ao session get {self.WORKER} --transcript 20", hechos[0].summary)
+
+    def test_the_notice_fits_the_message_cap_with_production_ids(self) -> None:
+        reports = (
+            self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
+            self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z"),
+        )
+        hecho = detect(None, self._foto("2026-11-24T17:45:01Z", reports=reports))[0]
+        notice = f"[TIMBRE] {hecho.kind} ({hecho.project_id}): {hecho.summary}"
+        self.assertLessEqual(len(notice), 400)
 
 
 if __name__ == "__main__":
