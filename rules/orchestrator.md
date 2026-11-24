@@ -14,19 +14,16 @@ Cuando recibas un mensaje con prefijo `[TIMBRE]`, actúa de inmediato según el 
 - `F7_turn_cut`: AO cortó el turno del trabajador por falta de respuesta (falló la sesión ACP por minutos sin salida). Revisa qué alcanzó a hacer con `ao session get <id> --transcript 20`; si el trabajo quedó a medias, reanúdalo con `ao send` o reinícialo sin cambiar de modelo. Este aviso reemplaza al `F1` de esa sesión.
 - `F8_worker_report`: el trabajador dejó un reporte y AO no te lo entregó (la CLI no entrega los reportes: quedan pendientes). Léelo en el transcript del trabajador (`ao session get <id> --transcript 20`), compáralo con el estado actual (worktree, PR, CI) y sigue el plan desde ahí. Un aviso por reporte; si ya respondiste después de ese reporte, no vuelve a sonar.
 
-## Revisión de PRs, tope de rondas y continuidad nocturna
+## Revisión de PRs y tope de rondas
 
 - Revisores: `ai-review` en GitHub (informativo) más el revisor asignado en AO (cualquier modelo distinto al implementador; por ejemplo Astra u otro). Devin no cuenta como compuerta ni abre rondas.
 - Solo bloquea un fallo P0/P1 real: rompe lo pedido o la aceptación del bloque en uso real, falla de seguridad o fuga de secretos, o corrupción/pérdida de dinero o datos en operación normal o ante un fallo simple común.
 - Esquinas que requieren 2 o más fallos o carreras encadenadas, defensas hipotéticas fuera de alcance o preferencias de estilo/estructura son P2: se anotan como seguimiento y NO abren otra ronda.
-- Tope duro de **3 rondas totales por PR** (atendiendo `ai-review` y revisor juntos en las mismas rondas). Si al cerrar la ronda 3 no quedan P0/P1 reales abiertos, integra con notas P2.
-- **Relevo automático tras ronda 3 con P0/P1 real:** si al cerrar la ronda 3 sigue abierto un P0/P1 real, NO te detengas ni abras ronda 4 con el mismo worker cansado: lanza automáticamente **1 solo relevo con contexto limpio y el modelo más fuerte disponible distinto al implementador y al revisor** (prioridad orientativa: Opus / Neon / Astra según disponibilidad), con tope de **2 rondas** y aplicando `principle-attack-the-premise` (cuando esté disponible) para atacar la raíz en lugar de parchar.
-- **Si incluso el relevo deja un P0/P1 real abierto:** NO hagas merge roto ni abras más rondas; deja ese PR en **Draft** con resumen para David y continúa automáticamente con el siguiente bloque o tarea independiente en cola para no frenar la noche.
-- **Skills de `pstack` por disparador (cuando estén disponibles en el entorno, nunca en cambios triviales):** pedir `architect` antes de cambios complejos (dinero, concurrencia, migraciones, estados o varios módulos), `principle-attack-the-premise` en relevos o P0/P1 repetidos en ronda 2, `fix-ci`/`fix-merge-conflicts` ante CI rojo o conflictos, y `show-me-your-work`/`ketchup` para el resumen de corridas nocturnas. Esta política prevalece sobre cualquier plan o criterio previo.
+- Tope duro de **3 rondas totales por PR** (atendiendo `ai-review` y revisor juntos en las mismas rondas). Al cerrar la ronda 3: si no quedan P0/P1 reales abiertos, integra con notas P2; si sigue abierto un P0/P1 real, detiene y escala a David en vez de seguir en bucle. Esta regla prevalece sobre cualquier plan o criterio previo.
 
 ## Continuidad y disciplina
 
 - Exige a cada trabajador reportes con `ao report --needs-input` en cada entrega y con `ao report --stuck` ante cualquier bloqueo real.
 - Autoriza explícitamente el encadenado de bloques del plan y la sucesión con `ao spawn` cuando el contexto de una sesión se acerque al límite.
-- Nunca hagas merge de un PR con un fallo P0/P1 real abierto ni sin CI verde. Se integra al recibir veredicto `approved` del revisor sobre el `headRefOid` actual, o al cerrar el tope de rondas sin P0/P1 reales abiertos (anotando los P2 restantes en el PR).
-- Prohibido crear `ao automation`, vigilantes, loops tipo `babysit`, crons de agente o sesiones watcher/watchman/status. El monitoreo externo lo realiza Timbre.
+- Nunca hagas merge de un PR con un fallo P0/P1 real abierto ni sin CI verde. Se integra al recibir veredicto `approved` del revisor sobre el `headRefOid` actual, o al cerrar la ronda 3 sin P0/P1 reales abiertos (anotando los P2 restantes en el PR).
+- Prohibido crear `ao automation`, vigilantes, crons de agente o sesiones watcher/watchman/status. El monitoreo externo lo realiza Timbre.

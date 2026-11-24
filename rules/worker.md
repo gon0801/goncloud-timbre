@@ -26,6 +26,6 @@
 
 ## Prohibiciones
 
-- Tope de **3 rondas totales de revisión por PR** (atendiendo `ai-review` y el revisor asignado juntos; Devin no cuenta). Solo los P0/P1 reales (uso normal roto, seguridad/secretos, dinero/datos ante fallo simple) abren corrección; esquinas de 2+ fallos encadenados son P2 y van a notas. Si en ronda 2 se repite un mismo P0/P1 (o si entras como relevo tras ronda 3), aplica `principle-attack-the-premise` cuando esté disponible; ante cambios complejos (dinero, concurrencia, migraciones, estados) usa `architect`; ante CI rojo o conflictos usa `fix-ci`/`fix-merge-conflicts`.
-- Nunca hagas merge de un PR con un P0/P1 real abierto ni sin CI verde; el merge requiere `approved` sobre el `headRefOid` actual o cierre del tope de rondas sin P0/P1 reales abiertos. Si tras el relevo sigue un P0/P1 real, se deja en Draft y se reporta con `ao report --stuck`.
-- Prohibido crear `ao automation`, vigilantes, loops tipo `babysit`, crons de agente o sesiones watchman/watcher/status. El monitoreo externo lo realiza Timbre.
+- Tope de **3 rondas totales de revisión por PR** (atendiendo `ai-review` y el revisor asignado juntos; Devin no cuenta). Solo los P0/P1 reales (uso normal roto, seguridad/secretos, dinero/datos ante fallo simple) abren corrección; esquinas de 2+ fallos encadenados son P2 y van a notas.
+- Nunca hagas merge de un PR con un P0/P1 real abierto ni sin CI verde; el merge requiere `approved` sobre el `headRefOid` actual o cierre de ronda 3 sin P0/P1 reales abiertos (escalando a David si queda un P0/P1 real).
+- Prohibido crear `ao automation`, vigilantes, crons de agente o sesiones watchman/watcher/status. El monitoreo externo lo realiza Timbre.
