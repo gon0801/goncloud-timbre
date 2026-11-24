@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -10,6 +11,7 @@ from timbre.models import (
     DetectorConfig,
     Foto,
     Hecho,
+    PendingReport,
     SessionSnapshot,
     TurnSnapshot,
     format_utc_timestamp,
@@ -32,6 +34,11 @@ _F6_ACTION = (
 _F7_ACTION = (
     "Revisa qué alcanzó a hacer: ao session get {session} --transcript 20. "
     "Si el trabajo quedó a medias, reanúdalo con ao send o reinícialo sin cambiar de modelo."
+)
+
+_F8_ACTION = (
+    "Lee el último reporte: ao session get {session} --transcript 20. "
+    "Compáralo con el estado actual y sigue el plan desde ahí."
 )
 
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
@@ -111,6 +118,42 @@ def _hung_summary(
     else:
         viewed = collapsed[:budget] or "sin detalle"
     return f"{head}{viewed}{tail}"
+
+
+def _report_summary(
+    project_id: str,
+    session_id: str,
+    reports: tuple[PendingReport, ...],
+) -> str:
+    """Build the F8 notice, keeping the action whole under the message cap."""
+    newest = max(reports, key=lambda report: (report.created_at, report.id))
+    when = format_utc_timestamp(newest.created_at.replace(microsecond=0))
+    if len(reports) == 1:
+        head = f"{session_id} dejó un reporte sin entregar ({when}). "
+    else:
+        head = (
+            f"{session_id} dejó {len(reports)} reportes sin entregar "
+            f"(el último {when}). "
+        )
+    action = _F8_ACTION.format(session=session_id)
+    prefix = f"[TIMBRE] F8_worker_report ({project_id}): "
+    budget = MAX_NOTICE_LEN - len(prefix) - len(action)
+    if len(head) > budget:
+        head = head[: max(budget, 0)]
+    return f"{head}{action}"
+
+
+def _unseen_reports(
+    reports: Sequence[PendingReport],
+    orchestrator_last_at: datetime,
+    captured_at: datetime,
+) -> tuple[PendingReport, ...]:
+    """Return the reports the coordinator has had no turn for yet."""
+    return tuple(
+        report
+        for report in reports
+        if report.created_at > orchestrator_last_at and report.created_at <= captured_at
+    )
 
 
 def _cut_turn(
@@ -382,6 +425,42 @@ def detect_with_held(
                             session_id=session.id,
                         )
                     )
+                    flagged_sessions.add(session.id)
+
+        # F8: a report the worker left behind that AO never handed to the coordinator.
+        # F1's boundary is AO's turn timestamps, and a report written outside a turn
+        # never moves them. A notice already emitted for this worker this tick (F1,
+        # F6, F7) points at the same transcript, so it carries the report by itself.
+        reports_by_session: dict[str, list[PendingReport]] = {}
+        for report in curr_foto.pending_reports:
+            if report.project_id == pid:
+                reports_by_session.setdefault(report.session_id, []).append(report)
+        for session in project_sessions:
+            if session.id in flagged_sessions:
+                continue
+            if session.role != "worker" or session.is_terminated:
+                continue
+            unseen = _unseen_reports(
+                reports_by_session.get(session.id, ()),
+                orch.last_activity_at,
+                curr_foto.captured_at,
+            )
+            if not unseen:
+                continue
+            newest = max(unseen, key=lambda report: (report.created_at, report.id))
+            emitted.append(
+                Hecho(
+                    kind="F8_worker_report",
+                    project_id=pid,
+                    target="orchestrator",
+                    orchestrator_id=orch.id,
+                    fact_key=f"f8:{pid}:{session.id}:{newest.id}",
+                    detected_at=curr_foto.captured_at,
+                    summary=_report_summary(pid, session.id, unseen),
+                    session_id=session.id,
+                    event_at=newest.created_at,
+                )
+            )
 
         open_prs = {
             pr.number: pr

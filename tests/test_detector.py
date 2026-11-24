@@ -1755,7 +1755,7 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
         self.assertEqual(
             hecho.fact_key, f"f8:{self.PROJECT}:{self.WORKER}:rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64"
         )
-        self.assertIn("1 reporte sin entregar", hecho.summary)
+        self.assertIn("dejó un reporte sin entregar", hecho.summary)
         self.assertIn("2026-11-24T17:42:32Z", hecho.summary)
         self.assertIn(f"ao session get {self.WORKER} --transcript 20", hecho.summary)
         self.assertEqual(hecho.event_at, _ts("2026-11-24T17:42:32.575454Z"))

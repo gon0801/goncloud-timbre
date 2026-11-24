@@ -12,8 +12,10 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import sqlite3
 import sys
 from typing import Any
+from urllib.parse import quote
 
 from timbre.guard import (
     CmdResult,
@@ -34,6 +36,7 @@ from timbre.models import (
     DaemonOffline,
     Foto,
     FotoOk,
+    PendingReport,
     ProjectInfo,
     PrSnapshot,
     ProgressSnapshot,
@@ -614,6 +617,86 @@ def _parse_gh_prs(
                 )
             )
     return snapshots
+
+
+REPORT_READ_LIMIT = 200
+REPORT_READ_TIMEOUT_SECONDS = 3.0
+
+_REPORT_CREATED_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*([+-])(\d{2}):?(\d{2})(?:\s+UTC)?$"
+)
+
+
+def parse_report_timestamp(raw: str) -> datetime:
+    """Parse AO's `reports.created_at`, as stored: '2026-11-24 17:44:15.6168078 +0000 UTC'."""
+    if not isinstance(raw, str):
+        raise ValueError(f"expected string, got {type(raw).__name__}")
+    match = _REPORT_CREATED_RE.match(raw.strip())
+    if not match:
+        raise ValueError(f"invalid report timestamp: {raw!r}")
+    date_part, clock, sign, hours, minutes = match.groups()
+    return parse_utc_timestamp(f"{date_part}T{clock}{sign}{hours}:{minutes}")
+
+
+def _read_pending_reports(
+    data_dir: Any,
+    *,
+    session_ids: frozenset[str],
+) -> tuple[tuple[PendingReport, ...], str | None]:
+    """Read the reports AO stored and never delivered, without writing anything.
+
+    The public CLI has no read for them (measured 2026-11-23), and the row is the
+    only record of a report a CLI-driven coordinator never receives. The path comes
+    from `ao status --json`; the connection is `mode=ro` on that file. Any failure
+    degrades to no reports plus a message, never to a dead tick.
+    """
+    if not isinstance(data_dir, str) or not data_dir.strip() or not session_ids:
+        return (), None
+    db_path = Path(data_dir) / "ao.db"
+    if not db_path.is_file():
+        return (), None
+    uri = "file:" + quote(db_path.as_posix(), safe="/:") + "?mode=ro"
+    placeholders = ",".join("?" for _ in session_ids)
+    sql = (
+        "SELECT id, session_id, project_id, state, created_at FROM reports"
+        f" WHERE delivery_state = 'pending' AND session_id IN ({placeholders})"
+        f" ORDER BY created_at DESC, id DESC LIMIT {REPORT_READ_LIMIT}"
+    )
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=REPORT_READ_TIMEOUT_SECONDS)
+    except sqlite3.Error as exc:
+        return (), f"no pude leer los reportes de {db_path.name}: {exc}"
+    try:
+        rows = conn.execute(sql, tuple(sorted(session_ids))).fetchall()
+    except sqlite3.Error as exc:
+        return (), f"no pude leer los reportes de {db_path.name}: {exc}"
+    finally:
+        conn.close()
+
+    reports: list[PendingReport] = []
+    for row in rows:
+        if not isinstance(row, tuple) or len(row) != 5:
+            continue
+        report_id, session_id, project_id, state, created_raw = row
+        if not all(
+            isinstance(value, str)
+            for value in (report_id, session_id, project_id, state, created_raw)
+        ):
+            continue
+        try:
+            created_at = parse_report_timestamp(created_raw)
+        except ValueError:
+            continue
+        reports.append(
+            PendingReport(
+                id=report_id,
+                session_id=session_id,
+                project_id=project_id,
+                state=state,
+                created_at=created_at,
+            )
+        )
+    return tuple(reports), None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1308,7 +1391,14 @@ def read_foto(
         )
     sessions = enriched_sessions
 
-    # 5. Read reviews for live non-terminated workers only
+    # 5. Read the reports AO stored and never handed to the coordinator. Only the
+    #    live sessions matter: a terminated worker's report has nobody to continue.
+    pending_reports, reports_error = _read_pending_reports(
+        status_payload.get("dataDir"),
+        session_ids=frozenset(s.id for s in sessions if not s.is_terminated),
+    )
+
+    # 6. Read reviews for live non-terminated workers only
     reviews: list[ReviewSnapshot] = []
     for session in sessions:
         if session.role != "worker" or session.is_terminated:
@@ -1350,7 +1440,7 @@ def read_foto(
             )
         reviews.extend(parsed_reviews)
 
-    # 6. Query open PRs from GitHub for registered projects with a GitHub repo (deduplicated).
+    # 7. Query open PRs from GitHub for registered projects with a GitHub repo (deduplicated).
     # Include projects whose orchestrator was recently terminated so F4 can still see open PRs.
     live_project_ids = {s.project_id for s in sessions if not s.is_terminated}
     active_worker_project_ids = {
@@ -1454,5 +1544,7 @@ def read_foto(
             open_prs=tuple(open_prs),
             gh_errors=tuple(gh_errors),
             failed_gh_repos=tuple(sorted(failed_gh_repos)),
+            pending_reports=pending_reports,
+            reports_error=reports_error,
         )
     )

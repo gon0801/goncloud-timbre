@@ -2843,7 +2843,7 @@ class TestThePendingReportsRead(unittest.TestCase):
             assert isinstance(outcome, FotoOk)
             self.assertEqual(outcome.foto.pending_reports, ())
             self.assertIsNotNone(outcome.foto.reports_error)
-            self.assertIn("reports", str(outcome.foto.reports_error))
+            self.assertIn("reportes", str(outcome.foto.reports_error))
 
     def test_a_database_without_the_reports_table_says_so(self) -> None:
         with tempfile.TemporaryDirectory() as td:

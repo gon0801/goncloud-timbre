@@ -1002,6 +1002,8 @@ def _merge_last_foto(
         open_prs=tuple(merged_prs),
         gh_errors=curr_foto.gh_errors,
         failed_gh_repos=curr_foto.failed_gh_repos,
+        pending_reports=curr_foto.pending_reports,
+        reports_error=curr_foto.reports_error,
     )
 
 
@@ -1467,6 +1469,17 @@ def run_tick(
         captured_at = curr_foto.captured_at
         captured_str = format_utc_timestamp(captured_at)
         state.cleanup(captured_at)
+
+        if curr_foto.reports_error:
+            # A read that fails leaves F8 blind. Say it instead of pretending the
+            # coordinator has no report waiting.
+            record_event(
+                {
+                    "ts": captured_str,
+                    "event": "reports_unreadable",
+                    "detail": curr_foto.reports_error,
+                }
+            )
 
         for session in curr_foto.sessions:
             if session.is_terminated or session.activity not in ("waiting_input", "unknown"):
