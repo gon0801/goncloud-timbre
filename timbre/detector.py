@@ -52,7 +52,13 @@ def is_cut_turn_error(error: str | None) -> bool:
 
 
 def _is_working(session: SessionSnapshot) -> bool:
-    """Return True while the session is supposed to be producing output."""
+    """Return True while the session is supposed to be producing output.
+
+    `waiting_input` is a person's turn, not the worker's: the nonstandard alert
+    already told David, and waking the coordinator cannot answer for them.
+    """
+    if session.activity == "waiting_input":
+        return False
     if session.activity == "active":
         return True
     return session.open_turn is not None
@@ -229,6 +235,8 @@ def detect_with_held(
         flagged_sessions: set[str] = set()
         for session in project_sessions:
             if session.role != "worker" or session.is_terminated:
+                continue
+            if session.status == "merged":
                 continue
 
             stalled_seconds = _stalled_for(session, curr_foto.captured_at)

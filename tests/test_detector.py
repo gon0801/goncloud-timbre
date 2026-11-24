@@ -1334,6 +1334,15 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         hechos = self._detect(worker, orch, self.CAPTURED_AT)
         self.assertEqual([h.kind for h in hechos], ["F1_worker_idle"])
 
+    def test_waiting_input_worker_is_a_persons_turn_not_a_hung_one(self) -> None:
+        orch, worker = self._pair(worker_activity="waiting_input")
+        self.assertEqual(self._detect(worker, orch, self.CAPTURED_AT), ())
+
+    def test_merged_worker_is_not_hung(self) -> None:
+        orch, worker = self._pair()
+        worker = replace(worker, status="merged")
+        self.assertEqual(self._detect(worker, orch, self.CAPTURED_AT), ())
+
     def test_cut_turn_wakes_the_coordinator_once_and_replaces_f1(self) -> None:
         from timbre.models import TurnSnapshot
 
