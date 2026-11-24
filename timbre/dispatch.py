@@ -676,12 +676,16 @@ def _role_provider(
     the project's configured model does. A failed read leaves the notice without a
     name, which is what it did before this lookup existed.
     """
-    res = run_guarded(
-        runner,
-        [ao_bin, "project", "get", project_id, "--json"],
-        AO_READ_TIMEOUT_SECONDS,
-        scope="read",
-    )
+    try:
+        res = run_guarded(
+            runner,
+            [ao_bin, "project", "get", project_id, "--json"],
+            AO_READ_TIMEOUT_SECONDS,
+            scope="read",
+        )
+    except LockViolationError:
+        # A name is worth nothing next to a tick that stops: drop the label instead.
+        return None
     if res.returncode != 0:
         return None
     try:
