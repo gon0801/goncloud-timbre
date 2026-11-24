@@ -52,9 +52,18 @@ DEFAULT_CACHE_TTL_SECONDS = 900.0
 DEFAULT_AO_TIMEOUT = 10.0
 DEFAULT_GH_TIMEOUT = 15.0
 POST_CRASH_PR_GRACE_SECONDS = 86400.0
-TURN_TRANSCRIPT_ENTRIES = 20
-TURN_TRANSCRIPT_RETRY_ENTRIES = 60
-TURN_TRANSCRIPT_CAP = 200
+# Measured 2026-11-24: one message or activity expands to several entries, and a
+# 20-message window ended exactly on two injected prompts, hiding the worker's last
+# command 17 s earlier. 60 covered the whole 119 minute turn. The window is only one
+# half of the fix: `progress_covers_turn` says when it did not reach the turn's start.
+TURN_TRANSCRIPT_ENTRIES = 60
+TURN_TRANSCRIPT_RETRY_ENTRIES = 120
+# The provider quota error that carries "reset at" measured 320 characters on
+# 2026-11-24. At cap 200 the CLI omitted the middle, which is where the reset time
+# lives, so the reader never saw it. Cap 400 keeps the whole error with headroom.
+TURN_TRANSCRIPT_CAP = 400
+TURN_TRANSCRIPT_FULL_CAP = 0
+_TRUNCATED_FIELD_RE = re.compile(r"\[\.\.\. \d+ chars omitted \.\.\.\]")
 _FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed", "recovered"})
 _RUNNING_TURN_STATES: frozenset[str] = frozenset({"running"})
 _NO_TRANSCRIPT_MARKERS: tuple[str, ...] = (
@@ -616,6 +625,7 @@ class TranscriptRead:
     progress: ProgressSnapshot | None
     failed_turns: tuple[TurnSnapshot, ...] = ()
     progress_readable: bool = True
+    progress_covers_turn: bool = True
 
 
 def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
@@ -840,6 +850,50 @@ def _parse_turns(payload: Any) -> ParsedTurns | str:
     return ParsedTurns(last_finished=newest_finished, running=newest_running, failed=failed)
 
 
+def _window_covers_turn(payload: Mapping[str, Any], open_turn: TurnSnapshot | None) -> bool:
+    """Return True when the window reaches back to the open turn's first instant.
+
+    The notice may only claim "no output since the turn started" when this is True.
+    The window counts messages, not entries, so it can start after the turn did.
+    """
+    if open_turn is None:
+        return True
+    transcript = payload.get("transcript")
+    if not isinstance(transcript, Mapping):
+        return False
+    has_more = transcript.get("hasMoreBefore")
+    if has_more is False:
+        return True
+    # A missing flag is drift, not proof that the window reached the beginning.
+    raw_entries = transcript.get("entries")
+    if not isinstance(raw_entries, list):
+        return False
+    earliest: datetime | None = None
+    for item in raw_entries:
+        if not isinstance(item, Mapping):
+            continue
+        raw_at = item.get("createdAt")
+        if not isinstance(raw_at, str) or not raw_at:
+            continue
+        try:
+            entry_at = parse_utc_timestamp(raw_at)
+        except ValueError:
+            continue
+        if earliest is None or entry_at < earliest:
+            earliest = entry_at
+    if earliest is None:
+        return False
+    return earliest <= open_turn.started_at
+
+
+def _quota_error_lost_its_middle(parsed: ParsedTurns) -> bool:
+    """Return True when a failed turn's error came back elided by the CLI cap."""
+    for turn in (*parsed.failed,):
+        if isinstance(turn.error, str) and _TRUNCATED_FIELD_RE.search(turn.error):
+            return True
+    return False
+
+
 def _read_transcript(
     resolved_ao: str,
     session: SessionSnapshot,
@@ -913,12 +967,43 @@ def _read_transcript(
         parsed_turns = _parse_turns(turn_payload)
         if isinstance(parsed_turns, str):
             return contract(parsed_turns)
+        if _quota_error_lost_its_middle(parsed_turns):
+            # The cap elided the one field the quota wait needs. Re-read the same
+            # window with no cap: only the number changes, the read stays the same.
+            full_res = run_guarded(
+                runner,
+                [
+                    resolved_ao,
+                    "session",
+                    "get",
+                    session.id,
+                    "--transcript",
+                    str(window),
+                    "--cap",
+                    str(TURN_TRANSCRIPT_FULL_CAP),
+                    "--json",
+                ],
+                ao_timeout,
+                scope="read",
+            )
+            if full_res.returncode == 0:
+                full_payload, full_err = _parse_json(full_res.stdout)
+                if full_err is None and isinstance(full_payload, dict):
+                    full_turns = _parse_turns(full_payload)
+                    if not isinstance(full_turns, str):
+                        full_progress, full_readable = _parse_progress(full_payload)
+                        parsed_turns = full_turns
+                        turn_payload = full_payload
+                        if full_readable and full_progress is not None:
+                            progress = full_progress
+                            progress_readable = True
         return TranscriptRead(
             last_turn=parsed_turns.last_finished,
             open_turn=parsed_turns.running,
             progress=progress,
             failed_turns=parsed_turns.failed,
             progress_readable=progress_readable,
+            progress_covers_turn=_window_covers_turn(turn_payload, parsed_turns.running),
         )
     return TranscriptRead(
         last_turn=None,
@@ -1209,6 +1294,7 @@ def read_foto(
                 progress=transcript_read.progress,
                 failed_turns=transcript_read.failed_turns,
                 progress_readable=transcript_read.progress_readable,
+                progress_covers_turn=transcript_read.progress_covers_turn,
             )
         )
     sessions = enriched_sessions

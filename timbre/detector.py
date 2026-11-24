@@ -24,7 +24,7 @@ _F1_ACTION = (
 )
 
 _F6_ACTION = (
-    "Lee el estado real: ao session get {session} --transcript 20. "
+    "Lee el estado real: ao session get {session} --transcript 60. "
     "Si ya terminó, sigue el plan; si no, reanúdalo con ao send "
     "o reinícialo con ao spawn, sin cambiar de modelo."
 )
@@ -89,6 +89,8 @@ def _hung_summary(
     since_label: str,
     step: str,
     action: str,
+    *,
+    unknown_progress: bool = False,
 ) -> str:
     """Build the F6 notice so the action survives the message cap undamaged.
 
@@ -96,8 +98,9 @@ def _hung_summary(
     rest of the notice leaves, so no listener ever receives a cut-off action.
     """
     prefix = f"[TIMBRE] F6_worker_hung ({project_id}): "
+    silence = "sin salida visible" if unknown_progress else "sin avance"
     head = (
-        f"{session_id} lleva {stalled_seconds}s sin avance "
+        f"{session_id} lleva {stalled_seconds}s {silence} "
         f"({since_label} {format_utc_timestamp(since)}; último paso: "
     )
     tail = f"). {action}"
@@ -312,11 +315,17 @@ def detect_with_held(
             if stalled_seconds < config.worker_stall_seconds:
                 continue
             step = "ninguna salida desde que empezó el turno"
+            unknown_progress = False
             if (
                 session.progress is not None
                 and session.progress.last_entry_at >= since
             ):
                 step = session.progress.last_step
+            elif not session.progress_covers_turn:
+                # The window started after the turn did, so silence here is ours,
+                # not proof about the worker.
+                unknown_progress = True
+                step = "no puedo saber si avanza"
             emitted.append(
                 Hecho(
                     kind="F6_worker_hung",
@@ -333,6 +342,7 @@ def detect_with_held(
                         "última entrada" if since_label == "entrada" else "empezó el turno",
                         step,
                         _F6_ACTION.format(session=session.id),
+                        unknown_progress=unknown_progress,
                     ),
                     session_id=session.id,
                     event_at=since,
