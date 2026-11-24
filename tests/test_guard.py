@@ -554,6 +554,24 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
         self.assertIs(timbre.run_guarded, run_guarded)
         self.assertIs(timbre.execute_guarded, execute_guarded)
 
+    def test_windows_uses_create_no_window_to_prevent_console_flashes(self) -> None:
+        fake_completed = mock.Mock(returncode=0, stdout="{}", stderr="")
+        with (
+            mock.patch("timbre.guard.sys.platform", "win32"),
+            mock.patch("timbre.guard.subprocess.run", return_value=fake_completed) as m_run,
+        ):
+            res = execute_guarded(["ao", "status", "--json"], 5.0, scope="read")
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(m_run.call_args.kwargs.get("creationflags"), 0x08000000)
+
+        with (
+            mock.patch("timbre.guard.sys.platform", "darwin"),
+            mock.patch("timbre.guard.subprocess.run", return_value=fake_completed) as m_run,
+        ):
+            res = execute_guarded(["ao", "status", "--json"], 5.0, scope="read")
+        self.assertEqual(res.returncode, 0)
+        self.assertNotIn("creationflags", m_run.call_args.kwargs)
+
 
 class TestStaticSubprocessAudit(unittest.TestCase):
     """Pedido 06 Prueba (b): ONLY timbre/guard.py may import or call subprocess."""

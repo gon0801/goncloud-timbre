@@ -500,6 +500,11 @@ def execute_guarded(
 ) -> CmdResult:
     """Validate `cmd` against `scope` and execute it directly with `shell=False`."""
     validate_command(cmd, scope=scope, shell=shell)
+    platform_kwargs: dict[str, int] = (
+        {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+        if sys.platform == "win32"
+        else {}
+    )
     try:
         completed = subprocess.run(
             cmd,
@@ -510,6 +515,7 @@ def execute_guarded(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            **platform_kwargs,
         )
         return CmdResult(
             returncode=completed.returncode,
