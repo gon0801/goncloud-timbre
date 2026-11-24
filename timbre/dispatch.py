@@ -660,6 +660,21 @@ def _healthy_turn_since(foto: Foto, pid: str, since: datetime) -> TurnSnapshot |
     return None
 
 
+def _last_healthy_turn_at(foto: Foto, pid: str) -> datetime | None:
+    """Return when the newest completed turn of the project ended, if any."""
+    latest: datetime | None = None
+    for session in foto.sessions:
+        if session.project_id != pid or session.is_terminated:
+            continue
+        turn = session.last_turn
+        if turn is None or turn.state != "completed":
+            continue
+        finished_at = turn.completed_at or turn.started_at
+        if latest is None or finished_at > latest:
+            latest = finished_at
+    return latest
+
+
 def _quota_entry_text(project_id: str, wait: QuotaWait, machine: str) -> str:
     friendly = _friendly_machine_name(machine)
     if wait.resume_at is not None:
@@ -698,26 +713,37 @@ def _apply_quota_waits(
         session, turn = failures[0]
         seen_turn_ids = [item[1].id for item in failures]
         failed_at = turn.completed_at or turn.started_at
-        # The incident starts at the first failed turn, not the newest one.
-        incident_start = min(
-            (item[1].completed_at or item[1].started_at) for item in failures
-        )
+        newest_hour = parse_quota_resume(turn.error, failed_at=failed_at)
         wait = state.quota_wait.get(pid)
-        incident_since = wait.since if wait is not None else incident_start
-        if _healthy_turn_since(curr_foto, pid, incident_since) is not None:
-            # The quota returned and a turn completed: the second loop closes the
-            # incident. Do not reopen or block it from the stale failed turn.
+        if wait is not None and _healthy_turn_since(curr_foto, pid, wait.since) is not None:
+            # A turn ended after the incident opened: the second loop closes it.
             continue
-        # Read the hour from the newest failure that carries one: two workers can
-        # fail in the same tick and only one error may include "reset at".
-        resume_at: datetime | None = None
-        for _, failed_turn in failures:
-            failed_instant = failed_turn.completed_at or failed_turn.started_at
-            candidate = parse_quota_resume(failed_turn.error, failed_at=failed_instant)
-            if candidate is not None:
-                resume_at = candidate
-                break
         if wait is None:
+            # Failures older than the last healthy turn belong to an incident that
+            # already ended; a success between two failures separates two incidents.
+            last_healthy = _last_healthy_turn_at(curr_foto, pid)
+            active = [
+                item
+                for item in failures
+                if (item[1].completed_at or item[1].started_at)
+                > (last_healthy or datetime.min.replace(tzinfo=timezone.utc))
+            ]
+            if not active:
+                continue
+            incident_start = min(
+                (item[1].completed_at or item[1].started_at) for item in active
+            )
+            # Read the hour from the newest active failure that carries one: two
+            # workers can fail in the same tick and only one error may have it.
+            resume_at: datetime | None = None
+            for _, failed_turn in active:
+                failed_instant = failed_turn.completed_at or failed_turn.started_at
+                candidate = parse_quota_resume(
+                    failed_turn.error, failed_at=failed_instant
+                )
+                if candidate is not None:
+                    resume_at = candidate
+                    break
             next_check = (
                 resume_at if resume_at is not None else failed_at + QUOTA_RETRY_NO_TIME
             )
@@ -803,21 +829,26 @@ def _apply_quota_waits(
             for turn_id in seen_turn_ids:
                 if turn_id not in wait.seen_turn_ids:
                     wait.seen_turn_ids.append(turn_id)
-            if turn.id != wait.source_turn_id:
+            turn_changed = turn.id != wait.source_turn_id
+            if turn_changed:
                 wait.source_session_id = session.id
                 wait.source_turn_id = turn.id
-                # A retry that brings no hour must not erase the hour we already
-                # know: the incident keeps the first hour it could read.
-                if resume_at is not None:
-                    wait.resume_at = resume_at
-                    wait.tz_label = QUOTA_TEXT_TZ_LABEL
-                    wait.next_check = max(resume_at, captured_at)
-                elif wait.resume_at is not None and wait.resume_at > captured_at:
+                wait.error_excerpt = (turn.error or "")[:200]
+            adopted_hour = newest_hour is not None and (
+                turn_changed or wait.resume_at is None
+            )
+            if adopted_hour:
+                # Only this retry's hour can move the timer. An older failure's hour
+                # is already spent and would fire a probe on every tick.
+                wait.resume_at = newest_hour
+                wait.tz_label = QUOTA_TEXT_TZ_LABEL
+                wait.next_check = max(newest_hour, captured_at)
+            elif turn_changed:
+                if wait.resume_at is not None and wait.resume_at > captured_at:
                     wait.next_check = wait.resume_at
                 else:
                     wait.next_check = captured_at + QUOTA_RETRY_NO_TIME
-                wait.error_excerpt = (turn.error or "")[:200]
-                state.last_alert_check.pop(pid, None)
+            if turn_changed or adopted_hour:
                 record_event(
                     {
                         "ts": captured_str,
@@ -894,23 +925,9 @@ def _apply_quota_waits(
             continue
         orch = _find_live_orchestrator(curr_foto.sessions, pid)
         if orch is None:
-            # Nobody to wake. F4 tells David the coordinator is gone; the same
-            # failed turn must not reopen the incident and send another Telegram
-            # on every tick.
-            ids = state.ignored_failed_turns.get(pid, [])
-            for turn_id in (*wait.seen_turn_ids, wait.source_turn_id):
-                if turn_id and turn_id not in ids:
-                    ids.append(turn_id)
-            state.ignored_failed_turns[pid] = ids
-            del state.quota_wait[pid]
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "quota_wait_abandoned",
-                    "project_id": pid,
-                    "reason": "no live orchestrator",
-                }
-            )
+            # The incident belongs to the project, not to one coordinator. Keep the
+            # wait so a coordinator that comes back still gets the probe; F4 already
+            # tells David when the previous one terminated.
             continue
         quota_back.append(
             Hecho(
