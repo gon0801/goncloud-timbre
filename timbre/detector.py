@@ -23,9 +23,9 @@ _F1_ACTION = (
 )
 
 _F6_ACTION = (
-    "Lee su estado real: ao session get {session} --transcript 20. "
-    "Si ya terminó su trabajo, sigue el plan; si no, reanúdalo con ao send "
-    "o reinícialo sin cambiar de modelo."
+    "Lee el estado real: ao session get {session} --transcript 20. "
+    "Si ya terminó, sigue el plan; si no, reanúdalo con ao send "
+    "o reinícialo con ao spawn, sin cambiar de modelo."
 )
 
 _F7_ACTION = (
@@ -239,7 +239,7 @@ def detect_with_held(
                 and session.progress is not None
             ):
                 progress = session.progress
-                step = " ".join(progress.last_step.split())[:80] or "sin detalle"
+                step = " ".join(progress.last_step.split())[:40] or "sin detalle"
                 emitted.append(
                     Hecho(
                         kind="F6_worker_hung",
@@ -252,8 +252,8 @@ def detect_with_held(
                         ),
                         detected_at=curr_foto.captured_at,
                         summary=(
-                            f"{session.id} lleva {stalled_seconds}s con un turno abierto "
-                            f"sin avance (última entrada "
+                            f"{session.id} lleva {stalled_seconds}s sin avance "
+                            f"(última entrada "
                             f"{format_utc_timestamp(progress.last_entry_at)}, "
                             f"último paso: {step}). "
                             + _F6_ACTION.format(session=session.id)

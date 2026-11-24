@@ -506,6 +506,46 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertEqual(world.send_calls, [])
             self.assertEqual(report.hechos_count, 0)
 
+    def test_hung_notice_fits_the_message_cap_with_the_longest_ids(self) -> None:
+        payload = json.loads(json.dumps(self.payload))
+        payload["session"]["id"] = "comparativa-encargos-1g3jgj4r-3"
+        payload["session"]["projectId"] = "comparativa-encargos-1g3jgj4r"
+        payload["transcript"]["entries"][-1]["summary"] = "x" * 200
+        with tempfile.TemporaryDirectory() as td:
+            world = FakeAoWorld(
+                projects=[{"id": "comparativa-encargos-1g3jgj4r", "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="comparativa-encargos-1g3jgj4r-1",
+                        project_id="comparativa-encargos-1g3jgj4r",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=_utc(2026, 11, 24, 0, 46, 0),
+                    ),
+                    _make_ao_session_json(
+                        session_id="comparativa-encargos-1g3jgj4r-3",
+                        project_id="comparativa-encargos-1g3jgj4r",
+                        role="worker",
+                        activity="active",
+                        last_activity_at=_utc(2026, 11, 24, 0, 47, 40),
+                    ),
+                ],
+                transcripts_by_session={"comparativa-encargos-1g3jgj4r-3": payload},
+            )
+            report = run_tick(
+                state_dir=Path(td),
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: self.TICK_AT,
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertLessEqual(len(message), 400)
+            self.assertNotIn("...", message)
+
     def test_a_cut_turn_wakes_the_coordinator(self) -> None:
         payload = json.loads(json.dumps(self.payload))
         payload["session"]["activity"] = {
