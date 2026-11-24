@@ -1299,7 +1299,7 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         self.assertIn("620s", hecho.summary)
         self.assertIn("2026-11-24T00:47:40Z", hecho.summary)
         self.assertIn("command: (redacted)", hecho.summary)
-        self.assertIn("ao session get goncloud-orbit-35 --transcript 20", hecho.summary)
+        self.assertIn("ao session get goncloud-orbit-35 --transcript 60", hecho.summary)
         self.assertIn("sin cambiar de modelo", hecho.summary)
 
     def test_active_worker_with_fresh_entries_stays_quiet(self) -> None:

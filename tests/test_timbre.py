@@ -470,7 +470,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertIn("2026-11-24T00:47:40Z", message)
             self.assertIn("sin avance", message)
             self.assertIn("último paso: command: (redacted)", message)
-            self.assertIn(f"ao session get {self.session_id} --transcript 20", message)
+            self.assertIn(f"ao session get {self.session_id} --transcript 60", message)
             self.assertIn("sin cambiar de modelo", message)
             self.assertLessEqual(len(message), 400)
             self.assertEqual(notifier.messages, [])
@@ -4181,6 +4181,16 @@ QUOTA_ERROR_2311 = (
     '{"providerData":{"errorName":"provider.quota","service":"session"}}}'
 )
 
+# Measured 2026-11-24 08:58:07Z, goncloud-orbit-36. 320 characters: at cap 200 the
+# CLI elided the middle, which is where "reset at" lives.
+QUOTA_ERROR_2411 = (
+    'ACP session/prompt: {"code":-32603,"message":"Internal error: Usage limit reached '
+    'for 5 hour. Your limit will reset at 2026-11-24 19:04:11","data":'
+    '{"ao.persistentEventId":"acp-host:cc614c60d4552173512212859c281d881f56d9dc7d7869'
+    '64fbeab0926027fa3a:16873","providerData":{"errorName":"provider.quota",'
+    '"service":"session"}}}'
+)
+
 
 def _turn(
     turn_id: str,
@@ -4199,6 +4209,89 @@ def _turn(
     if error is not None:
         turn["errorMessage"] = error
     return turn
+
+
+class TestTheFalseSilenceOf20261124(unittest.TestCase):
+    """2026-11-24 14:23:01Z: F6 said "no output" while the transcript had 14:22:44Z.
+
+    The 20-message window ended on two injected review prompts, and the reader
+    counted only worker output, so it saw an empty window and fell back to the
+    turn's start. The fixtures keep the real window shapes, redacted.
+    """
+
+    FIXTURES = Path(__file__).resolve().parent / "fixtures"
+    TICK_AT = _utc(2026, 11, 24, 14, 23, 1)
+
+    def _world(self, fixture: str) -> FakeAoWorld:
+        payload = json.loads((self.FIXTURES / fixture).read_text(encoding="utf-8"))
+        session_id = payload["session"]["id"]
+        project_id = payload["session"]["projectId"]
+        return FakeAoWorld(
+            ao_version="0.15.3",
+            projects=[{"id": project_id, "repo": None}],
+            sessions=[
+                _make_ao_session_json(
+                    session_id="goncloud-orbit-32",
+                    project_id=project_id,
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=_utc(2026, 11, 24, 14, 18, 0),
+                ),
+                _make_ao_session_json(
+                    session_id=session_id,
+                    project_id=project_id,
+                    role="worker",
+                    activity="active",
+                    last_activity_at=_utc(2026, 11, 24, 14, 22, 55),
+                ),
+            ],
+            transcripts_by_session={session_id: payload},
+        )
+
+    def test_the_real_window_with_the_142244_entry_does_not_sound(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            world = self._world("ao_0153_session_get_60_boundary_after_22244.json")
+            notifier = FakeNotifier()
+            report = run_tick(
+                state_dir=Path(td),
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: self.TICK_AT,
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(world.send_calls, [])
+            self.assertEqual(notifier.messages, [])
+            # The reader asks for a window wide enough to see it, with a cap that
+            # keeps the whole provider quota error.
+            get_calls = [c for c in world.all_calls if c[1:3] == ["session", "get"]]
+            self.assertTrue(get_calls)
+            self.assertEqual(get_calls[0][5], "60")
+            self.assertEqual(get_calls[0][7], "400")
+
+    def test_a_window_that_starts_after_the_turn_never_claims_no_output(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            world = self._world("ao_0153_session_get_60_only_injected_prompts.json")
+            notifier = FakeNotifier()
+            report = run_tick(
+                state_dir=Path(td),
+                machine="Gon-PC",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: self.TICK_AT,
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(notifier.messages, [])
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(message.startswith("[TIMBRE] F6_worker_hung"))
+            self.assertIn("no puedo saber si avanza", message)
+            self.assertIn("sin salida visible", message)
+            self.assertNotIn("ninguna salida", message)
+            self.assertIn("empezó el turno 2026-11-24T13:01:55Z", message)
+            self.assertLessEqual(len(message), 400)
 
 
 class TestQuotaWakeAndReplay(unittest.TestCase):
@@ -4356,11 +4449,14 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertIn("reanúdalos con ao send", message)
             self.assertEqual(len(notifier.messages), 1)
             saved_after = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(saved_after.quota_wait, {})
+            # Delivery is not recovery: the incident stays open until a healthy turn.
+            self.assertIn("goncloud-orbit", saved_after.quota_wait)
+            self.assertEqual(saved_after.quota_wait["goncloud-orbit"].probe_seq, 1)
             self.assertEqual(
-                saved_after.ignored_failed_turns["goncloud-orbit"], ["turn-quota"]
+                saved_after.quota_wait["goncloud-orbit"].next_check,
+                _utc(2026, 11, 23, 12, 44, 1),
             )
-            self.assertTrue(
+            self.assertFalse(
                 any(a["event"] == "quota_wait_exit" for a in qback.actions)
             )
 
@@ -4391,6 +4487,12 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             wake_events = [a for a in woke.actions if a["event"] == "wake_confirmed"]
             self.assertEqual(len(wake_events), 1)
             self.assertEqual(wake_events[0]["wake_latency_s"], 9)
+            closed = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(closed.quota_wait, {})
+            self.assertEqual(
+                closed.ignored_failed_turns["goncloud-orbit"], ["turn-quota"]
+            )
+            self.assertEqual(len(notifier.messages), 1)
 
     def test_shared_quota_incident_ignores_every_failed_turn(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -4463,11 +4565,9 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(len(world.send_calls), 1)
             self.assertEqual(len(notifier.messages), 1)
             after = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(after.quota_wait, {})
-            self.assertEqual(
-                sorted(after.ignored_failed_turns["proj-shared"]),
-                ["turn-orch-quota", "turn-worker-quota"],
-            )
+            self.assertIn("proj-shared", after.quota_wait)
+            self.assertEqual(after.quota_wait["proj-shared"].probe_seq, 1)
+            self.assertFalse(after.ignored_failed_turns.get("proj-shared"))
 
             # Both failures are answered: the next tick must not open a second wait.
             healthy_at = _utc(2026, 11, 23, 12, 29, 10)
@@ -4497,6 +4597,10 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(len(world.send_calls), 1)
             self.assertEqual(len(notifier.messages), 1)
             self.assertEqual(TimbreState.load(state_dir / "state.json").quota_wait, {})
+            self.assertEqual(
+                sorted(TimbreState.load(state_dir / "state.json").ignored_failed_turns["proj-shared"]),
+                ["turn-orch-quota", "turn-worker-quota"],
+            )
             self.assertTrue(
                 any(a["event"] == "wake_confirmed" for a in final_tick.actions)
             )
@@ -4749,9 +4853,60 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(len(world.send_calls), 1)
             self.assertIn("Q_quota_back", world.send_calls[0][-1])
             self.assertEqual(len(notifier.messages), 1)
-            self.assertTrue(
+            self.assertFalse(
                 any(a["event"] == "quota_wait_exit" for a in probe.actions)
             )
+            saved_probe = TimbreState.load(state_dir / "state.json")
+            self.assertEqual(saved_probe.quota_wait["proj-q"].probe_seq, 1)
+            self.assertEqual(
+                saved_probe.quota_wait["proj-q"].next_check,
+                _utc(2026, 11, 23, 10, 49, 1),
+            )
+
+            # The next probes touch the coordinator every 15 minutes, never David.
+            for label, moment in (
+                ("10:49", _utc(2026, 11, 23, 10, 49, 1)),
+                ("11:04", _utc(2026, 11, 23, 11, 4, 1)),
+            ):
+                with self.subTest(probe=label):
+                    run_tick(
+                        state_dir=state_dir,
+                        machine="gon-pc",
+                        runner=world,
+                        notifier=notifier,
+                        ao_bin="ao",
+                        now=lambda moment=moment: moment,
+                    )
+            self.assertEqual(len(world.send_calls), 3)
+            self.assertEqual(len(notifier.messages), 1)
+
+            # The first healthy turn closes the incident.
+            world.sessions[0] = _make_ao_session_json(
+                session_id="orch-q",
+                project_id="proj-q",
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=_utc(2026, 11, 23, 11, 4, 9),
+            )
+            world.turns_by_session["orch-q"] = [
+                _turn(
+                    "turn-healthy",
+                    "completed",
+                    _utc(2026, 11, 23, 11, 4, 2),
+                    _utc(2026, 11, 23, 11, 4, 9),
+                )
+            ]
+            closed = run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 23, 11, 5, 1),
+            )
+            self.assertTrue(any(a["event"] == "quota_wait_exit" for a in closed.actions))
+            self.assertEqual(TimbreState.load(state_dir / "state.json").quota_wait, {})
+            self.assertEqual(len(notifier.messages), 1)
 
     def test_second_quota_failure_reads_the_new_reset_time(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -4833,13 +4988,164 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 23, 12, 30, 1),
             )
             enters = [a for a in again.actions if a["event"] == "quota_wait_enter"]
-            self.assertEqual(len(enters), 1)
-            self.assertEqual(enters[0]["resume_at"], "2026-11-23T13:02:00Z")
+            self.assertEqual(enters, [])
+            updates = [a for a in again.actions if a["event"] == "quota_wait_update"]
+            self.assertEqual(len(updates), 1)
+            self.assertEqual(updates[0]["resume_at"], "2026-11-23T13:02:00Z")
             saved = TimbreState.load(state_dir / "state.json")
             self.assertEqual(
                 saved.quota_wait["proj-q2"].resume_at, _utc(2026, 11, 23, 13, 2, 0)
             )
-            self.assertEqual(len(notifier.messages), 2)
+            # A new hour updates the wait; the incident still sends one Telegram.
+            self.assertEqual(len(notifier.messages), 1)
+
+    def test_replay_of_the_real_night_2411_one_notice_and_one_wait(self) -> None:
+        # Real data: goncloud-orbit-36 failed at 08:58:07Z with a reset at
+        # 2026-11-24 19:04:11 (UTC+8), so 11:04:11Z + 2 min. The coordinator then
+        # retried by quota every ~16 min until the hour. One Telegram, no touches
+        # before the hour, one Q_quota_back right after it.
+        failed_at = _utc(2026, 11, 24, 8, 58, 7)
+        quota_return = _utc(2026, 11, 24, 11, 6, 11)
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        state_dir = Path(td.name)
+        world = FakeAoWorld(
+            ao_version="0.15.3",
+            projects=[{"id": "goncloud-orbit", "repo": None}],
+            sessions=[
+                _make_ao_session_json(
+                    session_id="goncloud-orbit-32",
+                    project_id="goncloud-orbit",
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=_utc(2026, 11, 24, 8, 45, 0),
+                ),
+                _make_ao_session_json(
+                    session_id="goncloud-orbit-36",
+                    project_id="goncloud-orbit",
+                    role="worker",
+                    activity="active",
+                    last_activity_at=failed_at,
+                ),
+            ],
+            turns_by_session={
+                "goncloud-orbit-32": [
+                    _turn(
+                        "turn-32-0845",
+                        "completed",
+                        _utc(2026, 11, 24, 8, 40, 0),
+                        _utc(2026, 11, 24, 8, 45, 0),
+                    )
+                ],
+                "goncloud-orbit-36": [
+                    _turn(
+                        "turn-36-quota",
+                        "failed",
+                        _utc(2026, 11, 24, 7, 21, 51),
+                        failed_at,
+                        QUOTA_ERROR_2411,
+                    )
+                ],
+            },
+        )
+        notifier = FakeNotifier()
+        sends: list[tuple[datetime, str]] = []
+        now_holder: list[datetime] = [_utc(2026, 11, 24, 8, 50, 1)]
+
+        def record_send(cmd: list[str]) -> None:
+            sends.append((now_holder[0], cmd[-1]))
+
+        world.on_send = record_send
+
+        retry_times = (
+            _utc(2026, 11, 24, 9, 14, 10),
+            _utc(2026, 11, 24, 9, 30, 10),
+            _utc(2026, 11, 24, 9, 46, 10),
+            _utc(2026, 11, 24, 10, 2, 9),
+            _utc(2026, 11, 24, 10, 18, 10),
+            _utc(2026, 11, 24, 10, 34, 11),
+            _utc(2026, 11, 24, 10, 50, 10),
+            _utc(2026, 11, 24, 11, 6, 9),
+        )
+
+        def advance_to(moment: datetime) -> None:
+            failed = [t for t in retry_times if t <= moment]
+            if failed:
+                last = failed[-1]
+                world.sessions[0] = _make_ao_session_json(
+                    session_id="goncloud-orbit-32",
+                    project_id="goncloud-orbit",
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=last,
+                )
+                world.turns_by_session["goncloud-orbit-32"] = [
+                    _turn(
+                        f"turn-32-quota-{len(failed)}",
+                        "failed",
+                        last - timedelta(seconds=5),
+                        last,
+                        QUOTA_ERROR_2411,
+                    )
+                ]
+            if moment >= _utc(2026, 11, 24, 11, 9, 0):
+                woke = _utc(2026, 11, 24, 11, 8, 30)
+                world.sessions[0] = _make_ao_session_json(
+                    session_id="goncloud-orbit-32",
+                    project_id="goncloud-orbit",
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=woke,
+                )
+                world.turns_by_session["goncloud-orbit-32"] = [
+                    _turn(
+                        "turn-32-healthy",
+                        "completed",
+                        _utc(2026, 11, 24, 11, 7, 10),
+                        woke,
+                    )
+                ]
+
+        moment = _utc(2026, 11, 24, 8, 50, 1)
+        end = _utc(2026, 11, 24, 11, 12, 1)
+        while moment <= end:
+            advance_to(moment)
+            now_holder[0] = moment
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda moment=moment: moment,
+            )
+            moment += timedelta(minutes=1)
+
+        log_lines = [
+            json.loads(line)
+            for line in (state_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        entries = [e for e in log_lines if e.get("event") == "quota_wait_enter"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["resume_at"], "2026-11-24T11:06:11Z")
+        self.assertEqual(entries[0]["tz"], "UTC+8")
+
+        early = [s for s in sends if s[0] < quota_return]
+        self.assertEqual(early, [], "no touch before the hour plus grace")
+        quota_sends = [s for s in sends if "Q_quota_back" in s[1]]
+        self.assertEqual(len(quota_sends), 1)
+        self.assertGreaterEqual(quota_sends[0][0], quota_return)
+        self.assertLessEqual(
+            quota_sends[0][0], _utc(2026, 11, 24, 11, 7, 11)
+        )
+
+        notices = [m for m in notifier.messages if "Se acabó la cuota" in m]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("04:06", notices[0])
+        self.assertIn("Vancouver", notices[0])
+
+        state_after = TimbreState.load(state_dir / "state.json")
+        self.assertEqual(state_after.quota_wait, {})
 
     def test_replay_of_the_real_night_2311_1015z_to_1450z(self) -> None:
         with tempfile.TemporaryDirectory() as td:
