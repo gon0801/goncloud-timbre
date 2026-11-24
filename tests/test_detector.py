@@ -1817,6 +1817,18 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
         )
         self.assertEqual(hechos, ())
 
+    def test_a_checkpoint_is_not_something_to_read(self) -> None:
+        checkpoint = PendingReport(
+            id="rpt_2201939a-bbe5-433f-b72c-b0213d4d1b72",
+            session_id=self.WORKER,
+            project_id=self.PROJECT,
+            state="checkpoint",
+            created_at=_ts("2026-11-24T17:42:32.575454Z"),
+        )
+        self.assertEqual(
+            detect(None, self._foto("2026-11-24T17:45:01Z", reports=(checkpoint,))), ()
+        )
+
     def test_a_report_does_not_duplicate_the_idle_notice_of_the_same_tick(self) -> None:
         # A turn ended at 17:41:00Z and the report came 5 s later: F1 already says
         # "lee el último reporte", so one notice is the whole bar.

@@ -143,6 +143,11 @@ def _report_summary(
     return f"{head}{action}"
 
 
+# A checkpoint says "still going", not "read this now". Every other state, including
+# one AO adds later, is a report the coordinator has to see.
+_QUIET_REPORT_STATES: frozenset[str] = frozenset({"checkpoint"})
+
+
 def _unseen_reports(
     reports: Sequence[PendingReport],
     orchestrator_last_at: datetime,
@@ -152,7 +157,9 @@ def _unseen_reports(
     return tuple(
         report
         for report in reports
-        if report.created_at > orchestrator_last_at and report.created_at <= captured_at
+        if report.state not in _QUIET_REPORT_STATES
+        and report.created_at > orchestrator_last_at
+        and report.created_at <= captured_at
     )
 
 
