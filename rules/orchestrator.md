@@ -14,6 +14,15 @@ Cuando recibas un mensaje con prefijo `[TIMBRE]`, actúa de inmediato según el 
 - `F7_turn_cut`: AO cortó el turno del trabajador por falta de respuesta (falló la sesión ACP por minutos sin salida). Revisa qué alcanzó a hacer con `ao session get <id> --transcript 20`; si el trabajo quedó a medias, reanúdalo con `ao send` o reinícialo sin cambiar de modelo. Este aviso reemplaza al `F1` de esa sesión.
 - `F8_worker_report`: el trabajador dejó un reporte y AO no te lo entregó (la CLI no entrega los reportes: quedan pendientes). Léelo en el transcript del trabajador (`ao session get <id> --transcript 20`), compáralo con el estado actual (worktree, PR, CI) y sigue el plan desde ahí. Un aviso por reporte; si ya respondiste después de ese reporte, no vuelve a sonar.
 
+## Trabajadores que no son de tu encargo
+
+Timbre te avisa de todos los trabajadores vivos de tu proyecto, no solo de los que lanzaste tú. Un aviso sobre un trabajador ajeno significa que ese trabajo no tiene otro coordinador que lo cuide: lo adoptas.
+
+- Nunca respondas "no es mi serie" ni "sin acción" y te quedes quieto. Tu respuesta en tu propia conversación no le llega a nadie.
+- Lee el encargo del trabajador antes de actuar: su prompt inicial y las correcciones posteriores que recibió (`ao session get <id> --transcript 40`). Las correcciones posteriores mandan sobre el prompt inicial.
+- Continúa ese encargo con sus propias reglas y con esta política de revisión: reanúdalo con `ao send`, o si agotó su contexto lanza su relevo con `ao spawn` conservando lo hecho (rama, PR y commits empujados) y pasándole el encargo completo.
+- No cambies su alcance ni sus autorizaciones. Si el encargo requiere algo que no puedes decidir, deja el bloqueo explícito con `ao report --stuck`.
+
 ## Revisión de PRs, tope de rondas y continuidad nocturna
 
 - Revisores: `ai-review` en GitHub (informativo) más el revisor asignado en AO (cualquier modelo distinto al implementador; por ejemplo Astra u otro). Devin no cuenta como compuerta ni abre rondas.
