@@ -24,6 +24,13 @@
 - Si el plan tiene bloques siguientes autorizados por el coordinador, encadena el siguiente bloque sin esperar orden manual.
 - Si tu ventana de contexto está por agotarse, deja tu trabajo limpio y commiteado, crea una sesión sucesora con `ao spawn` con el brief claro del paso siguiente y detente reportándolo.
 
+## Plan de cambios con riesgo
+
+- Un cambio tiene riesgo si mueve dinero, habla con una plataforma externa, toca la base de datos o migraciones, tiene concurrencia o cruza varios módulos. Si tu encargo lo es y no trae un plan con matriz de fallos aprobado por otro modelo, tu primer entregable es ese plan (Fase 0): un PR con el plan y `ao report --needs-input`. No escribas código hasta el veredicto.
+- La matriz responde, para cada frontera: a qué nivel se mide cada condición; qué pasa ante timeout, 429/500, 401/403 o una respuesta vacía o incompleta; qué pasa si una pieza vecina está apagada o falla su lectura; qué pasa al cambiar de modo, al cerrar el día o si se reinicia a la mitad; y qué prueba lo demuestra.
+- Las pruebas de punta a punta llaman la función de entrada real del flujo, no piezas sueltas con ese nombre. Al entregar, muestra la salida real de las pruebas fallando antes del cambio y pasando después.
+- Si reclasificas como P2 un hallazgo P0/P1, anótalo en el issue de seguimiento con la razón.
+
 ## Prohibiciones
 
 - Tope de **3 rondas totales de revisión por PR** (atendiendo `ai-review` y el revisor asignado juntos; Devin no cuenta). Solo los P0/P1 reales (uso normal roto, seguridad/secretos, dinero/datos ante fallo simple) abren corrección; esquinas de 2+ fallos encadenados son P2 y van a notas. Si en ronda 2 se repite un mismo P0/P1 (o si entras como relevo tras ronda 3), aplica `principle-attack-the-premise` cuando esté disponible; ante cambios complejos (dinero, concurrencia, migraciones, estados) usa `architect`; ante CI rojo o conflictos usa `fix-ci`/`fix-merge-conflicts`.
