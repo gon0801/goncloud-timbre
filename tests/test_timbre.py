@@ -7816,6 +7816,23 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
             self.assertEqual(self._sent(self._tick(state_dir, world, 5)), [])
             self.assertEqual(len(world.send_calls), 1)
 
+    def test_an_ended_idle_baseline_stays_ended_when_turns_go_unread(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld()
+            idle_worker = self._announce_idle_worker(state_dir, world)
+
+            for minute, seconds in ((3, 150), (4, 200)):
+                world.sessions = [
+                    self._session("orch-a", role="orchestrator", activity="idle", seconds=seconds),
+                    idle_worker,
+                ]
+                self.assertEqual(self._sent(self._tick(state_dir, world, minute)), [])
+
+            world.transcripts_by_session["orch-a"] = {"transcript": {}}
+            self.assertEqual(self._sent(self._tick(state_dir, world, 5)), [])
+            self.assertEqual(len(world.send_calls), 1)
+
     def test_a_wake_and_a_later_turn_seen_in_one_tick_end_the_idle_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)

@@ -1300,6 +1300,8 @@ def _f1_baselines(
         if found.get("idle_at") != format_utc_timestamp(session.last_activity_at):
             continue
         orch = _find_live_orchestrator(sessions, session.project_id)
+        if orch is not None and orch.id != entry.get("orch_id"):
+            entry.pop("f1_baseline", None)
         if orch is None or orch.id != entry.get("orch_id"):
             continue
         try:
@@ -1322,6 +1324,7 @@ def _f1_baselines(
         if turns_after and "wake_turn_id" not in found:
             found["wake_turn_id"] = turns_after[0][1]
         if any(turn_id != found.get("wake_turn_id") for _, turn_id in turns_after):
+            entry.pop("f1_baseline", None)
             continue
         baselines[session.id] = orch_last_at
     return baselines
