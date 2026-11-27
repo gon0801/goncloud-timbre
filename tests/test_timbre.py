@@ -7636,6 +7636,28 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
             self.assertEqual(r4.actions, ())
             self.assertEqual(len(world.send_calls), 1)
 
+    def test_a_tick_limited_to_another_project_does_not_swallow_the_new_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(sessions=self._sessions(orch_activity="idle", workers=("w-1",)))
+            self._tick(state_dir, world, 1)
+
+            world.sessions = self._sessions(orch_activity="idle", workers=("w-1", "w-2"))
+            run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: self.t0 + timedelta(minutes=2),
+                config=TickConfig(only_projects=frozenset({"proj-b"})),
+            )
+            self.assertEqual(world.send_calls, [])
+
+            r3 = self._tick(state_dir, world, 3)
+            self.assertEqual([a["event"] for a in r3.actions], ["sent"])
+            self.assertEqual(r3.actions[0]["kind"], "F9_worker_new")
+
 
 if __name__ == "__main__":
     unittest.main()

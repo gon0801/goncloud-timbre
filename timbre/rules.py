@@ -415,7 +415,7 @@ def _notify_live_coordinators(
     if not coordinators:
         return None, (), ()
 
-    base = default_state_dir() if state_dir is None else Path(state_dir)
+    base = (default_state_dir() if state_dir is None else Path(state_dir)).resolve()
     path = base / "reglas" / f"{project_id}-coordinador.md"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -2310,7 +2310,6 @@ def run_tick(
                     for hecho in detection.hechos
                     if hecho.kind == "F9_worker_new"
                     and hecho.session_id is not None
-                    and (config.only_projects is None or hecho.project_id in config.only_projects)
                     and state.sent_keys.get(hecho.fact_key, {}).get("status") != "sent"
                 ),
             )
