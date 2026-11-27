@@ -12,7 +12,7 @@ from pathlib import Path
 import socket
 from typing import Any, Literal
 
-from timbre.detector import detect_with_held
+from timbre.detector import detect_with_held, f9_fact_key
 from timbre.guard import (
     _REMOTE_TG_SCRIPT,
     CmdResult,
@@ -1259,6 +1259,75 @@ def _idle_spell_for(
     return spell
 
 
+def _f1_baseline_for(
+    notice: Notice,
+    sessions_by_id: Mapping[str, SessionSnapshot],
+    orch: SessionSnapshot,
+) -> dict[str, dict[str, str]]:
+    """Return, per F9 key, the idle spell it found and the coordinator before the wake."""
+    baseline: dict[str, dict[str, str]] = {}
+    for hecho in notice.facts:
+        if hecho.kind != "F9_worker_new" or not hecho.session_id:
+            continue
+        worker = sessions_by_id.get(hecho.session_id)
+        if worker is not None and worker.activity == "idle":
+            baseline[hecho.fact_key] = {
+                "idle_at": format_utc_timestamp(worker.last_activity_at),
+                "orch_last_at": format_utc_timestamp(orch.last_activity_at),
+            }
+    return baseline
+
+
+def _f1_baselines(
+    state: TimbreState,
+    sessions: Sequence[SessionSnapshot],
+) -> dict[str, datetime]:
+    """Measure F1 from before the F9 wake while the worker sits in the spell F9 found.
+
+    The wake moves the coordinator past a worker that was already idle, which would
+    end that spell's F1 episode before it ever sounded.
+    """
+    baselines: dict[str, datetime] = {}
+    for session in sessions:
+        if session.role != "worker":
+            continue
+        entry = state.sent_keys.get(f9_fact_key(session.project_id, session.id), {})
+        found = entry.get("f1_baseline")
+        if entry.get("status") != "sent" or not isinstance(found, Mapping):
+            continue
+        if found.get("idle_at") != format_utc_timestamp(session.last_activity_at):
+            continue
+        try:
+            baselines[session.id] = parse_utc_timestamp(str(found.get("orch_last_at")))
+        except ValueError:
+            continue
+    return baselines
+
+
+def _unannounced_workers(
+    prev_foto: Foto | None,
+    curr_foto: Foto,
+    state: TimbreState,
+) -> frozenset[str]:
+    """Live workers new since the previous Foto whose F9 has not gone out.
+
+    Whatever held the notice back (a busy or missing coordinator, a quota wait, a
+    failed send), the worker stays new until it is announced or it ends.
+    """
+    if prev_foto is None:
+        return frozenset()
+    known = {session.id for session in prev_foto.sessions}
+    return frozenset(
+        session.id
+        for session in curr_foto.sessions
+        if session.role == "worker"
+        and not session.is_terminated
+        and session.id not in known
+        and state.sent_keys.get(f9_fact_key(session.project_id, session.id), {}).get("status")
+        != "sent"
+    )
+
+
 def _is_covered_idle(state: TimbreState, hecho: Hecho) -> bool:
     """Return True when a delivered cut already spoke for this idle spell."""
     if hecho.kind != "F1_worker_idle" or not hecho.session_id:
@@ -1758,6 +1827,7 @@ def run_tick(
                 worker_stall_seconds=config.stall_seconds,
                 cut_turn_fresh_seconds=config.cut_fresh_seconds,
             ),
+            f1_baselines=_f1_baselines(state, curr_foto.sessions),
         )
         hechos = detection.hechos
         if config.only_projects is not None:
@@ -2084,12 +2154,15 @@ def run_tick(
                 res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
                 if res.returncode == 0:
                     for key in covered:
+                        baseline_found = state.sent_keys.get(key, {}).get("f1_baseline")
                         state.sent_keys[key] = {
                             "status": "sent",
                             "updated_at": captured_str,
                             "client_message_id": cid,
                             "orch_id": orch.id,
                         }
+                        if baseline_found is not None:
+                            state.sent_keys[key]["f1_baseline"] = baseline_found
                     if isinstance(recorded, Mapping):
                         for session_id, spell_at in recorded.items():
                             if isinstance(session_id, str) and isinstance(spell_at, str):
@@ -2232,6 +2305,7 @@ def run_tick(
 
             # Write-ahead pending_send before invoking `ao send`
             spell = _idle_spell_for(notice, sessions_by_id)
+            baseline = _f1_baseline_for(notice, sessions_by_id, orch)
             for key in keys:
                 state.sent_keys[key] = {
                     "status": "pending_send",
@@ -2241,6 +2315,8 @@ def run_tick(
                     "covered": list(keys),
                     "covered_idle": spell,
                 }
+                if key in baseline:
+                    state.sent_keys[key]["f1_baseline"] = baseline[key]
             state.save(state_path)
 
             res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
@@ -2252,6 +2328,8 @@ def run_tick(
                         "client_message_id": cid,
                         "orch_id": orch.id,
                     }
+                    if key in baseline:
+                        state.sent_keys[key]["f1_baseline"] = baseline[key]
                 state.covered_idle.update(spell)
                 state.hourly_sends.setdefault(pid, []).append(captured_str)
                 state.last_alert_check[pid] = {
@@ -2305,13 +2383,7 @@ def run_tick(
                 deferred_ci_prs=deferred_ci_prs,
                 failed_gh_repos=_extract_failed_gh_repos(curr_foto),
                 paused_project_ids=frozenset(blocked_pids),
-                unannounced_worker_ids=frozenset(
-                    hecho.session_id
-                    for hecho in detection.hechos
-                    if hecho.kind == "F9_worker_new"
-                    and hecho.session_id is not None
-                    and state.sent_keys.get(hecho.fact_key, {}).get("status") != "sent"
-                ),
+                unannounced_worker_ids=_unannounced_workers(prev_foto, curr_foto, state),
             )
             save_last_foto(last_foto_path, merged_foto)
             state.save(state_path)
