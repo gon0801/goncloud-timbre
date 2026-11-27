@@ -765,6 +765,23 @@ class TestLiveCoordinatorsHearNewRules(unittest.TestCase):
         self.assertEqual(len(res.notify_errors), 1)
         self.assertIn("disco lleno", res.notify_errors[0])
 
+    def test_a_failed_epoch_write_names_the_epoch_file(self) -> None:
+        runner = self._runner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            reglas = Path(tmpdir).resolve() / "reglas"
+            epoch_file = reglas / "orbit-coordinador.json"
+            epoch_file.mkdir(parents=True)
+            res = sync_project_rules(
+                "orbit", runner=runner, ao_bin="/bin/ao", state_dir=Path(tmpdir)
+            )
+            self.assertFalse((reglas / "orbit-coordinador.md").exists())
+        assert isinstance(res, RulesSyncResult)
+        self.assertEqual(runner.sends, [])
+        self.assertEqual(len(res.notify_errors), 1)
+        self.assertTrue(
+            res.notify_errors[0].startswith(f"{epoch_file}: "), res.notify_errors
+        )
+
     def test_a_malformed_session_is_reported_instead_of_dropped(self) -> None:
         runner = self._runner()
         runner.sessions.append({"id": "orbit-77", "projectId": "orbit"})
