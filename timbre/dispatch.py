@@ -1282,10 +1282,12 @@ def _f1_baselines(
     state: TimbreState,
     sessions: Sequence[SessionSnapshot],
 ) -> dict[str, datetime]:
-    """Measure F1 from before the F9 wake while the worker sits in the spell F9 found.
+    """Measure F1 from before the F9 wake while the wake is all that moved the coordinator.
 
     The wake moves the coordinator past a worker that was already idle, which would
-    end that spell's F1 episode before it ever sounded.
+    end that spell's F1 episode before it ever sounded. The baseline holds only for
+    the coordinator that heard the F9, and only until it begins a turn other than
+    the first one after the notice; that wake turn is pinned in the F9 record.
     """
     baselines: dict[str, datetime] = {}
     for session in sessions:
@@ -1293,14 +1295,38 @@ def _f1_baselines(
             continue
         entry = state.sent_keys.get(f9_fact_key(session.project_id, session.id), {})
         found = entry.get("f1_baseline")
-        if entry.get("status") != "sent" or not isinstance(found, Mapping):
+        if entry.get("status") != "sent" or not isinstance(found, dict):
             continue
         if found.get("idle_at") != format_utc_timestamp(session.last_activity_at):
             continue
+        orch = _find_live_orchestrator(sessions, session.project_id)
+        if orch is not None and orch.id != entry.get("orch_id"):
+            entry.pop("f1_baseline", None)
+        if orch is None or orch.id != entry.get("orch_id"):
+            continue
         try:
-            baselines[session.id] = parse_utc_timestamp(str(found.get("orch_last_at")))
+            sent_at = parse_utc_timestamp(str(entry.get("updated_at")))
+            orch_last_at = parse_utc_timestamp(str(found.get("orch_last_at")))
         except ValueError:
             continue
+        turns_after = sorted(
+            {
+                (turn.started_at, turn.id)
+                for turn in (
+                    orch.last_turn,
+                    orch.open_turn,
+                    *orch.completed_turns,
+                    *orch.failed_turns,
+                )
+                if turn is not None and turn.started_at >= sent_at
+            }
+        )
+        if turns_after and "wake_turn_id" not in found:
+            found["wake_turn_id"] = turns_after[0][1]
+        if any(turn_id != found.get("wake_turn_id") for _, turn_id in turns_after):
+            entry.pop("f1_baseline", None)
+            continue
+        baselines[session.id] = orch_last_at
     return baselines
 
 

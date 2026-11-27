@@ -440,8 +440,12 @@ def _notify_live_coordinators(
     base = (default_state_dir() if state_dir is None else Path(state_dir)).resolve()
     path = base / "reglas" / f"{project_id}-coordinador.md"
     rules_hash = _short_hash(orchestrator_rules)
+    epoch_path = path.with_suffix(".json")
     try:
-        epoch = _rules_epoch(path.with_suffix(".json"), rules_hash)
+        epoch = _rules_epoch(epoch_path, rules_hash)
+    except OSError as exc:
+        return None, (), (*errors, f"{epoch_path}: {exc}")
+    try:
         atomic_write_text(path, orchestrator_rules + "\n")
     except OSError as exc:
         return None, (), (*errors, f"{path}: {exc}")
