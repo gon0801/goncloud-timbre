@@ -621,7 +621,7 @@ class TestLiveCoordinatorsHearNewRules(unittest.TestCase):
                 "orbit", runner=runner, ao_bin="/bin/ao", state_dir=Path(tmpdir)
             )
             assert isinstance(res, RulesSyncResult)
-            rules_file = Path(tmpdir) / "reglas" / "orbit-coordinador.md"
+            rules_file = Path(tmpdir).resolve() / "reglas" / "orbit-coordinador.md"
             self.assertEqual(
                 rules_file.read_text(encoding="utf-8").strip(),
                 load_rules_bundle().orchestrator_rules,
