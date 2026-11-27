@@ -55,12 +55,16 @@ def default_state_dir(
 
 def atomic_write_json(path: Path, payload: Any) -> None:
     """Atomically write JSON to path via temporary sibling file, fsync, and os.replace."""
+    atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text to path via temporary sibling file, fsync, and os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    encoded = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     try:
         with tmp_path.open("w", encoding="utf-8") as fh:
-            fh.write(encoded)
+            fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)

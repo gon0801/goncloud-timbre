@@ -7607,10 +7607,13 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
             self.assertEqual(r2.actions[0]["kind"], "F9_worker_new")
             message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
             self.assertTrue(
-                message.startswith("[TIMBRE] F9_worker_new (proj-a): Trabajador nuevo w-2."),
+                message.startswith(
+                    "[TIMBRE] F9_worker_new (proj-a): Trabajador nuevo; lee su encargo: "
+                    "ao session get w-2 --transcript 40."
+                ),
                 message,
             )
-            self.assertIn("ao session get w-2 --transcript 40", message)
+            self.assertEqual(message.count("w-2"), 1)
 
             r3 = self._tick(state_dir, world, 3)
             self.assertEqual(r3.actions, ())
@@ -7657,6 +7660,130 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
             r3 = self._tick(state_dir, world, 3)
             self.assertEqual([a["event"] for a in r3.actions], ["sent"])
             self.assertEqual(r3.actions[0]["kind"], "F9_worker_new")
+
+    def _session(
+        self,
+        session_id: str,
+        *,
+        role: str = "worker",
+        activity: str = "active",
+        is_terminated: bool = False,
+        seconds: int = 0,
+        project_id: str = "proj-a",
+    ) -> dict[str, Any]:
+        return _make_ao_session_json(
+            session_id=session_id,
+            project_id=project_id,
+            role=role,
+            activity=activity,
+            is_terminated=is_terminated,
+            last_activity_at=self.t0 + timedelta(seconds=seconds),
+        )
+
+    @staticmethod
+    def _sent(report: TickReport) -> list[str]:
+        return [a["kind"] for a in report.actions if a["event"] == "sent"]
+
+    def test_announcing_an_idle_worker_does_not_swallow_its_idle_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            idle_worker = self._session("w-2", activity="idle", seconds=100)
+            world = FakeAoWorld(sessions=[self._session("orch-a", role="orchestrator", activity="idle")])
+            self._tick(state_dir, world, 1)
+
+            world.sessions = [
+                self._session("orch-a", role="orchestrator", activity="idle"),
+                idle_worker,
+            ]
+            self.assertEqual(self._sent(self._tick(state_dir, world, 2)), ["F9_worker_new"])
+
+            world.sessions = [
+                self._session("orch-a", role="orchestrator", activity="idle", seconds=150),
+                idle_worker,
+            ]
+            self.assertEqual(self._sent(self._tick(state_dir, world, 3)), [])
+
+            r4 = self._tick(state_dir, world, 4)
+            self.assertEqual(self._sent(r4), ["F1_worker_idle"])
+            self.assertEqual(len(world.send_calls), 2)
+
+            self.assertEqual(self._sent(self._tick(state_dir, world, 5)), [])
+
+    def test_a_replacement_coordinator_hears_about_the_worker_its_busy_predecessor_missed(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(sessions=[self._session("orch-a", role="orchestrator")])
+            self._tick(state_dir, world, 1)
+
+            world.sessions = [self._session("orch-a", role="orchestrator"), self._session("w-2")]
+            r2 = self._tick(state_dir, world, 2)
+            self.assertEqual([a["event"] for a in r2.actions], ["deferred_active"])
+
+            world.sessions = [
+                self._session("orch-a", role="orchestrator", is_terminated=True),
+                self._session("w-2"),
+            ]
+            self._tick(state_dir, world, 3)
+            self.assertEqual(world.send_calls, [])
+
+            world.sessions = [
+                self._session("orch-a", role="orchestrator", is_terminated=True),
+                self._session("orch-b", role="orchestrator", activity="idle", seconds=200),
+                self._session("w-2"),
+            ]
+            r4 = self._tick(state_dir, world, 4)
+            self.assertEqual(self._sent(r4), ["F9_worker_new"])
+            self.assertEqual(world.send_calls[0][world.send_calls[0].index("--session") + 1], "orch-b")
+
+            self.assertEqual(self._sent(self._tick(state_dir, world, 5)), [])
+
+    def test_a_worker_born_without_a_coordinator_is_announced_when_one_arrives(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(sessions=[self._session("w-1")])
+            self._tick(state_dir, world, 1)
+
+            world.sessions = [self._session("w-1"), self._session("w-2"), self._session("w-3")]
+            self._tick(state_dir, world, 2)
+            self.assertEqual(world.send_calls, [])
+
+            world.sessions = [
+                self._session("w-1"),
+                self._session("w-2"),
+                self._session("w-3", is_terminated=True),
+                self._session("orch-a", role="orchestrator", activity="idle"),
+            ]
+            r3 = self._tick(state_dir, world, 3)
+            self.assertEqual(self._sent(r3), ["F9_worker_new"])
+            self.assertEqual(len(world.send_calls), 1)
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertIn("ao session get w-2 --transcript 40", message)
+
+            self.assertEqual(self._sent(self._tick(state_dir, world, 4)), [])
+            self.assertEqual(len(world.send_calls), 1)
+
+    def test_long_ids_keep_the_whole_new_worker_action(self) -> None:
+        project_id = "goncloud-orbit-temporada-invierno-2026xx"
+        session_id = "w-" + "a1b2c3d4" * 7 + "e5f6g7"
+        self.assertEqual((len(project_id), len(session_id)), (40, 64))
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            orch = self._session(
+                "orch-a", role="orchestrator", activity="idle", project_id=project_id
+            )
+            world = FakeAoWorld(projects=[{"id": project_id, "repo": None}], sessions=[orch])
+            self._tick(state_dir, world, 1)
+
+            world.sessions = [orch, self._session(session_id, project_id=project_id)]
+            r2 = self._tick(state_dir, world, 2)
+            self.assertEqual(self._sent(r2), ["F9_worker_new"])
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertLessEqual(len(message), 400)
+            self.assertIn(f"ao session get {session_id} --transcript 40", message)
+            self.assertIn("Compuerta de plan", message)
+            self.assertTrue(message.endswith("antes de que siga programando."), message)
 
 
 if __name__ == "__main__":

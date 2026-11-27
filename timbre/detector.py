@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -43,11 +43,16 @@ _F8_ACTION = (
 )
 
 _F9_ACTION = (
-    "Trabajador nuevo {session}. Si lo lanzaste tú y su encargo ya cumple la "
-    "compuerta de plan, no hagas nada. Si no, adóptalo (encargo: "
-    "ao session get {session} --transcript 40) y aplica la Compuerta de plan "
-    "antes de que siga programando."
+    "Trabajador nuevo; lee su encargo: ao session get {session} --transcript 40. "
+    "Si lo lanzaste tú y ya cumple la Compuerta de plan, no hagas nada; si no, "
+    "adóptalo y aplícale la Compuerta de plan antes de que siga programando."
 )
+
+
+def f9_fact_key(project_id: str, session_id: str) -> str:
+    """The one F9 episode of a worker: its first appearance."""
+    return f"f9:{project_id}:{session_id}"
+
 
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
 # silence. These are the strings AO 0.15.x writes into the turn's errorMessage.
@@ -299,8 +304,14 @@ def detect_with_held(
     curr_foto: Foto,
     *,
     config: DetectorConfig = DetectorConfig(),
+    f1_baselines: Mapping[str, datetime] | None = None,
 ) -> Detection:
-    """Detect facts and report which finished-CI PRs wait for their worker to settle."""
+    """Detect facts and report which finished-CI PRs wait for their worker to settle.
+
+    `f1_baselines` maps a worker to the coordinator activity its F1 is measured
+    against when a newer coordinator turn was only the F9 wake about that worker.
+    """
+    baselines = f1_baselines or {}
     project_ids = sorted(
         {project.id for project in curr_foto.projects}
         | {session.project_id for session in curr_foto.sessions}
@@ -427,7 +438,8 @@ def detect_with_held(
                 session.role == "worker"
                 and not session.is_terminated
                 and session.activity == "idle"
-                and session.last_activity_at > orch.last_activity_at
+                and session.last_activity_at
+                > min(orch.last_activity_at, baselines.get(session.id, orch.last_activity_at))
             ):
                 idle_seconds = (
                     curr_foto.captured_at - session.last_activity_at
@@ -504,7 +516,7 @@ def detect_with_held(
                         project_id=pid,
                         target="orchestrator",
                         orchestrator_id=orch.id,
-                        fact_key=f"f9:{pid}:{session.id}",
+                        fact_key=f9_fact_key(pid, session.id),
                         detected_at=curr_foto.captured_at,
                         summary=_F9_ACTION.format(session=session.id),
                         session_id=session.id,

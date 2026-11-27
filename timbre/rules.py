@@ -20,11 +20,11 @@ from timbre.guard import (
 )
 from timbre.lector import (
     DEFAULT_AO_TIMEOUT,
-    _parse_session_item,
+    parse_session_item,
     resolve_ao_binary,
 )
 from timbre.models import CliContractError, DaemonOffline, SessionSnapshot
-from timbre.state import default_state_dir
+from timbre.state import atomic_write_json, atomic_write_text, default_state_dir
 
 BLOCK_BEGIN = "<!-- TIMBRE-RULES:BEGIN -->"
 BLOCK_END = "<!-- TIMBRE-RULES:END -->"
@@ -373,6 +373,25 @@ def check_project_rules(
     )
 
 
+def _rules_epoch(path: Path, rules_hash: str) -> int:
+    """Number each change of the coordinator rules; a retry of the same change keeps it.
+
+    The epoch goes into the notice's client_message_id, so rolling back to rules a
+    coordinator already heard about is a new message that AO will not deduplicate.
+    """
+    try:
+        recorded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        recorded = {}
+    epoch = recorded.get("epoch") if isinstance(recorded, dict) else None
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
+        epoch = 0
+    if epoch and recorded.get("rules_hash") == rules_hash:
+        return epoch
+    atomic_write_json(path, {"rules_hash": rules_hash, "epoch": epoch + 1})
+    return epoch + 1
+
+
 def _notify_live_coordinators(
     project_id: str,
     orchestrator_rules: str,
@@ -401,36 +420,38 @@ def _notify_live_coordinators(
     if json_err is not None or not isinstance(raw_sessions, list):
         return None, (), (f"ao session ls: {json_err or 'missing list field data'}",)
 
-    coordinators = sorted(
-        (
-            session
-            for session in map(_parse_session_item, raw_sessions)
-            if isinstance(session, SessionSnapshot)
+    coordinators: list[SessionSnapshot] = []
+    errors: list[str] = []
+    for item in raw_sessions:
+        session = parse_session_item(item)
+        if isinstance(session, str):
+            errors.append(f"ao session ls: {session}")
+        elif (
+            session is not None
             and session.project_id == project_id
             and session.role == "orchestrator"
             and not session.is_terminated
-        ),
-        key=lambda session: session.id,
-    )
+        ):
+            coordinators.append(session)
+    coordinators.sort(key=lambda session: session.id)
     if not coordinators:
-        return None, (), ()
+        return None, (), tuple(errors)
 
     base = (default_state_dir() if state_dir is None else Path(state_dir)).resolve()
     path = base / "reglas" / f"{project_id}-coordinador.md"
+    rules_hash = _short_hash(orchestrator_rules)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(orchestrator_rules + "\n", encoding="utf-8")
+        epoch = _rules_epoch(path.with_suffix(".json"), rules_hash)
+        atomic_write_text(path, orchestrator_rules + "\n")
     except OSError as exc:
-        return None, (), (f"{path}: {exc}",)
+        return None, (), (*errors, f"{path}: {exc}")
 
     message = (
         f"[TIMBRE] Reglas del coordinador actualizadas: lee entero {path} y aplícalas "
         "desde ahora; reemplazan las reglas Timbre que recibiste al arrancar."
     )
     guard = ActionGuard(coordinators)
-    rules_hash = _short_hash(orchestrator_rules)
     notified: list[str] = []
-    errors: list[str] = []
     for session in coordinators:
         try:
             argv = guard.build_ao_send_argv(
@@ -438,7 +459,7 @@ def _notify_live_coordinators(
                 session.id,
                 message,
                 client_message_id=fact_client_message_id(
-                    f"rules:{project_id}:{session.id}:{rules_hash}"
+                    f"rules:{project_id}:{session.id}:{epoch}:{rules_hash}"
                 ),
             )
         except LockViolationError as exc:

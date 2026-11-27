@@ -360,7 +360,7 @@ def _save_repo_cache(path: Path, entries: Mapping[str, tuple[str | None, datetim
                 pass
 
 
-def _parse_session_item(item: Any) -> SessionSnapshot | None | str:
+def parse_session_item(item: Any) -> SessionSnapshot | None | str:
     if not isinstance(item, dict):
         return "session item is not an object"
 
@@ -1358,7 +1358,7 @@ def read_foto(
         return None
 
     for item in raw_sessions:
-        parsed = _parse_session_item(item)
+        parsed = parse_session_item(item)
         if isinstance(parsed, str):
             raw_pid = item.get("projectId") if isinstance(item, dict) else None
             raw_sid = item.get("id") if isinstance(item, dict) else None

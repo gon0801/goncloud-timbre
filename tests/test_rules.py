@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from timbre.cli import (
     EXIT_CLI_CONTRACT_ERROR,
@@ -746,6 +747,109 @@ class TestLiveCoordinatorsHearNewRules(unittest.TestCase):
             self.assertEqual(rc_human, EXIT_OK)
             self.assertIn("notify_error=orbit-39: session busy", out_human.getvalue())
             self.assertIn("rules_path=", out_human.getvalue())
+
+    def test_a_failed_rules_write_keeps_the_previous_file_and_tells_nobody(self) -> None:
+        runner = self._runner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rules_file = Path(tmpdir).resolve() / "reglas" / "orbit-coordinador.md"
+            rules_file.parent.mkdir(parents=True)
+            rules_file.write_text("reglas previas\n", encoding="utf-8")
+            with mock.patch("os.replace", side_effect=OSError("disco lleno")):
+                res = sync_project_rules(
+                    "orbit", runner=runner, ao_bin="/bin/ao", state_dir=Path(tmpdir)
+                )
+            self.assertEqual(rules_file.read_text(encoding="utf-8"), "reglas previas\n")
+            self.assertEqual(list(rules_file.parent.iterdir()), [rules_file])
+        assert isinstance(res, RulesSyncResult)
+        self.assertEqual(runner.sends, [])
+        self.assertEqual(len(res.notify_errors), 1)
+        self.assertIn("disco lleno", res.notify_errors[0])
+
+    def test_a_malformed_session_is_reported_instead_of_dropped(self) -> None:
+        runner = self._runner()
+        runner.sessions.append({"id": "orbit-77", "projectId": "orbit"})
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = sync_project_rules(
+                "orbit", runner=runner, ao_bin="/bin/ao", state_dir=Path(tmpdir)
+            )
+        assert isinstance(res, RulesSyncResult)
+        self.assertEqual(res.notified_sessions, ("orbit-39",))
+        self.assertEqual(len(res.notify_errors), 1)
+        self.assertTrue(res.notify_errors[0].startswith("ao session ls: "), res.notify_errors)
+        self.assertIn("role", res.notify_errors[0])
+
+
+class DedupingAo(FakeProjectRunner):
+    """AO drops a second message with the same (session, client_message_id)."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self.delivered: list[tuple[str, str]] = []
+
+    def __call__(self, cmd: list[str], timeout: float) -> CmdResult:
+        res = super().__call__(cmd, timeout)
+        if cmd[1] == "send" and res.returncode == 0:
+            key = (cmd[cmd.index("--session") + 1], cmd[cmd.index("--client-message-id") + 1])
+            if key not in self.delivered:
+                self.delivered.append(key)
+        return res
+
+
+class TestEveryRulesChangeReachesTheCoordinator(unittest.TestCase):
+    def _rules_dir(self, root: Path, name: str) -> Path:
+        base = root / name
+        base.mkdir()
+        (base / "orchestrator.md").write_text(f"Reglas del coordinador {name}\n", encoding="utf-8")
+        (base / "worker.md").write_text("Reglas del trabajador\n", encoding="utf-8")
+        return base
+
+    def _sync(self, ao: DedupingAo, rules_dir: Path, state_dir: Path, **kwargs: object) -> RulesSyncResult:
+        res = sync_project_rules(
+            "orbit",
+            rules_dir=rules_dir,
+            runner=ao,
+            ao_bin="/bin/ao",
+            state_dir=state_dir,
+            **kwargs,  # type: ignore[arg-type]
+        )
+        assert isinstance(res, RulesSyncResult)
+        return res
+
+    def test_a_rollback_is_a_new_notice_and_a_retry_is_not(self) -> None:
+        ao = DedupingAo(project_id="orbit", sessions=[_ao_session("orbit-39", "orbit")])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            rules_a = self._rules_dir(root, "A")
+            rules_b = self._rules_dir(root, "B")
+            state_dir = root / "estado"
+
+            self._sync(ao, rules_a, state_dir)
+            self._sync(ao, rules_b, state_dir)
+            self._sync(ao, rules_a, state_dir)
+            self.assertEqual(len(ao.delivered), 3)
+
+            self._sync(ao, rules_a, state_dir, notify_live=True)
+            self.assertEqual(len(ao.delivered), 3)
+            self.assertEqual(len(ao.sends), 4)
+
+    def test_a_transition_whose_notice_failed_is_delivered_once_on_retry(self) -> None:
+        ao = DedupingAo(project_id="orbit", sessions=[_ao_session("orbit-39", "orbit")])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            rules_a = self._rules_dir(root, "A")
+            rules_b = self._rules_dir(root, "B")
+            state_dir = root / "estado"
+
+            self._sync(ao, rules_a, state_dir)
+            ao.send_result = CmdResult(returncode=1, stdout="", stderr="session busy\n")
+            failed = self._sync(ao, rules_b, state_dir)
+            self.assertEqual(failed.notify_errors, ("orbit-39: session busy",))
+            self.assertEqual(len(ao.delivered), 1)
+
+            ao.send_result = None
+            self._sync(ao, rules_b, state_dir, notify_live=True)
+            self._sync(ao, rules_b, state_dir, notify_live=True)
+            self.assertEqual(len(ao.delivered), 2)
 
 
 if __name__ == "__main__":
