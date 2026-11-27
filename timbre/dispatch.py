@@ -1066,6 +1066,7 @@ def _merge_last_foto(
     deferred_ci_prs: set[tuple[str, int]],
     failed_gh_repos: set[str],
     paused_project_ids: frozenset[str] = frozenset(),
+    unannounced_worker_ids: frozenset[str] = frozenset(),
 ) -> Foto:
     if prev_foto is None:
         return curr_foto
@@ -1122,7 +1123,13 @@ def _merge_last_foto(
         ao_version=curr_foto.ao_version,
         captured_at=curr_foto.captured_at,
         projects=curr_foto.projects,
-        sessions=curr_foto.sessions,
+        # A new worker whose F9 notice has not gone out stays out of the Foto, so
+        # the next tick still sees it as new instead of losing the notice.
+        sessions=tuple(
+            session
+            for session in curr_foto.sessions
+            if session.id not in unannounced_worker_ids
+        ),
         reviews=curr_foto.reviews,
         open_prs=tuple(merged_prs),
         gh_errors=curr_foto.gh_errors,
@@ -2298,6 +2305,14 @@ def run_tick(
                 deferred_ci_prs=deferred_ci_prs,
                 failed_gh_repos=_extract_failed_gh_repos(curr_foto),
                 paused_project_ids=frozenset(blocked_pids),
+                unannounced_worker_ids=frozenset(
+                    hecho.session_id
+                    for hecho in detection.hechos
+                    if hecho.kind == "F9_worker_new"
+                    and hecho.session_id is not None
+                    and (config.only_projects is None or hecho.project_id in config.only_projects)
+                    and state.sent_keys.get(hecho.fact_key, {}).get("status") != "sent"
+                ),
             )
             save_last_foto(last_foto_path, merged_foto)
             state.save(state_path)

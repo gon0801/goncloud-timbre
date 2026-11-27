@@ -42,6 +42,13 @@ _F8_ACTION = (
     "Compáralo con el estado actual y sigue el plan desde ahí."
 )
 
+_F9_ACTION = (
+    "Trabajador nuevo {session}. Si lo lanzaste tú y su encargo ya cumple la "
+    "compuerta de plan, no hagas nada. Si no, adóptalo (encargo: "
+    "ao session get {session} --transcript 40) y aplica la Compuerta de plan "
+    "antes de que siga programando."
+)
+
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
 # silence. These are the strings AO 0.15.x writes into the turn's errorMessage.
 _CUT_TURN_MARKERS: tuple[str, ...] = (
@@ -301,6 +308,9 @@ def detect_with_held(
 
     emitted: list[Hecho] = []
     held: set[tuple[str, int]] = set()
+    prev_session_ids = (
+        None if prev_foto is None else {session.id for session in prev_foto.sessions}
+    )
 
     for pid in project_ids:
         project_sessions = [s for s in curr_foto.sessions if s.project_id == pid]
@@ -477,6 +487,29 @@ def detect_with_held(
                     event_at=newest.created_at,
                 )
             )
+
+        # F9: a worker that was not in the previous Foto. Without one (Timbre just
+        # started) every live worker would look new, so nothing is reported.
+        if prev_session_ids is not None:
+            for session in project_sessions:
+                if (
+                    session.role != "worker"
+                    or session.is_terminated
+                    or session.id in prev_session_ids
+                ):
+                    continue
+                emitted.append(
+                    Hecho(
+                        kind="F9_worker_new",
+                        project_id=pid,
+                        target="orchestrator",
+                        orchestrator_id=orch.id,
+                        fact_key=f"f9:{pid}:{session.id}",
+                        detected_at=curr_foto.captured_at,
+                        summary=_F9_ACTION.format(session=session.id),
+                        session_id=session.id,
+                    )
+                )
 
         open_prs = {
             pr.number: pr

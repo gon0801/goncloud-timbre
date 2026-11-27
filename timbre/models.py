@@ -33,6 +33,7 @@ FactKind = Literal[
     "F6_worker_hung",
     "F7_turn_cut",
     "F8_worker_report",
+    "F9_worker_new",
     "Q_quota_back",
 ]
 FactTarget = Literal["orchestrator", "david"]
@@ -61,6 +62,7 @@ VALID_FACT_KINDS: frozenset[str] = frozenset(
         "F6_worker_hung",
         "F7_turn_cut",
         "F8_worker_report",
+        "F9_worker_new",
         "Q_quota_back",
     }
 )

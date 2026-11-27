@@ -1460,7 +1460,7 @@ class TestDispatchFlows(unittest.TestCase):
                         last_activity_at=t_orch,
                     ),
                     _make_ao_session_json(
-                        session_id=f"w-{idx}",
+                        session_id="w-1",
                         project_id="proj-a",
                         role="worker",
                         activity="idle",
@@ -1494,7 +1494,7 @@ class TestDispatchFlows(unittest.TestCase):
                     last_activity_at=t_orch7,
                 ),
                 _make_ao_session_json(
-                    session_id="w-7",
+                    session_id="w-1",
                     project_id="proj-a",
                     role="worker",
                     activity="idle",
@@ -1572,7 +1572,7 @@ class TestDispatchFlows(unittest.TestCase):
                         last_activity_at=t_orch,
                     ),
                     _make_ao_session_json(
-                        session_id=f"w-{idx}",
+                        session_id="w-1",
                         project_id="proj-a",
                         role="worker",
                         activity="idle",
@@ -2093,14 +2093,12 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(TimbreState.load(state_dir / "state.json").unanswered_streak["proj-a"], 1)
 
             # Tick 2: still no wake, 4th fact -> sent, streak == 2
-            world.sessions.append(
-                _make_ao_session_json(
-                    session_id="w-4",
-                    project_id="proj-a",
-                    role="worker",
-                    activity="idle",
-                    last_activity_at=_utc(2026, 11, 22, 10, 3, 0),
-                )
+            world.sessions[1] = _make_ao_session_json(
+                session_id="w-1",
+                project_id="proj-a",
+                role="worker",
+                activity="idle",
+                last_activity_at=_utc(2026, 11, 22, 10, 3, 0),
             )
             r2 = run_tick(
                 state_dir=state_dir,
@@ -2114,14 +2112,12 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(TimbreState.load(state_dir / "state.json").unanswered_streak["proj-a"], 2)
 
             # Tick 3: still no wake, 5th fact -> escalated_unresponsive and silenced
-            world.sessions.append(
-                _make_ao_session_json(
-                    session_id="w-5",
-                    project_id="proj-a",
-                    role="worker",
-                    activity="idle",
-                    last_activity_at=_utc(2026, 11, 22, 10, 4, 0),
-                )
+            world.sessions[2] = _make_ao_session_json(
+                session_id="w-2",
+                project_id="proj-a",
+                role="worker",
+                activity="idle",
+                last_activity_at=_utc(2026, 11, 22, 10, 4, 0),
             )
             r3 = run_tick(
                 state_dir=state_dir,
@@ -2153,7 +2149,7 @@ class TestDispatchFlows(unittest.TestCase):
                         last_activity_at=t_orch,
                     ),
                     _make_ao_session_json(
-                        session_id=f"w-{idx}",
+                        session_id="w-1",
                         project_id="proj-a",
                         role="worker",
                         activity="idle",
@@ -2191,7 +2187,7 @@ class TestDispatchFlows(unittest.TestCase):
                     last_activity_at=t_orch,
                 ),
                 _make_ao_session_json(
-                    session_id="w-4",
+                    session_id="w-1",
                     project_id="proj-a",
                     role="worker",
                     activity="idle",
@@ -7562,6 +7558,83 @@ class TestStateAndCli(unittest.TestCase):
         self.assertIn("Mac Mini", msg_f5)
         self.assertIn("más de 2 horas sin avance", msg_f5)
         self.assertNotIn("F5_stalled_2h", msg_f5)
+
+class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
+    t0 = _utc(2026, 11, 26, 20, 0, 0)
+
+    def _sessions(self, *, orch_activity: str, workers: tuple[str, ...]) -> list[dict[str, Any]]:
+        return [
+            _make_ao_session_json(
+                session_id="orch-a",
+                project_id="proj-a",
+                role="orchestrator",
+                activity=orch_activity,
+                last_activity_at=self.t0,
+            ),
+            *(
+                _make_ao_session_json(
+                    session_id=worker,
+                    project_id="proj-a",
+                    role="worker",
+                    activity="active",
+                    last_activity_at=self.t0,
+                )
+                for worker in workers
+            ),
+        ]
+
+    def _tick(self, state_dir: Path, world: FakeAoWorld, minutes: int) -> TickReport:
+        return run_tick(
+            state_dir=state_dir,
+            machine="mac-test",
+            runner=world,
+            notifier=FakeNotifier(),
+            ao_bin="ao",
+            now=lambda: self.t0 + timedelta(minutes=minutes),
+        )
+
+    def test_new_worker_is_announced_once_and_never_at_startup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(sessions=self._sessions(orch_activity="idle", workers=("w-1",)))
+
+            self._tick(state_dir, world, 1)
+            self.assertEqual(world.send_calls, [])
+
+            world.sessions = self._sessions(orch_activity="idle", workers=("w-1", "w-2"))
+            r2 = self._tick(state_dir, world, 2)
+            self.assertEqual([a["event"] for a in r2.actions], ["sent"])
+            self.assertEqual(r2.actions[0]["kind"], "F9_worker_new")
+            message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
+            self.assertTrue(
+                message.startswith("[TIMBRE] F9_worker_new (proj-a): Trabajador nuevo w-2."),
+                message,
+            )
+            self.assertIn("ao session get w-2 --transcript 40", message)
+
+            r3 = self._tick(state_dir, world, 3)
+            self.assertEqual(r3.actions, ())
+            self.assertEqual(len(world.send_calls), 1)
+
+    def test_a_busy_coordinator_hears_about_the_new_worker_when_it_is_free(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(sessions=self._sessions(orch_activity="active", workers=()))
+            self._tick(state_dir, world, 1)
+
+            world.sessions = self._sessions(orch_activity="active", workers=("w-2",))
+            r2 = self._tick(state_dir, world, 2)
+            self.assertEqual([a["event"] for a in r2.actions], ["deferred_active"])
+            self.assertEqual(world.send_calls, [])
+
+            world.sessions = self._sessions(orch_activity="idle", workers=("w-2",))
+            r3 = self._tick(state_dir, world, 3)
+            self.assertEqual([a["event"] for a in r3.actions], ["sent"])
+            self.assertEqual(r3.actions[0]["kind"], "F9_worker_new")
+
+            r4 = self._tick(state_dir, world, 4)
+            self.assertEqual(r4.actions, ())
+            self.assertEqual(len(world.send_calls), 1)
 
 
 if __name__ == "__main__":
