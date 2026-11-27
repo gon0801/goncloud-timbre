@@ -3,24 +3,28 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
+from timbre.dispatch import AO_SEND_TIMEOUT_SECONDS, ActionGuard, fact_client_message_id
 from timbre.guard import (
     CmdResult,
     CommandRunner,
+    LockViolationError,
     run_guarded,
     run_subprocess,
     validate_command,
 )
 from timbre.lector import (
     DEFAULT_AO_TIMEOUT,
+    _parse_session_item,
     resolve_ao_binary,
 )
-from timbre.models import CliContractError, DaemonOffline
+from timbre.models import CliContractError, DaemonOffline, SessionSnapshot
+from timbre.state import default_state_dir
 
 BLOCK_BEGIN = "<!-- TIMBRE-RULES:BEGIN -->"
 BLOCK_END = "<!-- TIMBRE-RULES:END -->"
@@ -81,6 +85,9 @@ class RulesSyncResult:
     orchestrator_updated: bool
     agent_updated: bool
     argv: tuple[str, ...]
+    rules_path: str | None = None
+    notified_sessions: tuple[str, ...] = ()
+    notify_errors: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -90,6 +97,9 @@ class RulesSyncResult:
             "orchestrator_updated": self.orchestrator_updated,
             "agent_updated": self.agent_updated,
             "argv": list(self.argv),
+            "rules_path": self.rules_path,
+            "notified_sessions": list(self.notified_sessions),
+            "notify_errors": list(self.notify_errors),
         }
 
 
@@ -363,17 +373,102 @@ def check_project_rules(
     )
 
 
+def _notify_live_coordinators(
+    project_id: str,
+    orchestrator_rules: str,
+    *,
+    state_dir: Path | None,
+    runner: CommandRunner,
+    ao_bin: str,
+    ao_timeout: float,
+) -> tuple[str | None, tuple[str, ...], tuple[str, ...]]:
+    """Hand the new coordinator rules to every live coordinator of the project.
+
+    AO copies the rules into a session when it launches, so a coordinator that is
+    already running only learns about new ones from a message pointing at them.
+    Returns the rules file written, the sessions told, and what went wrong.
+    """
+    ls_res = run_guarded(
+        runner,
+        [ao_bin, "session", "ls", "-a", "--include-terminated", "--json"],
+        ao_timeout,
+        scope="read",
+    )
+    if ls_res.returncode != 0:
+        return None, (), (f"ao session ls: {_format_cmd_error(ls_res)}",)
+    payload, json_err = _parse_json(ls_res.stdout)
+    raw_sessions = payload.get("data") if isinstance(payload, dict) else None
+    if json_err is not None or not isinstance(raw_sessions, list):
+        return None, (), (f"ao session ls: {json_err or 'missing list field data'}",)
+
+    coordinators = sorted(
+        (
+            session
+            for session in map(_parse_session_item, raw_sessions)
+            if isinstance(session, SessionSnapshot)
+            and session.project_id == project_id
+            and session.role == "orchestrator"
+            and not session.is_terminated
+        ),
+        key=lambda session: session.id,
+    )
+    if not coordinators:
+        return None, (), ()
+
+    base = default_state_dir() if state_dir is None else Path(state_dir)
+    path = base / "reglas" / f"{project_id}-coordinador.md"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(orchestrator_rules + "\n", encoding="utf-8")
+    except OSError as exc:
+        return None, (), (f"{path}: {exc}",)
+
+    message = (
+        f"[TIMBRE] Reglas del coordinador actualizadas: lee entero {path} y aplícalas "
+        "desde ahora; reemplazan las reglas Timbre que recibiste al arrancar."
+    )
+    guard = ActionGuard(coordinators)
+    rules_hash = _short_hash(orchestrator_rules)
+    notified: list[str] = []
+    errors: list[str] = []
+    for session in coordinators:
+        try:
+            argv = guard.build_ao_send_argv(
+                ao_bin,
+                session.id,
+                message,
+                client_message_id=fact_client_message_id(
+                    f"rules:{project_id}:{session.id}:{rules_hash}"
+                ),
+            )
+        except LockViolationError as exc:
+            errors.append(f"{session.id}: {exc}")
+            continue
+        res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
+        if res.returncode == 0:
+            notified.append(session.id)
+        else:
+            errors.append(f"{session.id}: {_format_cmd_error(res)}")
+    return str(path), tuple(notified), tuple(errors)
+
+
 def sync_project_rules(
     project_id: str,
     *,
     rules_dir: Path | None = None,
     replace_all: bool = False,
     dry_run: bool = False,
+    notify_live: bool = False,
+    state_dir: Path | None = None,
     runner: CommandRunner = run_subprocess,
     ao_bin: str | None = None,
     ao_timeout: float = DEFAULT_AO_TIMEOUT,
 ) -> RulesSyncResult | DaemonOffline | CliContractError:
-    """Safely sync versioned Timbre rules into an AO project using field flags only."""
+    """Safely sync versioned Timbre rules into an AO project using field flags only.
+
+    When the coordinator rules change, or `notify_live` asks for it, every live
+    coordinator is told to read them; a failed notice never undoes the sync.
+    """
     bundle = load_rules_bundle(rules_dir)
     fetched = _fetch_project_rules(
         project_id,
@@ -399,14 +494,34 @@ def sync_project_rules(
     orch_needed = _normalize_newlines(current_orch).strip() != expected_orch.strip()
     agent_needed = _normalize_newlines(current_agent).strip() != expected_agent.strip()
 
+    def notify(result: RulesSyncResult) -> RulesSyncResult:
+        if result.dry_run or not (result.orchestrator_updated or notify_live):
+            return result
+        rules_path, notified, errors = _notify_live_coordinators(
+            project_id,
+            bundle.orchestrator_rules,
+            state_dir=state_dir,
+            runner=runner,
+            ao_bin=resolved_ao,
+            ao_timeout=ao_timeout,
+        )
+        return replace(
+            result,
+            rules_path=rules_path,
+            notified_sessions=notified,
+            notify_errors=errors,
+        )
+
     if not orch_needed and not agent_needed:
-        return RulesSyncResult(
-            project_id=project_id,
-            changed=False,
-            dry_run=dry_run,
-            orchestrator_updated=False,
-            agent_updated=False,
-            argv=(),
+        return notify(
+            RulesSyncResult(
+                project_id=project_id,
+                changed=False,
+                dry_run=dry_run,
+                orchestrator_updated=False,
+                agent_updated=False,
+                argv=(),
+            )
         )
 
     argv: list[str] = [resolved_ao, "project", "set-config", project_id]
@@ -447,11 +562,13 @@ def sync_project_rules(
             detail=json_err or "project set-config payload is not a JSON object",
         )
 
-    return RulesSyncResult(
-        project_id=project_id,
-        changed=True,
-        dry_run=False,
-        orchestrator_updated=orch_needed,
-        agent_updated=agent_needed,
-        argv=tuple(argv),
+    return notify(
+        RulesSyncResult(
+            project_id=project_id,
+            changed=True,
+            dry_run=False,
+            orchestrator_updated=orch_needed,
+            agent_updated=agent_needed,
+            argv=tuple(argv),
+        )
     )
