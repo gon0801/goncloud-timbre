@@ -26,7 +26,7 @@
 
 ## Plan de cambios con riesgo
 
-- Un cambio tiene riesgo si mueve dinero, habla con una plataforma externa, toca la base de datos o migraciones, tiene concurrencia o cruza varios módulos. Si tu encargo lo es y no trae un plan con matriz de fallos aprobado por otro modelo, tu primer entregable es ese plan (Fase 0): un PR con el plan y `ao report --needs-input`. No escribas código hasta el veredicto.
+- Un cambio tiene riesgo si mueve dinero, habla con una plataforma externa, toca la base de datos o migraciones, tiene concurrencia o cruza varios módulos. Si tu encargo lo es y no trae un plan con matriz de fallos aprobado por otro modelo, tu primer entregable es ese plan (Fase 0): un PR propio solo con el plan y `ao report --needs-input`. El código va en otro PR. No escribas código hasta el veredicto.
 - La matriz responde, para cada frontera: a qué nivel se mide cada condición; qué pasa ante timeout, 429/500, 401/403 o una respuesta vacía o incompleta; qué pasa si una pieza vecina está apagada o falla su lectura; qué pasa al cambiar de modo, al cerrar el día o si se reinicia a la mitad; y qué prueba lo demuestra.
 - Las pruebas de punta a punta llaman la función de entrada real del flujo, no piezas sueltas con ese nombre. Al entregar, muestra la salida real de las pruebas fallando antes del cambio y pasando después.
 - Si reclasificas como P2 un hallazgo P0/P1, anótalo en el issue de seguimiento con la razón.
