@@ -53,6 +53,7 @@ def f9_fact_key(project_id: str, session_id: str) -> str:
     """The one F9 episode of a worker: its first appearance."""
     return f"f9:{project_id}:{session_id}"
 
+
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
 # silence. These are the strings AO 0.15.x writes into the turn's errorMessage.
 _CUT_TURN_MARKERS: tuple[str, ...] = (
