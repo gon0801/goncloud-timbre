@@ -58,6 +58,9 @@ class FakeProjectRunner:
         status_result: CmdResult | None = None,
         get_result: CmdResult | None = None,
         set_result: CmdResult | None = None,
+        sessions: list[dict[str, object]] | None = None,
+        session_ls_result: CmdResult | None = None,
+        send_result: CmdResult | None = None,
     ) -> None:
         self.project_id = project_id
         self.orchestrator_rules = orchestrator_rules
@@ -65,7 +68,11 @@ class FakeProjectRunner:
         self.status_result = status_result
         self.get_result = get_result
         self.set_result = set_result
+        self.sessions = sessions or []
+        self.session_ls_result = session_ls_result
+        self.send_result = send_result
         self.calls: list[tuple[str, ...]] = []
+        self.sends: list[tuple[str, ...]] = []
 
     def __call__(self, cmd: list[str], timeout: float) -> CmdResult:
         self.calls.append(tuple(cmd))
@@ -111,6 +118,15 @@ class FakeProjectRunner:
                 else:
                     raise AssertionError(f"Unexpected set-config flag: {flag!r} in {cmd!r}")
             return _ok({"status": "ok", "project": {"id": self.project_id}})
+        if cmd[1:] == ["session", "ls", "-a", "--include-terminated", "--json"]:
+            if self.session_ls_result is not None:
+                return self.session_ls_result
+            return _ok({"data": self.sessions})
+        if cmd[1] == "send":
+            self.sends.append(tuple(cmd))
+            if self.send_result is not None:
+                return self.send_result
+            return CmdResult(returncode=0, stdout="ok\n", stderr="")
         raise AssertionError(f"Unexpected command invoked: {cmd!r}")
 
 
@@ -553,6 +569,183 @@ class TestRulesCli(unittest.TestCase):
             payload = json.loads(out_show.getvalue())
             self.assertEqual(payload["orchestrator_rules"], "Custom orch body")
             self.assertEqual(payload["agent_rules"], "Custom worker body")
+
+def _ao_session(
+    session_id: str,
+    project_id: str,
+    *,
+    role: str = "orchestrator",
+    is_terminated: bool = False,
+) -> dict[str, object]:
+    return {
+        "id": session_id,
+        "projectId": project_id,
+        "role": role,
+        "status": "working",
+        "activity": "idle",
+        "isTerminated": is_terminated,
+        "lastActivityAt": "2026-11-26T20:00:00Z",
+        "updatedAt": "2026-11-26T20:00:00Z",
+        "prs": [],
+    }
+
+
+class TestLiveCoordinatorsHearNewRules(unittest.TestCase):
+    def _runner(self, **kwargs: object) -> FakeProjectRunner:
+        return FakeProjectRunner(
+            project_id="orbit",
+            sessions=[
+                _ao_session("orbit-39", "orbit"),
+                _ao_session("orbit-12", "orbit", is_terminated=True),
+                _ao_session("orbit-40", "orbit", role="worker"),
+                _ao_session("otro-3", "otro"),
+            ],
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    def _synced_runner(self, **kwargs: object) -> FakeProjectRunner:
+        bundle = load_rules_bundle()
+        return self._runner(
+            orchestrator_rules=merge_managed_block("", bundle.orchestrator_rules),
+            agent_rules=merge_managed_block("", bundle.agent_rules),
+            **kwargs,
+        )
+
+    def _message(self, send: tuple[str, ...]) -> str:
+        return send[send.index("--message") + 1]
+
+    def test_new_coordinator_rules_reach_each_live_coordinator_through_a_file(self) -> None:
+        runner = self._runner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = sync_project_rules(
+                "orbit", runner=runner, ao_bin="/bin/ao", state_dir=Path(tmpdir)
+            )
+            assert isinstance(res, RulesSyncResult)
+            rules_file = Path(tmpdir).resolve() / "reglas" / "orbit-coordinador.md"
+            self.assertEqual(
+                rules_file.read_text(encoding="utf-8").strip(),
+                load_rules_bundle().orchestrator_rules,
+            )
+
+        self.assertTrue(res.orchestrator_updated)
+        self.assertEqual(res.rules_path, str(rules_file))
+        self.assertEqual(res.notified_sessions, ("orbit-39",))
+        self.assertEqual(res.notify_errors, ())
+        self.assertEqual([send[3] for send in runner.sends], ["orbit-39"])
+        message = self._message(runner.sends[0])
+        self.assertTrue(message.startswith("[TIMBRE] Reglas del coordinador actualizadas"))
+        self.assertIn(str(rules_file), message)
+        self.assertIn("reemplazan las reglas Timbre que recibiste al arrancar", message)
+
+    def test_rules_already_in_sync_wake_nobody(self) -> None:
+        runner = self._synced_runner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = sync_project_rules(
+                "orbit", runner=runner, ao_bin="/bin/ao", state_dir=Path(tmpdir)
+            )
+            self.assertFalse((Path(tmpdir) / "reglas").exists())
+        assert isinstance(res, RulesSyncResult)
+        self.assertFalse(res.changed)
+        self.assertEqual(runner.sends, [])
+        self.assertIsNone(res.rules_path)
+
+    def test_only_worker_rules_changing_wakes_no_coordinator(self) -> None:
+        bundle = load_rules_bundle()
+        runner = self._runner(
+            orchestrator_rules=merge_managed_block("", bundle.orchestrator_rules),
+            agent_rules="Solo reglas locales",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = sync_project_rules(
+                "orbit", runner=runner, ao_bin="/bin/ao", state_dir=Path(tmpdir)
+            )
+        assert isinstance(res, RulesSyncResult)
+        self.assertTrue(res.agent_updated)
+        self.assertEqual(runner.sends, [])
+
+    def test_notify_live_reaches_coordinators_even_when_ao_was_in_sync(self) -> None:
+        runner = self._synced_runner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = sync_project_rules(
+                "orbit",
+                runner=runner,
+                ao_bin="/bin/ao",
+                state_dir=Path(tmpdir),
+                notify_live=True,
+            )
+            self.assertTrue((Path(tmpdir) / "reglas" / "orbit-coordinador.md").is_file())
+        assert isinstance(res, RulesSyncResult)
+        self.assertFalse(res.changed)
+        self.assertFalse(any("set-config" in call for call in runner.calls))
+        self.assertEqual(res.notified_sessions, ("orbit-39",))
+
+    def test_dry_run_tells_nobody(self) -> None:
+        runner = self._runner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sync_project_rules(
+                "orbit",
+                runner=runner,
+                ao_bin="/bin/ao",
+                state_dir=Path(tmpdir),
+                dry_run=True,
+                notify_live=True,
+            )
+            self.assertFalse((Path(tmpdir) / "reglas").exists())
+        self.assertEqual(runner.sends, [])
+
+    def test_a_failed_notice_keeps_the_sync_and_is_reported(self) -> None:
+        runner = self._runner(
+            send_result=CmdResult(returncode=1, stdout="", stderr="session busy\n"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = sync_project_rules(
+                "orbit", runner=runner, ao_bin="/bin/ao", state_dir=Path(tmpdir)
+            )
+        assert isinstance(res, RulesSyncResult)
+        self.assertTrue(res.changed)
+        assert runner.orchestrator_rules is not None
+        self.assertIn(BLOCK_BEGIN, runner.orchestrator_rules)
+        self.assertEqual(res.notified_sessions, ())
+        self.assertEqual(res.notify_errors, ("orbit-39: session busy",))
+
+        listing_fails = self._runner(
+            session_ls_result=CmdResult(returncode=1, stdout="", stderr="boom\n"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res_ls = sync_project_rules(
+                "orbit", runner=listing_fails, ao_bin="/bin/ao", state_dir=Path(tmpdir)
+            )
+        assert isinstance(res_ls, RulesSyncResult)
+        self.assertTrue(res_ls.changed)
+        self.assertEqual(res_ls.notify_errors, ("ao session ls: boom",))
+
+    def test_cli_reports_who_was_told_and_what_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_json = io.StringIO()
+            rc = main(
+                ["rules", "sync", "orbit", "--notify-live", "--state-dir", tmpdir, "--json"],
+                runner=self._synced_runner(),
+                ao_bin="/bin/ao",
+                stdout=out_json,
+            )
+            self.assertEqual(rc, EXIT_OK)
+            payload = json.loads(out_json.getvalue())
+            self.assertEqual(payload["notified_sessions"], ["orbit-39"])
+            self.assertEqual(payload["notify_errors"], [])
+            self.assertTrue(payload["rules_path"].endswith("orbit-coordinador.md"))
+
+            out_human = io.StringIO()
+            rc_human = main(
+                ["rules", "sync", "orbit", "--state-dir", tmpdir],
+                runner=self._runner(
+                    send_result=CmdResult(returncode=1, stdout="", stderr="session busy\n")
+                ),
+                ao_bin="/bin/ao",
+                stdout=out_human,
+            )
+            self.assertEqual(rc_human, EXIT_OK)
+            self.assertIn("notify_error=orbit-39: session busy", out_human.getvalue())
+            self.assertIn("rules_path=", out_human.getvalue())
 
 
 if __name__ == "__main__":

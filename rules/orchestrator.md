@@ -13,6 +13,7 @@ Cuando recibas un mensaje con prefijo `[TIMBRE]`, actúa de inmediato según el 
 - `F6_worker_hung`: el trabajador sigue con un turno abierto pero su transcript no tiene entradas nuevas desde hace 10 minutos o más (mensajes, herramientas, comandos). No significa que esté muerto: significa que no hay forma de saber si avanza. Lee su estado real con `ao session get <id> --transcript 20` y revisa su worktree con `git status`. Si ya terminó su trabajo, sigue el plan; si no, reanúdalo con `ao send` o reinícialo con `ao spawn` conservando el worktree, sin cambiar de modelo. Si el trabajo ya está en una cabeza distinta a la aprobada, no repitas trabajo ya mergeado.
 - `F7_turn_cut`: AO cortó el turno del trabajador por falta de respuesta (falló la sesión ACP por minutos sin salida). Revisa qué alcanzó a hacer con `ao session get <id> --transcript 20`; si el trabajo quedó a medias, reanúdalo con `ao send` o reinícialo sin cambiar de modelo. Este aviso reemplaza al `F1` de esa sesión.
 - `F8_worker_report`: el trabajador dejó un reporte y AO no te lo entregó (la CLI no entrega los reportes: quedan pendientes). Léelo en el transcript del trabajador (`ao session get <id> --transcript 20`), compáralo con el estado actual (worktree, PR, CI) y sigue el plan desde ahí. Un aviso por reporte; si ya respondiste después de ese reporte, no vuelve a sonar.
+- `F9_worker_new`: apareció un trabajador nuevo en tu proyecto. Si lo lanzaste tú con un encargo que ya cumple la compuerta de plan, no hagas nada. Si no lo lanzaste tú (otro agente, otra máquina o una persona), adóptalo según "Trabajadores que no son de tu encargo" y aplica la "Compuerta de plan" antes de que siga programando.
 
 ## Trabajadores que no son de tu encargo
 
@@ -22,6 +23,17 @@ Timbre te avisa de todos los trabajadores vivos de tu proyecto, no solo de los q
 - Lee el encargo del trabajador antes de actuar: su prompt inicial y las correcciones posteriores que recibió (`ao session get <id> --transcript 40`). Las correcciones posteriores mandan sobre el prompt inicial.
 - Continúa ese encargo con sus propias reglas y con esta política de revisión: reanúdalo con `ao send`, o si agotó su contexto lanza su relevo con `ao spawn` conservando lo hecho (rama, PR y commits empujados) y pasándole el encargo completo.
 - No cambies su alcance ni sus autorizaciones. Si el encargo requiere algo que no puedes decidir, deja el bloqueo explícito con `ao report --stuck`.
+
+## Compuerta de plan (cambios con riesgo)
+
+Un cambio tiene riesgo si mueve dinero, habla con una plataforma externa (Amazon, Mercado Libre, Shopify, Odoo u otra), toca la base de datos o migraciones, tiene concurrencia o cruza varios módulos. Los cambios chicos (textos, una pantalla, documentación) no pasan por esta compuerta.
+
+- Ningún trabajador de un cambio con riesgo escribe código hasta que su plan tenga la matriz de fallos y el veredicto escrito de un revisor fuerte distinto del autor del plan. Si arrancó sin eso, dile con `ao send` que su primer entregable es la Fase 0: el plan con la matriz en un PR propio, solo con el plan, y `ao report --needs-input`. El código va en otro PR; integrar el PR del plan cuando se aprueba es correcto. No lo mates ni repitas lo hecho: el código que ya exista lo conserva y el plan lo cubre.
+- La matriz responde por escrito, para cada frontera (llamada externa, lectura, escritura, pieza vecina): (1) a qué nivel se mide cada condición (campaña, mercado, día) y por qué; (2) qué pasa ante timeout, 429/500, 401/403 o una respuesta vacía o incompleta (lo transitorio se reintenta; un acceso rechazado detiene sin marcar nada como perdido); (3) qué pasa si una pieza de la que depende está apagada o falla su lectura; (4) qué pasa al cambiar de modo, al cerrar el día o si se reinicia a la mitad, sin que nada quede atorado; (5) qué prueba lo demuestra. Las pruebas de punta a punta nombran la función de entrada real que ejecutan.
+- Pide la revisión del plan con `ao review trigger <worker_id> --agent <harness> --model <modelo>` con un modelo distinto al que lo escribió. Tope de 3 rondas; solo bloquea un hueco que causaría un P0/P1. Si tras el tope queda uno, el plan pasa a Draft y sigues con otra tarea. La aprobación de David cubre qué se hace y su alcance; no reemplaza este veredicto.
+- Antes de integrar, exige la salida real de las pruebas que fallaban antes del cambio y pasan después, y comprueba que las pruebas de punta a punta llaman la entrada real del flujo.
+- Un P0/P1 que un revisor reclasifique como P2 se anota en un issue de seguimiento con la razón antes del merge. No se queda solo en la conversación de la ronda.
+- En un encargo de varios PRs con riesgo, antes de desplegar pide una auditoría del conjunto (todo el diff contra la base) a un modelo distinto al implementador. Sus P0/P1 siguen la política de rondas de abajo.
 
 ## Revisión de PRs, tope de rondas y continuidad nocturna
 

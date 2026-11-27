@@ -511,6 +511,15 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             projects=projects,
             sessions=(
                 _session("proj-hold-1", "proj-hold", role="orchestrator", last_activity_at=t0),
+                _session(
+                    "proj-hold-2",
+                    "proj-hold",
+                    role="worker",
+                    status="pr_open",
+                    activity="active",
+                    last_activity_at=t0,
+                    pr_numbers=(40,),
+                ),
             ),
             open_prs=(PrSnapshot("proj-hold", 40, "OPEN", "sha40", "pending", t0),),
         )
@@ -1129,6 +1138,14 @@ class TestHechoSerializationAndDetectCli(unittest.TestCase):
             projects=projects,
             sessions=(
                 _session("orbit-temporada-01-8", "orbit-temporada-01", role="orchestrator", last_activity_at=t0),
+                _session(
+                    "orbit-temporada-01-11",
+                    "orbit-temporada-01",
+                    role="worker",
+                    activity="active",
+                    last_activity_at=t0,
+                    pr_numbers=(712,),
+                ),
             ),
             open_prs=(PrSnapshot("orbit-temporada-01", 712, "OPEN", sha, "pending", t0),),
         )
@@ -1887,6 +1904,67 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
         hecho = detect(None, self._foto("2026-11-24T17:45:01Z", reports=reports))[0]
         notice = f"[TIMBRE] {hecho.kind} ({hecho.project_id}): {hecho.summary}"
         self.assertLessEqual(len(notice), 400)
+
+class TestTheWorkerNobodyAnnounced(unittest.TestCase):
+    t0 = _ts("2026-11-26T20:00:00Z")
+
+    def _foto(self, seconds: int, *sessions: SessionSnapshot) -> Foto:
+        return _make_foto(
+            self.t0 + timedelta(seconds=seconds),
+            projects=(ProjectInfo(id="orbit", github_repo=None),),
+            sessions=sessions,
+        )
+
+    def _orch(self, session_id: str = "orbit-1") -> SessionSnapshot:
+        return _session(session_id, "orbit", role="orchestrator", last_activity_at=self.t0)
+
+    def _worker(self, session_id: str, *, is_terminated: bool = False) -> SessionSnapshot:
+        return _session(
+            session_id,
+            "orbit",
+            activity="active",
+            is_terminated=is_terminated,
+            last_activity_at=self.t0 + timedelta(seconds=30),
+        )
+
+    def test_a_worker_that_appears_wakes_its_coordinator_once(self) -> None:
+        prev = self._foto(0, self._orch(), self._worker("orbit-2"))
+        curr = self._foto(60, self._orch(), self._worker("orbit-2"), self._worker("orbit-3"))
+
+        hechos = detect(prev, curr)
+
+        self.assertEqual([h.kind for h in hechos], ["F9_worker_new"])
+        self.assertEqual(hechos[0].session_id, "orbit-3")
+        self.assertEqual(hechos[0].orchestrator_id, "orbit-1")
+        self.assertEqual(hechos[0].target, "orchestrator")
+        self.assertIn("ao session get orbit-3 --transcript 40", hechos[0].summary)
+        self.assertIn("Compuerta de plan", hechos[0].summary)
+
+        later = self._foto(120, self._orch(), self._worker("orbit-2"), self._worker("orbit-3"))
+        self.assertEqual(detect(curr, later), ())
+
+    def test_without_a_previous_foto_no_worker_counts_as_new(self) -> None:
+        curr = self._foto(60, self._orch(), self._worker("orbit-2"), self._worker("orbit-3"))
+        self.assertEqual(detect(None, curr), ())
+
+    def test_a_new_coordinator_or_a_dead_worker_is_not_announced(self) -> None:
+        prev = self._foto(0, self._orch())
+        curr = self._foto(
+            60,
+            self._orch(),
+            self._orch("orbit-9"),
+            self._worker("orbit-4", is_terminated=True),
+        )
+        self.assertEqual(detect(prev, curr), ())
+
+    def test_the_notice_keeps_its_action_whole_under_the_cap(self) -> None:
+        long_id = "goncloud-orbit-temporada-invierno-" + "x" * 30
+        prev = self._foto(0, self._orch())
+        curr = self._foto(60, self._orch(), self._worker(long_id))
+        (hecho,) = detect(prev, curr)
+        message = f"[TIMBRE] {hecho.kind} (orbit): {hecho.summary}"
+        self.assertLessEqual(len(message), 400)
+        self.assertTrue(message.endswith("antes de que siga programando."))
 
 
 if __name__ == "__main__":

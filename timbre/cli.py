@@ -328,6 +328,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Preview the exact set-config argv without applying changes.",
     )
     rules_sync.add_argument(
+        "--notify-live",
+        action="store_true",
+        default=False,
+        help="Tell live coordinators to reread their rules even if AO was already in sync.",
+    )
+    rules_sync.add_argument(
+        "--state-dir",
+        default=None,
+        help="Directory where reglas/<project>-coordinador.md is written for live coordinators.",
+    )
+    rules_sync.add_argument(
         "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
     )
 
@@ -684,6 +695,11 @@ def _format_rules_sync_human(result: RulesSyncResult) -> str:
     ]
     if result.argv:
         lines.append(f"argv={format_cmdline(list(result.argv))}")
+    if result.rules_path is not None:
+        lines.append(f"rules_path={result.rules_path}")
+    if result.notified_sessions:
+        lines.append(f"notified={','.join(result.notified_sessions)}")
+    lines.extend(f"notify_error={error}" for error in result.notify_errors)
     return "\n".join(lines)
 
 
@@ -743,6 +759,8 @@ def _handle_rules(
                 rules_dir=rules_dir,
                 replace_all=args.replace,
                 dry_run=args.dry_run,
+                notify_live=args.notify_live,
+                state_dir=Path(args.state_dir) if args.state_dir is not None else None,
                 runner=runner,
                 ao_bin=ao_bin,
             )
