@@ -94,7 +94,7 @@ def cmd_detail(result: CmdResult) -> str:
 
 def parse_json(raw: str) -> tuple[Any, str | None]:
     try:
-        return json.loads(raw.lstrip("﻿")), None
+        return json.loads(raw.lstrip("\ufeff")), None
     except json.JSONDecodeError as exc:
         return None, f"malformed JSON: {exc}"
 

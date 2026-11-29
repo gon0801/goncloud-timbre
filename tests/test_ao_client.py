@@ -160,6 +160,30 @@ class TestAoClient(unittest.TestCase):
         assert isinstance(broken, AoError)
         self.assertEqual((broken.fault, broken.detail[:15]), (AoFault.CONTRACT, "malformed JSON:"))
 
+    def test_a_json_answer_with_a_byte_order_mark_still_decodes(self) -> None:
+        world = _world()
+        client = AoClient(world, "ao", 10.0)
+        world.responses[("ao", "project", "ls", "--json")] = CmdResult(
+            0, "\ufeff" + '{"projects": [{"id": "proj-1"}]}', ""
+        )
+        self.assertEqual(client.read("ao project ls --json"), {"projects": [{"id": "proj-1"}]})
+
+    def test_every_read_that_needs_an_object_reports_a_non_object_as_contract(self) -> None:
+        commands = (
+            ("ao", "status", "--json"),
+            ("ao", "project", "ls", "--json"),
+            ("ao", "project", "get", "proj-1", "--json"),
+            ("ao", "session", "ls", "-a", "--include-terminated", "--json"),
+            ("ao", "review", "ls", "sess-2", "--json"),
+        )
+        for command in commands:
+            with self.subTest(command=" ".join(command)):
+                world = _world()
+                world.responses[command] = CmdResult(0, "[]", "")
+                outcome = read_foto(machine="machine-test", runner=world, ao_bin="ao",
+                                    gh_bin="gh", now=lambda: AT)
+                self.assertIsInstance(outcome, CliContractError)
+
     def test_the_version_is_read_once_with_the_semver_of_the_reader(self) -> None:
         world = _world()
         world.responses[("ao", "--version")] = CmdResult(
