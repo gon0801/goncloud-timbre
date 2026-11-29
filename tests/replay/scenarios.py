@@ -82,6 +82,10 @@ class _Generator:
         self.ops: list[dict[str, Any]] = []
         self.cli: list[list[str]] = []
         self.next_step_ops: list[dict[str, Any]] = []
+        # Multi-step episodes: callables run on a later step, on sessions random events skip.
+        self.scripts: dict[int, list[Callable[[], None]]] = {}
+        self.scripted: set[str] = set()
+        self.step_index = 0
 
     # -- helpers -----------------------------------------------------------------
 
@@ -101,7 +105,8 @@ class _Generator:
         return [
             sid
             for sid, s in self.sessions.items()
-            if s["live"] and s["role"] == role and (project is None or s["project"] == project)
+            if s["live"] and s["role"] == role and sid not in self.scripted
+            and (project is None or s["project"] == project)
         ]
 
     def pick(self, items: list[Any]) -> Any:
@@ -246,6 +251,42 @@ class _Generator:
                    "requested": self.ago(70), "started": self.ago(70),
                    "completed": self.ago(20), "error": error}, kind)
         self.features.add("quota_orchestrator")
+        return True
+
+    def ev_cut_while_busy(self) -> bool:
+        """The 2026-11-24 case: AO cuts a turn while the coordinator is busy, the
+        worker's window scrolls past the cut (or the worker ends), and only the
+        remembered cut can still tell the coordinator once it is free."""
+        workers = [w for w in self.live("worker") if self.sessions[w]["running"]]
+        sid = self.pick(workers)
+        orch = self.projects[self.sessions[sid]["project"]]["orch"] if sid else None
+        if sid is None or orch is None or orch in self.scripted or self.sessions[orch]["running"]:
+            return False
+        if not self.sessions[orch]["live"]:
+            return False
+        self.start(orch, seconds_ago=50)
+        self.finish(sid, "failed", seconds_ago=40, error=CUT_ERROR, activity="active")
+        self.start(sid, seconds_ago=35)
+        self.scripted |= {sid, orch}
+        terminate = self.rng.random() < 0.3
+
+        def scroll() -> None:
+            if terminate:
+                self.emit({"op": "terminate", "session": sid, "status": "exited", "at": self.ago(20)})
+                self.sessions[sid]["live"] = False
+                self.sessions[sid]["running"] = None
+            else:
+                self.finish(sid, "completed", seconds_ago=30, error=None, activity="idle")
+                self.start(sid, seconds_ago=20)
+
+        def free() -> None:
+            if self.sessions[orch]["live"] and self.sessions[orch]["running"]:
+                self.finish(orch, "completed", seconds_ago=10, error=None, activity="idle")
+            self.scripted -= {sid, orch}
+
+        self.scripts.setdefault(self.step_index + 1, []).append(scroll)
+        self.scripts.setdefault(self.step_index + 2, []).append(free)
+        self.features.add("cut_while_busy")
         return True
 
     def ev_other_failure(self) -> bool:
@@ -502,7 +543,7 @@ class _Generator:
     def events(self) -> list[tuple[Callable[[], bool], int]]:
         menu: list[tuple[Callable[[], bool], int]] = [
             (self.ev_worker_finish, 10), (self.ev_worker_start, 8), (self.ev_worker_progress, 7),
-            (self.ev_worker_cut, 5), (self.ev_quota, 4), (self.ev_other_failure, 1),
+            (self.ev_worker_cut, 5), (self.ev_cut_while_busy, 3), (self.ev_quota, 4), (self.ev_other_failure, 1),
             (self.ev_new_worker, 4), (self.ev_terminate_worker, 3), (self.ev_orch_respond, 25),
             (self.ev_orch_busy, 4), (self.ev_orch_waiting, 2), (self.ev_orch_terminate, 2),
             (self.ev_new_orch, 5), (self.ev_pr_open, 6), (self.ev_pr_change, 7), (self.ev_review, 10),
@@ -522,6 +563,8 @@ class _Generator:
             self.setup()
         else:
             self.advance_clock()
+            for script in self.scripts.pop(self.step_index, []):
+                script()
             menu = self.events()
             for _ in range(self.rng.choice([0, 1, 1, 2, 2, 3])):
                 funcs, weights = zip(*menu)
@@ -535,6 +578,7 @@ class _Generator:
             elif roll < 0.14 and len(self.projects) > 1:
                 tick["only"] = [self.pick(sorted(self.projects))]
                 self.features.add("only_project")
+        self.step_index += 1
         return {"at": _iso(self.now), "ops": self.ops, "cli": self.cli, "tick": tick}
 
 

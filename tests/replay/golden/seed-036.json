@@ -1,19 +1,19 @@
 {
 "seed": 36,
 "base": "c46fabe",
-"scenario": "ff04bb8de472090569f549baf2a34d9992ba97709775134fbba077a3963d49a8",
+"scenario": "f28d98ad1e68b418d47ef6186058d4d4df425899eb801575b4a0575b1b2ab5dd",
 "ticks": [
 {"at": "2026-11-20T13:36:00Z", "hechos": 1, "sends": [["sess-1", "444b9bc84c5d0a4e723c8a26", "[TIMBRE] F1_worker_idle (proj-1): 391s sin actividad. Lee el último reporte: ao session get sess-2 --transcript 20. Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y reportar al acabar (no esperes sin turno). Si llegan reportes viejos, compáralos con el estado actual."]], "state": {"sent+": {"f1:proj-1:sess-2:2026-11-20T13:29:29Z": ["sent", "444b9bc84c5d0a4e723c8a26"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
 {"at": "2026-11-20T13:41:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 1},
-{"at": "2026-11-20T13:42:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 2},
-{"at": "2026-11-20T13:46:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 3},
-{"at": "2026-11-20T13:47:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 4},
-{"at": "2026-11-20T13:48:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "daemon_offline", "tick": 5},
-{"at": "2026-11-20T13:50:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 6},
-{"at": "2026-11-20T13:51:00Z", "hechos": 1, "sends": [["sess-1", "daa0882bf1c37774512c2c88", "[TIMBRE] F9_worker_new (proj-1): Trabajador nuevo; lee su encargo: ao session get sess-3 --transcript 40. Si lo lanzaste tú y ya cumple la Compuerta de plan, no hagas nada; si no, adóptalo y aplícale la Compuerta de plan antes de que siga programando."]], "state": {"sent+": {"f9:proj-1:sess-3": ["pending_send", "daa0882bf1c37774512c2c88"]}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
-{"at": "2026-11-20T13:52:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
-{"at": "2026-11-20T13:53:00Z", "hechos": 2, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 9},
-{"at": "2026-11-20T13:55:00Z", "hechos": 2, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
-{"at": "2026-11-20T13:56:00Z", "hechos": 2, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 11}
+{"at": "2026-11-20T13:42:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 2},
+{"at": "2026-11-20T13:43:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 3},
+{"at": "2026-11-20T13:44:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 4},
+{"at": "2026-11-20T13:45:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 5},
+{"at": "2026-11-20T13:46:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "daemon_offline", "tick": 6},
+{"at": "2026-11-20T13:48:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
+{"at": "2026-11-20T13:49:00Z", "hechos": 1, "sends": [["sess-1", "daa0882bf1c37774512c2c88", "[TIMBRE] F9_worker_new (proj-1): Trabajador nuevo; lee su encargo: ao session get sess-3 --transcript 40. Si lo lanzaste tú y ya cumple la Compuerta de plan, no hagas nada; si no, adóptalo y aplícale la Compuerta de plan antes de que siga programando."]], "state": {"sent+": {"f9:proj-1:sess-3": ["pending_send", "daa0882bf1c37774512c2c88"]}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
+{"at": "2026-11-20T13:50:00Z", "hechos": 1, "recovers": [["sess-1", "daa0882bf1c37774512c2c88"]], "state": {"sent+": {"f9:proj-1:sess-3": ["sent", "daa0882bf1c37774512c2c88"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 9},
+{"at": "2026-11-20T13:54:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 10},
+{"at": "2026-11-20T13:56:00Z", "dry_run": true, "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 11}
 ]
 }

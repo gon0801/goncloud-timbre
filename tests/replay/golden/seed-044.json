@@ -1,7 +1,7 @@
 {
 "seed": 44,
 "base": "c46fabe",
-"scenario": "02244ab7ae1b6cd4df922af9767f99dd4a8b0494474ea6192fe502a4e9d69b2d",
+"scenario": "f8a6b9be11391c3e71bf7201ffbe2855cddbe281a092e9b52910ac0a73e12a92",
 "ticks": [
 {"at": "2026-11-20T14:58:00Z", "hechos": 0, "status": "ok", "tick": 0},
 {"at": "2026-11-20T15:04:00Z", "hechos": 0, "status": "ok", "tick": 1},
@@ -10,14 +10,14 @@
 {"at": "2026-11-20T18:19:00Z", "hechos": 0, "status": "ok", "tick": 4},
 {"at": "2026-11-20T21:24:00Z", "hechos": 0, "status": "ok", "tick": 5},
 {"at": "2026-11-29T02:24:00Z", "hechos": 2, "sends": [["sess-1", "56df71efeeb3fafba0ca88a6", "[TIMBRE] F5_stalled_2h (proj-1): 2 h sin avance: revisa trabajadores y sigue el plan (sin movimiento desde 2026-11-20T21:23:58Z)"]], "state": {"sent+": {"f5:proj-1:2026-11-20T21:23:58Z:97": ["sent", null], "f5o:proj-1:2026-11-20T21:23:58Z:97": ["sent", "56df71efeeb3fafba0ca88a6"]}, "streak": {"proj-1": 1}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. Revisa Agent Orchestrator en machine-replay para ver si está detenido."], "tick": 6},
-{"at": "2026-11-29T02:25:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 7},
-{"at": "2026-11-29T02:26:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 8},
-{"at": "2026-11-29T02:27:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 9},
-{"at": "2026-11-29T02:28:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 10},
-{"at": "2026-11-29T02:29:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 11},
-{"at": "2026-11-29T02:30:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 12},
-{"at": "2026-11-29T02:34:00Z", "hechos": 1, "sends": [["sess-1", "35dee2a6082cbfa6309d7b2e", "[TIMBRE] F8_worker_report (proj-1): sess-2 dejó un reporte sin entregar (2026-11-29T02:29:51Z). Lee el último reporte: ao session get sess-2 --transcript 20. Compáralo con el estado actual y sigue el plan desde ahí."]], "state": {"sent+": {"f8:proj-1:sess-2:rpt-1": ["sent", "35dee2a6082cbfa6309d7b2e"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 13},
-{"at": "2026-11-29T05:40:00Z", "hechos": 3, "sends": [["sess-1", "562af7986322527631a14aa1", "[TIMBRE] F5_stalled_2h (proj-1): 2 h sin avance: revisa trabajadores y sigue el plan (sin movimiento desde 2026-11-29T02:33:56Z)"]], "state": {"queue": ["f5:proj-1:2026-11-29T02:33:56Z:0"], "sent+": {"f5o:proj-1:2026-11-29T02:33:56Z:0": ["sent", "562af7986322527631a14aa1"]}, "streak": {"proj-1": 2}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. Revisa Agent Orchestrator en machine-replay para ver si está detenido."], "tick": 14},
-{"at": "2026-11-29T05:41:00Z", "hechos": 3, "state": {"queue": ["f5:proj-1:2026-11-29T02:33:56Z:0"], "streak": {"proj-1": 2}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. Revisa Agent Orchestrator en machine-replay para ver si está detenido."], "tick": 15}
+{"at": "2026-11-29T02:25:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
+{"at": "2026-11-29T02:26:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
+{"at": "2026-11-29T02:27:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 9},
+{"at": "2026-11-29T02:28:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-29T02:29:00Z", "hechos": 1, "sends": [["sess-1", "35dee2a6082cbfa6309d7b2e", "[TIMBRE] F8_worker_report (proj-1): sess-2 dejó un reporte sin entregar (2026-11-29T02:28:51Z). Lee el último reporte: ao session get sess-2 --transcript 20. Compáralo con el estado actual y sigue el plan desde ahí."]], "state": {"sent+": {"f8:proj-1:sess-2:rpt-1": ["sent", "35dee2a6082cbfa6309d7b2e"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 11},
+{"at": "2026-11-29T02:33:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
+{"at": "2026-11-29T02:34:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 13},
+{"at": "2026-11-29T02:35:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 14},
+{"at": "2026-11-29T02:36:00Z", "dry": {"telegrams": ["Se acabó el saldo en proj-1 (Timbre en machine-replay).\nRecarga saldo; retomo solo cuando haya. No necesitas hacer nada más."]}, "dry_run": true, "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 15}
 ]
 }

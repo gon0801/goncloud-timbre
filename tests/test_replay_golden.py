@@ -38,7 +38,7 @@ RECORD_HINT = (
 
 # What the 50 seeds must exercise between them, so the net cannot thin out silently.
 REQUIRED_INPUTS = {
-    "cut", "balance", "quota_with_time", "quota_unknown", "send_fail", "send_lost",
+    "cut", "cut_while_busy", "balance", "quota_with_time", "quota_unknown", "send_fail", "send_lost",
     "telegram_fail", "silence_add", "silence_rm", "only_project", "dry_run",
     "jump_over_7_days", "daemon_offline", "gh_fail", "gh_flood", "orch_terminated",
     "waiting_input", "new_worker", "worker_terminated", "ci_done", "report_done",

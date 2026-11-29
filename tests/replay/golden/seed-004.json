@@ -1,21 +1,21 @@
 {
 "seed": 4,
 "base": "c46fabe",
-"scenario": "dfb05703be92624000963dfa267fe94e5945de9be01958441b0e3c5a3238b320",
+"scenario": "08a051c44aefd84dc255d07e9ec9d1eae2c1b8c05eea8123f56b0826aeb79492",
 "ticks": [
 {"at": "2026-11-20T12:01:00Z", "hechos": 1, "sends": [["sess-1", "5deeddfd328fcc4dec619112", "[TIMBRE] F6_worker_hung (proj-1): sess-2 lleva 1155s sin avance (última entrada 2026-11-20T11:41:45Z; último paso: message: paso 1). Lee el estado real: ao session get sess-2 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f6:proj-1:sess-2:2026-11-20T11:41:45Z": ["sent", "5deeddfd328fcc4dec619112"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
 {"at": "2026-11-20T12:02:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 1},
 {"at": "2026-11-20T12:03:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 2},
 {"at": "2026-11-20T12:05:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 3},
 {"at": "2026-11-20T12:06:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 4},
-{"at": "2026-11-20T12:07:00Z", "hechos": 0, "state": {"queue": ["quota_enter:proj-1:turn-2"], "quota": {"proj-1": {"kind": "quota_with_time", "next_check": "2026-11-20T12:39:00Z", "notice_pending": false, "probe_seq": 0, "resume_at": "2026-11-20T12:39:00Z", "source_turn_id": "turn-2"}}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó la cuota en proj-1 (Timbre en machine-replay).\nRetomo solo a las 05:39 Vancouver. No necesitas hacer nada."], "tick": 5},
-{"at": "2026-11-20T12:08:00Z", "hechos": 0, "state": {"queue": ["quota_enter:proj-1:turn-2"], "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó la cuota en proj-1 (Timbre en machine-replay).\nRetomo solo a las 05:39 Vancouver. No necesitas hacer nada."], "tick": 6},
-{"at": "2026-11-20T12:10:00Z", "dry_run": true, "hechos": 0, "state": {"queue": ["quota_enter:proj-1:turn-2"], "streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
-{"at": "2026-11-20T12:11:00Z", "hechos": 0, "state": {"queue": ["quota_enter:proj-1:turn-2"], "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó la cuota en proj-1 (Timbre en machine-replay).\nRetomo solo a las 05:39 Vancouver. No necesitas hacer nada."], "tick": 8},
-{"at": "2026-11-20T12:12:00Z", "hechos": 0, "state": {"queue": ["quota_enter:proj-1:turn-2"], "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó la cuota en proj-1 (Timbre en machine-replay).\nRetomo solo a las 05:39 Vancouver. No necesitas hacer nada."], "tick": 9},
-{"at": "2026-11-20T12:17:00Z", "hechos": 0, "state": {"queue": ["quota_enter:proj-1:turn-2"], "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó la cuota en proj-1 (Timbre en machine-replay).\nRetomo solo a las 05:39 Vancouver. No necesitas hacer nada."], "tick": 10},
-{"at": "2026-11-20T12:18:00Z", "hechos": 0, "state": {"queue": ["quota_enter:proj-1:turn-2"], "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó la cuota en proj-1 (Timbre en machine-replay).\nRetomo solo a las 05:39 Vancouver. No necesitas hacer nada."], "tick": 11},
-{"at": "2026-11-20T12:19:00Z", "hechos": 0, "state": {"queue": ["quota_enter:proj-1:turn-2"], "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó la cuota en proj-1 (Timbre en machine-replay).\nRetomo solo a las 05:39 Vancouver. No necesitas hacer nada."], "tick": 12},
-{"at": "2026-11-20T12:20:00Z", "hechos": 0, "state": {"queue": ["quota_enter:proj-1:turn-2"], "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó la cuota en proj-1 (Timbre en machine-replay).\nRetomo solo a las 05:39 Vancouver. No necesitas hacer nada."], "tick": 13}
+{"at": "2026-11-20T12:07:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 5},
+{"at": "2026-11-20T12:08:00Z", "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 6},
+{"at": "2026-11-20T12:12:00Z", "dry": {"sends": [["sess-1", "21915d18b8dfe0130d887cda", "[TIMBRE] F7_turn_cut (proj-1): AO cortó el turno de sess-2 por falta de respuesta (falló 2026-11-20T12:06:20Z). Revisa qué alcanzó a hacer: ao session get sess-2 --transcript 20. Si el trabajo quedó a medias, reanúdalo con ao send o reinícialo sin cambiar de modelo."]]}, "dry_run": true, "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 7},
+{"at": "2026-11-20T14:57:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
+{"at": "2026-11-20T15:02:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 9},
+{"at": "2026-11-20T15:03:00Z", "dry_run": true, "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-20T15:09:00Z", "hechos": 1, "sends": [["sess-1", "e7ec9f6e7d5daaef7de0bf89", "[TIMBRE] F8_worker_report (proj-1): sess-2 dejó un reporte sin entregar (2026-11-20T15:08:37Z). Lee el último reporte: ao session get sess-2 --transcript 20. Compáralo con el estado actual y sigue el plan desde ahí."]], "state": {"sent+": {"f8:proj-1:sess-2:rpt-3": ["sent", "e7ec9f6e7d5daaef7de0bf89"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 11},
+{"at": "2026-11-20T15:10:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 12},
+{"at": "2026-11-20T15:11:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 13}
 ]
 }
