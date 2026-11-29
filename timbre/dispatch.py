@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -12,6 +12,7 @@ from pathlib import Path
 import socket
 from typing import Any, Literal
 
+from timbre import keys as timbre_keys
 from timbre.detector import detect_with_held, f9_fact_key
 from timbre.guard import (
     _REMOTE_TG_SCRIPT,
@@ -35,8 +36,10 @@ from timbre.models import (
     FactTarget,
     Foto,
     FotoOk,
+    GapScope,
     Hecho,
     PrSnapshot,
+    ReadGap,
     SessionSnapshot,
     TurnSnapshot,
     format_utc_timestamp,
@@ -452,8 +455,32 @@ class TickConfig:
     idle_seconds: int = 120
     stall_seconds: int = 600
     cut_fresh_seconds: int = 900
-    only_projects: frozenset[str] | None = None
+    # The projects this tick may act on; `None` is all of them. After the read,
+    # `run_tick` narrows it to the projects read whole (`_ProcessedProjects`).
+    only_projects: Container[str] | None = None
     dry_run: bool = False
+
+
+# A project left unread this long, for any reason, sounds once per episode (plan §3.4).
+UNREADABLE_ALERT_SECONDS = 600
+
+
+@dataclass(frozen=True, slots=True)
+class _ProcessedProjects:
+    """`--only-project` ∩ the projects read whole: the projects this tick acts on.
+
+    A project with a `PROJECT` gap is handled exactly like one outside
+    `--only-project`: no facts, its quota and wakes untouched, its queued alerts
+    waiting, its memory frozen.
+    """
+
+    only: Container[str] | None
+    unread: frozenset[str]
+
+    def __contains__(self, project_id: object) -> bool:
+        if project_id in self.unread:
+            return False
+        return self.only is None or project_id in self.only
 
 
 @dataclass(frozen=True, slots=True)
@@ -1089,6 +1116,8 @@ def _merge_last_foto(
             return True
         return pid in failed_project_ids
 
+    unread_known = curr_foto.unreadable_session_ids() - {s.id for s in curr_foto.sessions}
+
     prev_prs_by_key: dict[tuple[str, int], PrSnapshot] = {
         (pr.project_id, pr.number): pr for pr in prev_foto.open_prs
     }
@@ -1124,18 +1153,22 @@ def _merge_last_foto(
         captured_at=curr_foto.captured_at,
         projects=curr_foto.projects,
         # A new worker whose F9 notice has not gone out stays out of the Foto, so
-        # the next tick still sees it as new instead of losing the notice.
+        # the next tick still sees it as new instead of losing the notice. A known
+        # session whose item could not be read this tick stays known, so reading it
+        # again is not a new worker.
         sessions=tuple(
             session
             for session in curr_foto.sessions
             if session.id not in unannounced_worker_ids
-        ),
+        )
+        + tuple(session for session in prev_foto.sessions if session.id in unread_known),
         reviews=curr_foto.reviews,
         open_prs=tuple(merged_prs),
         gh_errors=curr_foto.gh_errors,
         failed_gh_repos=curr_foto.failed_gh_repos,
         pending_reports=curr_foto.pending_reports,
         reports_error=curr_foto.reports_error,
+        gaps=curr_foto.gaps,
     )
 
 
@@ -1489,6 +1522,195 @@ def _remember_cuts(
     return tuple([*kept, *replayed])
 
 
+_GAP_REASONS: dict[str, str] = {
+    "transient": "Agent Orchestrator tardó demasiado en responder",
+    "missing": "una sesión desapareció mientras Timbre la leía",
+    "rejected": "Agent Orchestrator rechazó la lectura por permisos",
+    "contract": "Agent Orchestrator devolvió una respuesta que Timbre no entiende",
+}
+
+
+def _gap_drift_text(gap: ReadGap, machine: str, ao_version: str) -> str:
+    friendly = _friendly_machine_name(machine)
+    project = gap.project_ids[0] if gap.project_ids else None
+    if gap.scope is GapScope.PROJECT:
+        outcome = "Timbre dejó ese proyecto sin revisar y siguió con los demás proyectos."
+    else:
+        outcome = "Timbre ignoró esa sesión y siguió con los demás proyectos."
+    return (
+        f"Timbre en {friendly}.\n"
+        f"Contrato roto con Agent Orchestrator {ao_version}: devolvió una respuesta "
+        "que Timbre no entiende.\n"
+        f"Proyecto: {project or 'sin determinar'}. "
+        f"Sesión: {gap.session_id or 'sin determinar'}.\n"
+        f"{outcome} No hace falta que hagas nada si pasa una sola vez; si se repite, "
+        f"revisa la versión de Agent Orchestrator en {friendly}."
+    )
+
+
+def _alert_read_gaps(
+    *,
+    state: TimbreState,
+    state_path: Path,
+    notifier: Notifier,
+    foto: Foto,
+    config: TickConfig,
+    record_event: Callable[[dict[str, Any]], None],
+) -> None:
+    """Record every gap; a broken contract sounds once per machine, AO version and template.
+
+    TRANSIENT, MISSING and REJECTED gaps never sound here: the next tick reads again,
+    and a project that stays unread sounds through `_alert_unreadable_projects`.
+    """
+    ts = format_utc_timestamp(foto.captured_at)
+    announced: set[str] = set()
+    for gap in foto.gaps:
+        event: dict[str, Any] = {
+            "ts": ts,
+            "event": "read_gap",
+            "scope": gap.scope.value,
+            "project_ids": list(gap.project_ids),
+            "session_id": gap.session_id,
+            "command": gap.command,
+            "fault": gap.fault,
+            "detail": gap.detail,
+        }
+        if gap.fault == "contract":
+            drift_key = timbre_keys.drift(foto.machine, foto.ao_version, gap.command)
+            prior = state.sent_keys.get(drift_key)
+            notified = False
+            if not (
+                drift_key in announced
+                or (prior and prior.get("status") == "sent")
+                or _has_pending_alert(state, drift_key)
+            ):
+                text = _gap_drift_text(gap, foto.machine, foto.ao_version)
+                if config.dry_run:
+                    record_event(
+                        {
+                            "ts": ts,
+                            "event": "dry_run_notify_david",
+                            "fact_key": drift_key,
+                            "kind": "cli_contract_error",
+                            "text": text,
+                        }
+                    )
+                else:
+                    notified = _send_or_queue_david(
+                        state=state,
+                        state_path=state_path,
+                        notifier=notifier,
+                        fact_key=drift_key,
+                        text=text,
+                        now_dt=foto.captured_at,
+                        kind="cli_contract_error",
+                        project_id=None,
+                    ).ok
+            announced.add(drift_key)
+            event.update({"drift_key": drift_key, "notified": notified})
+        record_event(event)
+
+
+def _unreadable_text(project_id: str, gap: ReadGap, since: datetime, machine: str) -> str:
+    friendly = _friendly_machine_name(machine)
+    session = f" Sesión: {gap.session_id}." if gap.session_id else ""
+    reason = _GAP_REASONS.get(gap.fault, "Timbre no pudo leerlo")
+    return (
+        f"Timbre en {friendly}, proyecto {project_id}.\n"
+        f"Timbre no puede revisar este proyecto desde las {since.strftime('%H:%M')} UTC; "
+        "los demás proyectos siguen revisándose.\n"
+        f"Motivo: {reason}.{session}\n"
+        f"Si sigue así, revisa Agent Orchestrator en {friendly}."
+    )
+
+
+def _alert_unreadable_projects(
+    *,
+    state: TimbreState,
+    state_path: Path,
+    notifier: Notifier,
+    foto: Foto,
+    config: TickConfig,
+    silence: SilenceStore,
+    record_event: Callable[[dict[str, Any]], None],
+) -> None:
+    """Keep `unreadable_since` per project and sound once per episode after 10 minutes.
+
+    Any `PROJECT` gap counts, a broken contract too: the drift alert is keyed without
+    the project, so a second project in a drift already reported would otherwise stay
+    unread with no alert at all (plan §3.4, P1-1). Only projects inside
+    `--only-project` are tracked; the episode ends on the first tick read whole.
+    """
+    unread = foto.unread_projects()
+    ts = format_utc_timestamp(foto.captured_at)
+
+    def in_scope(pid: str) -> bool:
+        return config.only_projects is None or pid in config.only_projects
+
+    if not config.dry_run:
+        for pid in list(state.unreadable_since):
+            if pid not in unread and in_scope(pid):
+                del state.unreadable_since[pid]
+
+    first_gap: dict[str, ReadGap] = {}
+    for gap in foto.gaps:
+        if gap.scope is GapScope.PROJECT:
+            for pid in gap.project_ids:
+                first_gap.setdefault(pid, gap)
+
+    for pid in sorted(unread):
+        if not in_scope(pid):
+            continue
+        since_raw = state.unreadable_since.get(pid)
+        try:
+            since = parse_utc_timestamp(since_raw) if since_raw else None
+        except ValueError:
+            since = None
+        if since is None:
+            since = foto.captured_at
+            if not config.dry_run:
+                state.unreadable_since[pid] = ts
+        if (foto.captured_at - since).total_seconds() < UNREADABLE_ALERT_SECONDS:
+            continue
+        key = timbre_keys.unreadable(foto.machine, pid, since)
+        prior = state.sent_keys.get(key)
+        if (prior and prior.get("status") == "sent") or _has_pending_alert(state, key):
+            continue
+        if silence.is_silenced(pid):
+            record_event(
+                {"ts": ts, "event": "suppressed_silenced", "project_id": pid,
+                 "kind": "project_unreadable", "fact_key": key}
+            )
+            continue
+        text = _unreadable_text(pid, first_gap[pid], since, foto.machine)
+        if config.dry_run:
+            record_event(
+                {"ts": ts, "event": "dry_run_notify_david", "project_id": pid,
+                 "kind": "project_unreadable", "fact_key": key, "text": text}
+            )
+            continue
+        res = _send_or_queue_david(
+            state=state,
+            state_path=state_path,
+            notifier=notifier,
+            fact_key=key,
+            text=text,
+            now_dt=foto.captured_at,
+            kind="project_unreadable",
+            project_id=pid,
+        )
+        event: dict[str, Any] = {
+            "ts": ts,
+            "event": "notified_david" if res.ok else "notify_david_failed",
+            "project_id": pid,
+            "kind": "project_unreadable",
+            "fact_key": key,
+        }
+        if not res.ok:
+            event["detail"] = res.detail
+        record_event(event)
+
+
 def run_tick(
     *,
     state_dir: Path,
@@ -1638,7 +1860,9 @@ def run_tick(
             )
 
         if isinstance(outcome, CliContractError):
-            drift_key = f"cli_drift:{resolved_machine}:{outcome.ao_version}:{outcome.command}"
+            # Every contract error that stops the read comes from a global command,
+            # whose template is the command itself: the key is the one it always was.
+            drift_key = timbre_keys.drift(resolved_machine, outcome.ao_version, outcome.command)
             prior = state.sent_keys.get(drift_key)
             notified = False
             friendly_machine = _friendly_machine_name(resolved_machine)
@@ -1703,6 +1927,31 @@ def run_tick(
         captured_at = curr_foto.captured_at
         captured_str = format_utc_timestamp(captured_at)
         state.cleanup(captured_at)
+
+        _alert_read_gaps(
+            state=state,
+            state_path=state_path,
+            notifier=active_notifier,
+            foto=curr_foto,
+            config=config,
+            record_event=record_event,
+        )
+        _alert_unreadable_projects(
+            state=state,
+            state_path=state_path,
+            notifier=active_notifier,
+            foto=curr_foto,
+            config=config,
+            silence=silence,
+            record_event=record_event,
+        )
+        if curr_foto.unread_projects():
+            # From here on the tick acts only on the projects read whole, by the same
+            # path `--only-project` takes (plan §3.4).
+            config = replace(
+                config,
+                only_projects=_ProcessedProjects(config.only_projects, curr_foto.unread_projects()),
+            )
 
         if curr_foto.reports_error:
             # A read that fails leaves F8 blind. Say it instead of pretending the

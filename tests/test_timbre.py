@@ -4164,13 +4164,30 @@ class TestDispatchFlows(unittest.TestCase):
                 gh_bin="gh",
                 now=lambda: t0,
             )
-            self.assertEqual(report.status, "cli_contract_error")
-            self.assertEqual(len(notifier.messages), 1)
-            message = notifier.messages[0]
-            self.assertIn("Contrato roto", message)
-            self.assertIn("Proyecto: proj-a", message)
-            self.assertIn("Sesión: w-a", message)
-            self.assertNotIn("Neon", message)
+            # Rewritten in PR2 (B1, B2): the broken turn leaves proj-a unread and the tick
+            # ends `ok`; the alert still names machine, project and session, and says
+            # that Timbre went on with the other projects instead of "this cycle stopped".
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(
+                notifier.messages,
+                [
+                    "Timbre en Gon-PC.\n"
+                    "Contrato roto con Agent Orchestrator 0.14.0: devolvió una respuesta que "
+                    "Timbre no entiende.\n"
+                    "Proyecto: proj-a. Sesión: w-a.\n"
+                    "Timbre dejó ese proyecto sin revisar y siguió con los demás proyectos. "
+                    "No hace falta que hagas nada si pasa una sola vez; si se repite, revisa la "
+                    "versión de Agent Orchestrator en Gon-PC."
+                ],
+            )
+            state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                state["sent_keys"][
+                    "cli_drift:Gon-PC:0.14.0:ao session get <session> --transcript 60 --cap 400 --json"
+                ]["status"],
+                "sent",
+            )
+            self.assertEqual(state["unreadable_since"], {"proj-a": "2026-11-23T20:30:00Z"})
 
 
     def test_ci_done_waits_for_a_waiting_orchestrator_and_sounds_on_resume(self) -> None:

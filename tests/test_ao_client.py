@@ -9,8 +9,8 @@ import tempfile
 import unittest
 
 from timbre import CmdResult, read_foto
-from timbre.ao import AoClient, AoError, AoFault, as_stop, classify
-from timbre.models import CliContractError, DaemonOffline
+from timbre.ao import TRANSIENT_ITEM_LIMIT, AoClient, AoError, AoFault, as_stop, classify
+from timbre.models import CliContractError, DaemonOffline, FotoOk, GapScope, ReadGap
 from timbre.rules import check_project_rules, sync_project_rules
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -49,7 +49,19 @@ class TestOneClassification(unittest.TestCase):
     def test_every_caller_sees_a_timeout_as_transient(self) -> None:
         stderr = "command timed out after 10.0s: ao project get proj-1 --json"
         self.assertIs(classify(CmdResult(124, "", stderr), item_scoped=True), AoFault.TRANSIENT)
-        for name, call in _callers():
+        # The tick's read keeps going without that project (PR2, plan §5 change 2):
+        # the timeout is a TRANSIENT gap, no longer the whole tick offline.
+        world = _world()
+        world.faults.append(WorldFault(prefix=["project", "get"], returncode=124, stderr=stderr))
+        outcome = _callers()[0][1](world)
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(
+            outcome.foto.gaps,
+            (ReadGap(GapScope.PROJECT, "ao project get <project> --json", "transient", stderr,
+                     ("proj-1",)),),
+        )
+        for name, call in _callers()[1:]:
             with self.subTest(caller=name):
                 world = _world()
                 world.faults.append(WorldFault(prefix=["project", "get"], returncode=124, stderr=stderr))
@@ -92,7 +104,12 @@ class TestOneClassification(unittest.TestCase):
             (1, "", "401 Unauthorized", False, AoFault.REJECTED),
             (1, "", "permission denied for project proj-1", False, AoFault.REJECTED),
             (1, "", "Error: unknown flag: --cap", True, AoFault.CONTRACT),
-            (1, "", "HTTP 502: Bad Gateway", False, AoFault.CONTRACT),
+            # PR2: 429/5xx/"database is locked" are TRANSIENT, read from the text.
+            (1, "", "HTTP 502: Bad Gateway", False, AoFault.TRANSIENT),
+            (1, "", "HTTP/1.1 503 Service Unavailable", True, AoFault.TRANSIENT),
+            (1, "", "Error: 429 Too Many Requests", True, AoFault.TRANSIENT),
+            (1, "", "sqlite: database is locked", False, AoFault.TRANSIENT),
+            (1, "", "invalid field in sess-512", True, AoFault.CONTRACT),
             (2, "", "", False, AoFault.CONTRACT),
         ]
         for rc, out, err, item_scoped, fault in rows:
@@ -120,6 +137,10 @@ class TestOneClassification(unittest.TestCase):
                     CliContractError(ao_version="0.15.3", command="ao review ls sess-2 --json",
                                      detail="boom", project_id="proj-1", session_id="sess-2"),
                 )
+        # A 401/403 on a global read marks nothing, as with AO down (plan §6.1(2)).
+        rejected = AoError(AoFault.REJECTED, "ao status --json", "HTTP 401", "ao status --json")
+        self.assertEqual(as_stop(rejected, version), DaemonOffline(reason="HTTP 401"))
+        self.assertEqual(asked, ["version"] * 3)
 
 
 class TestAoClient(unittest.TestCase):
@@ -134,14 +155,19 @@ class TestAoClient(unittest.TestCase):
                     "ao review ls sess-2 --json"),
         )
 
+        # PR2: in the tick's read the broken contract is a gap named by the template,
+        # with the project and session it hit (the drift alert names them from there).
         world = _world()
         world.faults.append(WorldFault(prefix=["review", "ls"], returncode=1,
                                        stderr="Error: unknown flag: --json\n"))
+        outcome = read_foto(machine="machine-test", runner=world, ao_bin="ao", gh_bin="gh",
+                            now=lambda: AT)
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
         self.assertEqual(
-            read_foto(machine="machine-test", runner=world, ao_bin="ao", gh_bin="gh", now=lambda: AT),
-            CliContractError(ao_version="0.15.3", command="ao review ls sess-2 --json",
-                             detail="Error: unknown flag: --json", project_id="proj-1",
-                             session_id="sess-2"),
+            outcome.foto.gaps,
+            (ReadGap(GapScope.PROJECT, "ao review ls <session> --json", "contract",
+                     "Error: unknown flag: --json", ("proj-1",), "sess-2"),),
         )
 
     def test_read_decodes_json_and_rejects_a_non_object_when_asked(self) -> None:
@@ -182,7 +208,34 @@ class TestAoClient(unittest.TestCase):
                 world.responses[command] = CmdResult(0, "[]", "")
                 outcome = read_foto(machine="machine-test", runner=world, ao_bin="ao",
                                     gh_bin="gh", now=lambda: AT)
-                self.assertIsInstance(outcome, CliContractError)
+                if command[1:3] in (("project", "get"), ("review", "ls")):
+                    # A per-project read (PR2): a contract gap on that project.
+                    self.assertIsInstance(outcome, FotoOk)
+                    assert isinstance(outcome, FotoOk)
+                    self.assertEqual([(g.fault, g.project_ids) for g in outcome.foto.gaps],
+                                     [("contract", ("proj-1",))])
+                else:
+                    self.assertIsInstance(outcome, CliContractError)
+
+    def test_the_third_transient_item_read_of_a_tick_is_offline(self) -> None:
+        world = _world()
+        client = AoClient(world, "ao", 10.0)
+        timeout = CmdResult(124, "", "command timed out after 10.0s")
+        world.responses[("ao", "review", "ls", "sess-2", "--json")] = timeout
+        world.responses[("ao", "status", "--json")] = timeout
+        read = lambda **kw: client.read("ao review ls <session> --json", ["sess-2"], **kw)  # noqa: E731
+        self.assertIs(read(item_scoped=True).fault, AoFault.TRANSIENT)
+        # A global read and an uncounted re-read do not spend the budget.
+        self.assertIs(client.read("ao status --json").fault, AoFault.TRANSIENT)
+        self.assertIs(read(item_scoped=True, counted=False).fault, AoFault.TRANSIENT)
+        self.assertIs(read(item_scoped=True).fault, AoFault.TRANSIENT)
+        self.assertEqual(TRANSIENT_ITEM_LIMIT, 3)
+        self.assertEqual(
+            read(item_scoped=True),
+            AoError(AoFault.OFFLINE, "ao review ls <session> --json",
+                    "command timed out after 10.0s (3 transient item reads this tick)",
+                    "ao review ls sess-2 --json"),
+        )
 
     def test_the_version_is_read_once_with_the_semver_of_the_reader(self) -> None:
         world = _world()

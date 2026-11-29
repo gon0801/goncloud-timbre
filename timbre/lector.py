@@ -50,10 +50,12 @@ from timbre.models import (
     DaemonOffline,
     Foto,
     FotoOk,
+    GapScope,
     PendingReport,
     ProjectInfo,
     PrSnapshot,
     ProgressSnapshot,
+    ReadGap,
     ReadOutcome,
     ReviewSnapshot,
     SessionSnapshot,
@@ -328,11 +330,26 @@ def _save_repo_cache(path: Path, entries: Mapping[str, tuple[str | None, datetim
                 pass
 
 
-def parse_session_item(item: Any) -> SessionSnapshot | None | str:
+@dataclass(frozen=True, slots=True)
+class UnknownRole:
+    """A session item read whole whose role Timbre does not know: it is ignored."""
+
+    session_id: str
+    project_id: str
+    role: str
+
+
+def parse_session_item(item: Any) -> SessionSnapshot | UnknownRole | None | str:
+    """One `ao session ls` item. A string is the reason the item cannot be read.
+
+    An `activity` that is missing or unknown degrades to "unknown"; a role Timbre
+    does not know comes back as `UnknownRole`, checked last so that an item that is
+    also unreadable is reported as unreadable.
+    """
     if not isinstance(item, dict):
         return "session item is not an object"
 
-    required_str_keys = ("id", "role", "status", "activity", "lastActivityAt", "updatedAt")
+    required_str_keys = ("id", "role", "status", "lastActivityAt", "updatedAt")
     for key in required_str_keys:
         val = item.get(key)
         if not isinstance(val, str) or not val:
@@ -352,17 +369,13 @@ def parse_session_item(item: Any) -> SessionSnapshot | None | str:
     if "isTerminated" not in item or not isinstance(item["isTerminated"], bool):
         return "missing or invalid required field 'isTerminated'"
 
-    role = item["role"]
-    if role not in VALID_SESSION_ROLES:
-        return f"unsupported session role {role!r}"
-
-    raw_activity = item["activity"]
-    if raw_activity in RAW_ACTIVITY_STATES:
+    raw_activity = item.get("activity")
+    if isinstance(raw_activity, str) and raw_activity in RAW_ACTIVITY_STATES:
         activity = raw_activity
         activity_detail = None
     else:
         activity = "unknown"
-        activity_detail = raw_activity
+        activity_detail = raw_activity if isinstance(raw_activity, str) and raw_activity else None
 
     try:
         last_activity_at = parse_utc_timestamp(item["lastActivityAt"])
@@ -389,6 +402,10 @@ def parse_session_item(item: Any) -> SessionSnapshot | None | str:
         pr_numbers = tuple(nums)
     else:
         return "field 'prs' must be a list"
+
+    role = item["role"]
+    if role not in VALID_SESSION_ROLES:
+        return UnknownRole(session_id=session_id, project_id=project_id, role=role)
 
     if project_id == "":
         return None
@@ -969,36 +986,42 @@ def _quota_error_lost_its_middle(parsed: ParsedTurns) -> bool:
     return False
 
 
+def read_project_object(client: AoClient, project_id: str) -> dict[str, Any] | AoError:
+    """`ao project get <project> --json`: the `project` object, checked for an `id`."""
+    payload = client.read(PROJECT_GET_CMD, [project_id], item_scoped=True, want_object=True)
+    if isinstance(payload, AoError):
+        return payload
+    project_obj = payload.get("project")
+    if not isinstance(project_obj, dict):
+        return client.shape_error(
+            PROJECT_GET_CMD, [project_id], "missing or invalid required field 'project'"
+        )
+    if not isinstance(project_obj.get("id"), str) or not project_obj["id"]:
+        return client.shape_error(PROJECT_GET_CMD, [project_id], "project object missing string 'id'")
+    return project_obj
+
+
 def read_project(
     client: AoClient,
     project_id: str,
     *,
     attribute: bool = True,
 ) -> dict[str, Any] | DaemonOffline | CliContractError:
-    """`ao project get <project> --json`: the `project` object, checked for an `id`.
+    """`read_project_object`, with a failure turned into what stops the caller.
 
-    `attribute` names the project on a contract error, as the tick's alert does.
+    `attribute` names the project on a contract error.
     """
-    ids = {"project_id": project_id} if attribute else {}
-    payload = client.read(PROJECT_GET_CMD, [project_id], item_scoped=True, want_object=True)
-    if isinstance(payload, AoError):
-        return client.stop(payload, **ids)
-    project_obj = payload.get("project")
-    if not isinstance(project_obj, dict):
-        return client.contract(
-            PROJECT_GET_CMD, [project_id], "missing or invalid required field 'project'", **ids
-        )
-    if not isinstance(project_obj.get("id"), str) or not project_obj["id"]:
-        return client.contract(
-            PROJECT_GET_CMD, [project_id], "project object missing string 'id'", **ids
-        )
+    project_obj = read_project_object(client, project_id)
+    if isinstance(project_obj, AoError):
+        ids = {"project_id": project_id} if attribute else {}
+        return client.stop(project_obj, **ids)
     return project_obj
 
 
 def _read_transcript(
     client: AoClient,
     session: SessionSnapshot,
-) -> TranscriptRead | None | DaemonOffline | CliContractError:
+) -> TranscriptRead | None | AoError:
     """Read the newest transcript window: turns plus the newest entry that dates it.
 
     AO 0.15.3 omits `turns` when the requested entry window does not cross a turn
@@ -1008,7 +1031,6 @@ def _read_transcript(
     windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
     progress: ProgressSnapshot | None = None
     progress_readable = True
-    ids = {"project_id": session.project_id, "session_id": session.id}
 
     for window in windows:
         template = (
@@ -1020,11 +1042,11 @@ def _read_transcript(
                 _NO_TRANSCRIPT_MARKERS
             ):
                 return None
-            return client.stop(turn_payload, **ids)
+            return turn_payload
         transcript = turn_payload.get("transcript")
         if not isinstance(transcript, dict):
-            return client.contract(
-                template, [session.id], "session get payload is missing the 'transcript' object", **ids
+            return client.shape_error(
+                template, [session.id], "session get payload is missing the 'transcript' object"
             )
         parsed_progress, entries_readable = _parse_progress(turn_payload)
         if not entries_readable:
@@ -1035,7 +1057,7 @@ def _read_transcript(
             continue
         parsed_turns = _parse_turns(turn_payload)
         if isinstance(parsed_turns, str):
-            return client.contract(template, [session.id], parsed_turns, **ids)
+            return client.shape_error(template, [session.id], parsed_turns)
         if _quota_error_lost_its_middle(parsed_turns):
             # The cap elided the one field the quota wait needs. Re-read the same
             # window with no cap: only the number changes, the read stays the same.
@@ -1045,6 +1067,7 @@ def _read_transcript(
                 [session.id],
                 item_scoped=True,
                 want_object=True,
+                counted=False,
             )
             if not isinstance(full_payload, AoError):
                 full_turns = _parse_turns(full_payload)
@@ -1084,7 +1107,14 @@ def read_foto(
     gh_timeout: float = DEFAULT_GH_TIMEOUT,
     now: Callable[[], datetime] | None = None,
 ) -> ReadOutcome:
-    """Take a read-only Foto snapshot from Agent Orchestrator and GitHub."""
+    """Take a read-only Foto snapshot from Agent Orchestrator and GitHub.
+
+    A global read (`ao status`, `ao project ls`, the `ao session ls` envelope) that
+    fails stops the tick. A per-project read (`ao project get`, `ao session get`,
+    `ao review ls`, one `session ls` item) that fails leaves a `PROJECT` gap on
+    that project instead, and the read goes on with the others; only OFFLINE, or the
+    `TRANSIENT_ITEM_LIMIT`-th transient item read, stops it (plan §3.4).
+    """
     resolved_ao = ao_bin if ao_bin is not None else resolve_ao_binary()
     if not resolved_ao:
         return DaemonOffline(reason="ao binary not found")
@@ -1124,6 +1154,23 @@ def read_foto(
         _load_repo_cache(cache_path) if cache_path is not None else {}
     )
     cache_dirty = False
+    gaps: list[ReadGap] = []
+
+    def leave_gap(err: AoError, project_id: str, session_id: str | None = None) -> DaemonOffline | None:
+        """Record a failed per-project read; OFFLINE still stops the whole read."""
+        if err.fault is AoFault.OFFLINE:
+            return DaemonOffline(reason=err.detail)
+        gaps.append(
+            ReadGap(
+                scope=GapScope.PROJECT,
+                command=err.command,
+                fault=err.fault.value,
+                detail=err.detail,
+                project_ids=(project_id,),
+                session_id=session_id,
+            )
+        )
+        return None
 
     projects: list[ProjectInfo] = []
     for item in raw_projects:
@@ -1143,15 +1190,22 @@ def read_foto(
                 projects.append(ProjectInfo(id=project_id, github_repo=cached_repo))
                 continue
 
-        project_obj = read_project(client, project_id)
-        if not isinstance(project_obj, dict):
-            return project_obj
-        repo_raw = project_obj.get("repo")
-        if repo_raw is not None and not isinstance(repo_raw, str):
-            return client.contract(
-                PROJECT_GET_CMD, [project_id], "project object 'repo' must be string or null",
-                project_id=project_id,
-            )
+        project_obj = read_project_object(client, project_id)
+        if isinstance(project_obj, dict):
+            repo_raw = project_obj.get("repo")
+            if repo_raw is not None and not isinstance(repo_raw, str):
+                project_obj = client.shape_error(
+                    PROJECT_GET_CMD, [project_id], "project object 'repo' must be string or null"
+                )
+        if isinstance(project_obj, AoError):
+            stop = leave_gap(project_obj, project_id)
+            if stop is not None:
+                return stop
+            # The project stays listed with the repo it last had, so a repo it shares
+            # with another project is still split between both.
+            stale_repo = cached[0] if cached is not None else None
+            projects.append(ProjectInfo(id=project_id, github_repo=stale_repo))
+            continue
 
         github_repo = parse_github_repo(repo_raw)
         projects.append(ProjectInfo(id=project_id, github_repo=github_repo))
@@ -1177,22 +1231,41 @@ def read_foto(
     sessions: list[SessionSnapshot] = []
 
     def _known_identifier(value: Any) -> str | None:
-        if isinstance(value, str) and value and not value.startswith("-"):
+        if isinstance(value, str) and value.strip() and not value.startswith("-"):
             return value
         return None
 
     for item in raw_sessions:
         parsed = parse_session_item(item)
-        if isinstance(parsed, str):
-            raw_pid = item.get("projectId") if isinstance(item, dict) else None
-            raw_sid = item.get("id") if isinstance(item, dict) else None
-            return client.contract(
-                SESSION_LS_CMD,
-                (),
-                parsed,
-                project_id=_known_identifier(raw_pid),
-                session_id=_known_identifier(raw_sid),
+        if isinstance(parsed, UnknownRole):
+            # The role is new to Timbre: the session is ignored, its project is read.
+            gaps.append(
+                ReadGap(
+                    scope=GapScope.ITEM,
+                    command=f"{SESSION_LS_CMD} role={parsed.role}",
+                    fault=AoFault.CONTRACT.value,
+                    detail=f"unsupported session role {parsed.role!r}",
+                    project_ids=(parsed.project_id,) if parsed.project_id else (),
+                    session_id=parsed.session_id,
+                )
             )
+            continue
+        if isinstance(parsed, str):
+            # An item that cannot be read freezes its project; without a readable
+            # project there is nothing to freeze, and the item is only ignored.
+            raw_pid = _known_identifier(item.get("projectId") if isinstance(item, dict) else None)
+            raw_sid = _known_identifier(item.get("id") if isinstance(item, dict) else None)
+            gaps.append(
+                ReadGap(
+                    scope=GapScope.PROJECT if raw_pid else GapScope.ITEM,
+                    command=SESSION_LS_CMD,
+                    fault=AoFault.CONTRACT.value,
+                    detail=parsed,
+                    project_ids=(raw_pid,) if raw_pid else (),
+                    session_id=raw_sid,
+                )
+            )
+            continue
         if parsed is None:
             continue
         sessions.append(parsed)
@@ -1200,14 +1273,21 @@ def read_foto(
     # 4. Read the transcript of every live session: the last finished turn, the open
     #    turn, and the newest durable entry. AO's activity flag alone cannot tell a
     #    working session from one that stopped producing output an hour ago.
+    #    A session of a project that already has a gap is not read: the project is
+    #    not processed this tick, and every read costs time and transient budget.
+    #    A session whose read fails stays in the Foto, with its gap.
     enriched_sessions: list[SessionSnapshot] = []
     for session in sessions:
-        if session.is_terminated:
+        if session.is_terminated or session.project_id in _gap_projects(gaps):
             enriched_sessions.append(session)
             continue
         transcript_read = _read_transcript(client, session)
-        if isinstance(transcript_read, (DaemonOffline, CliContractError)):
-            return transcript_read
+        if isinstance(transcript_read, AoError):
+            stop = leave_gap(transcript_read, session.project_id, session.id)
+            if stop is not None:
+                return stop
+            enriched_sessions.append(session)
+            continue
         if transcript_read is None:
             enriched_sessions.append(session)
             continue
@@ -1237,14 +1317,18 @@ def read_foto(
     for session in sessions:
         if session.role != "worker" or session.is_terminated:
             continue
-        ids = {"project_id": session.project_id, "session_id": session.id}
+        if session.project_id in _gap_projects(gaps):
+            continue
         review_payload = client.read(REVIEW_LS_CMD, [session.id], item_scoped=True)
-        if isinstance(review_payload, AoError):
-            return client.stop(review_payload, **ids)
-        parsed_reviews = _parse_review_list(review_payload, session)
-        if isinstance(parsed_reviews, str):
-            return client.contract(REVIEW_LS_CMD, [session.id], parsed_reviews, **ids)
-        reviews.extend(parsed_reviews)
+        if not isinstance(review_payload, AoError):
+            parsed_reviews = _parse_review_list(review_payload, session)
+            if not isinstance(parsed_reviews, str):
+                reviews.extend(parsed_reviews)
+                continue
+            review_payload = client.shape_error(REVIEW_LS_CMD, [session.id], parsed_reviews)
+        stop = leave_gap(review_payload, session.project_id, session.id)
+        if stop is not None:
+            return stop
 
     # 7. Query open PRs from GitHub for registered projects with a GitHub repo (deduplicated).
     # Include projects whose orchestrator was recently terminated so F4 can still see open PRs.
@@ -1361,5 +1445,10 @@ def read_foto(
             failed_gh_repos=tuple(sorted(failed_gh_repos)),
             pending_reports=pending_reports,
             reports_error=reports_error,
+            gaps=tuple(gaps),
         )
     )
+
+
+def _gap_projects(gaps: list[ReadGap]) -> frozenset[str]:
+    return frozenset(pid for gap in gaps if gap.scope is GapScope.PROJECT for pid in gap.project_ids)
