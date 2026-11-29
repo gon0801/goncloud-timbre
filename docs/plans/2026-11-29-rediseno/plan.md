@@ -268,6 +268,7 @@ def f9(pid: str, sid: str) -> str
 def quota_probe(pid: str, source_turn: str, seq: int) -> str   # "qback:..."
 def quota_enter(pid: str, source_turn: str) -> str
 def drift(machine: str, ao_version: str, template: str) -> str # B2: plantilla, sin ids
+def unreadable(machine: str, pid: str, since: datetime) -> str  # "unreadable:{machine}:{pid}:{ts}" (§3.4)
 def nonstandard(machine: str, session: SessionSnapshot) -> str
 def escalation(pid: str, at: datetime) -> str
 def client_message_id(notice_key: str) -> str                  # sha256(...)[:24], igual que hoy
@@ -325,6 +326,9 @@ class Mark:                                  # registro de entrega de un fact_ke
     spoken_for: tuple[str, ...] = ()         # claves F1 que un corte cubre al confirmarse (antes covered_idle)
     recover_failures: int = 0
     sticky: bool = False                     # avisos de actividad no estándar: no caducan (antes notified_nonstandard)
+    anchor: F1Anchor | None = None           # ancla F1 en vuelo entre begin y confirm/recuperación (nota 6)
+    extra: Mapping[str, Any] = field(default_factory=dict)   # campos desconocidos (p. ej. `nota` de Gon-PC), se reescriben tal cual
+    # Carga tolerante (nota 4): `status` y `updated_at` ausentes se aceptan; sin `updated_at` no se poda, como hoy.
 
 class Marks:                                 # único escritor de sent_keys
     def delivered(self, key: str) -> bool: ...
@@ -349,6 +353,7 @@ class QueuedAlert:
     queued_at: datetime
     kind: str
     project_id: str | None
+    sticky: bool = False                     # al entregarse desde la cola fija la marca sticky (nota 21)
 
 class AlertQueue:                            # antes pending_david_alerts + 3 llamadas con filtros
     PHASE_BY_KIND: ClassVar[Mapping[str, AlertPhase]] = {
@@ -504,6 +509,7 @@ class Plan:
     notices: tuple[PlannedNotice | DavidAlert, ...]    # en el mismo orden de envío que hoy
     held: tuple[Held, ...]
     held_ci: frozenset[tuple[str, int]]                # F2b retenidos por el detector
+    ci_holds: tuple[tuple[tuple[str, int], HoldReason | Deferral], ...]   # F2b retenidos por una compuerta, con motivo
     baseline: Baseline                                 # ya con los cortes de este tick recordados
     anchors: dict[str, F1Anchor]
 
@@ -562,7 +568,7 @@ def run_tick(*, state_dir: Path, machine: str | None = None, runner: CommandRunn
                                                   projects=plan.view.processed, now=read.foto.captured_at)
         ledger.baseline, more = plan.baseline.advance(read.foto, processed=plan.view.processed,
                                                       pr_frozen=plan.view.pr_frozen | plan.quota.blocked,
-                                                      kept_ci=plan.held_ci | plan.held_nonstandard_ci | outcome.kept_ci,   # los F2b retenidos por coordinador no estándar también (nota 9)
+                                                      kept_ci=plan.held_ci | ci_kept_by(KINDS, plan.ci_holds, outcome.deferrals),   # derivado de la tabla KINDS (notas 9 y 3)
                                                       delivered=ledger.marks.delivered, ...)
         env.tel.emit_all(events + more)
         outlet.checkpoint()
@@ -629,7 +635,9 @@ cada uno suena una vez por episodio. Costo: un Telegram más por episodio de con
 
 ```text
 advance(baseline, foto, processed, pr_frozen, kept_ci, delivered):
-  sesiones:  para TODOS los proyectos -> ids de la foto actual (session ls es global y se leyó entero),
+  sesiones:  para TODOS los proyectos -> todos los ids que listó `session ls` (global y leído entero), incluidas
+               las sesiones cuyo `session get` o `review ls` falló: siguen en `Foto.sessions` con su hueco marcado
+               (nota 2 de la ronda 2),
                menos trabajadores vivos nuevos cuyo F9 no está entregado (de cualquier proyecto);
              más los ids que ya tenía y que este tick llegaron como ítems ilegibles;
              si la línea base era None (primer tick), se adoptan todos los ids leídos.
@@ -699,7 +707,7 @@ la regla de racha.
 | Archivo | Hoy | Nuevo |
 | --- | --- | --- |
 | `state.json` | v1, sin tipo | v1 tipado (PR4, misma forma JSON) → v2 (PR5) |
-| `last_foto.json` | foto fusionada, entrada del detector | se lee **una vez** para migrar y se mueve a `respaldos/last_foto.v1.<ts>.json`; solo `export-v1` vuelve a escribirla (§4.4) |
+| `last_foto.json` | foto fusionada, entrada del detector | se lee para migrar; se mueve a `respaldos/last_foto.v1.<ts>.json` **solo después** de que `state.json` v2 quede escrito en disco (orden fijo, §4.3); solo `export-v1` vuelve a escribirla (§4.4) |
 | `silence.json` | sin cambio | sin cambio |
 | `repo_cache.json` | escritura propia | misma forma, escrita con `atomic_write_json` (claves ordenadas como hoy) |
 | `events.jsonl` | 47 dicts a mano | mismos nombres y campos vía `Telemetry.emit(event, **campos)` |
@@ -737,8 +745,8 @@ vacíos no se escriben (`covered`, `spoken_for`, `recover_failures`, `sticky` so
 
 ### 4.3 Migración v1 → v2, campo por campo
 
-Función pura `migrate_v1(state: Mapping, last_foto: Mapping | None) -> Ledger`, sin parsear claves: lo que hace
-falta saber de una sesión (su proyecto) sale de `last_foto.json`.
+Función pura `migrate_v1(state: Mapping, last_foto: Mapping | None) -> Ledger`. Las anclas F1 salen de la clave
+`f9:{pid}:{sid}` con `keys`; el proyecto de una sesión de `covered_idle` sale de `last_foto.json`.
 
 | Campo v1 | Destino v2 | Regla |
 | --- | --- | --- |
@@ -751,15 +759,38 @@ falta saber de una sesión (su proyecto) sale de `last_foto.json`.
 | `pending_david_alerts` | mismo nombre (`AlertQueue`) | 1:1; ítems sin `fact_key` o `text` se descartan como hoy |
 | `quota_wait[pid]` | mismo nombre | 1:1 menos `tz_label` (se deriva: `UTC+8` si hay `resume_at`, si no `sin hora`), `error_excerpt` y `david_notified_at` (nunca se leen para decidir); `kind` ausente se infiere como hoy (`_stop_kind`) |
 | `ignored_failed_turns` | mismo nombre (`QuotaBook.answered`) | 1:1 |
-| `notified_nonstandard[k] = ts` | `sent_keys[k].sticky = true` **y** el mapa `notified_nonstandard` se sigue escribiendo hasta el PR de limpieza (§4.4) | si `sent_keys[k]` existe se marca sticky; si no, se crea `Mark(status="sent", updated_at=ts, target="david", sticky=True)`. La marca sticky se fija también al entregar desde la cola: `QueuedAlert` lleva `sticky` (nota 21) |
+| `notified_nonstandard[k] = ts` | `sent_keys[k].sticky = true` **y** el mapa `notified_nonstandard` se sigue escribiendo hasta el PR11 de limpieza (§4.4, §7) | si `sent_keys[k]` existe se marca sticky; si no, se crea `Mark(status="sent", updated_at=ts, target="david", sticky=True)`. La marca sticky se fija también al entregar desde la cola: `QueuedAlert` lleva `sticky` (nota 21) |
 | `pending_cuts[k]` | `baseline.cuts[k]` | `cut_at` = `cut_at` o, si falta, `detected_at` (regla actual); sin `project_id` o `summary` se descarta como hoy |
 | `covered_idle[sid] = spell` | `sent_keys[keys.f1(pid, sid, spell)] = Mark(status="sent", updated_at=spell, target="orchestrator")` | `pid` de `last_foto`; sesión ausente → se descarta |
 | `last_foto.json` `sessions` | `baseline.sessions` | pares `(project_id, id)`; foto ausente o ilegible → `None` (igual que hoy con `prev_foto=None`: ningún F9 ese tick). Con `sessions = None`, el primer `advance` adopta **todos** los ids leídos, también los de proyectos con hueco, como hoy una primera foto los da por conocidos (`dispatch.py:1071-1072`; nota 7) |
 | `last_foto.json` `open_prs` | `baseline.pr_ci` | `(project_id, number) → ci_state` (el detector solo lee eso) |
 | resto de `last_foto.json` | — | no se usa |
 
-La migración ocurre en memoria al cargar; la primera escritura deja antes la copia en `respaldos/`. Si
-`state.json` no existe, ledger vacío y `Baseline.sessions = None`, igual que hoy.
+**Orden fijo de la migración** (P1-3 de la ronda 2 de Fable). Con `last_foto.json` saliendo del camino, la migración
+deja de poder repetirse si ese movimiento ocurre antes de tiempo: si el primer tick con código nuevo no llega a
+guardar (un `autostart install` que hace `bootout` a mitad de tick, un `ao status` de más de 10 s que termina en
+`daemon_offline`, un primer guardado que falla), el siguiente encontraría v1 sin foto y migraría en frío. Por eso:
+
+1. **Cargar no toca disco.** `Ledger.load` migra en memoria. Una carga que no termina en guardado no escribe ni mueve
+   nada: `tick --dry-run`, `detect --state-dir`, y un tick que termina `busy`, `daemon_offline`,
+   `cli_contract_error` o `state_error`. La siguiente carga vuelve a migrar desde los mismos archivos, con el mismo
+   resultado. En ese sentido la migración es idempotente.
+2. **Primer guardado de un tick real, en este orden:**
+   - (a) copiar `state.json` v1 a `respaldos/state.v1.<ts>.json`; si ya existe una copia, no se pisa;
+   - (b) escribir `state.json` v2 con `atomic_write_json`;
+   - (c) solo entonces mover `last_foto.json` a `respaldos/last_foto.v1.<ts>.json`.
+   Un corte entre (a) y (b) deja v1 y la foto intactos. Un corte entre (b) y (c) deja v2 y la foto.
+3. **Una carga v2 que todavía encuentra `last_foto.json`** (corte entre b y c) la mueve **sin leerla**.
+4. **Sin `state.json` pero con `last_foto.json`**, la línea base se construye desde la foto, como hoy
+   (`dispatch.py:1598`). Sin ninguno de los dos: ledger vacío y `Baseline.sessions = None`, igual que hoy.
+5. **Si el código nuevo migra un v1 y ya existe `respaldos/state.v1.*`**, es señal de que algo devolvió el estado a
+   v1 (un clon viejo, una reversión). Queda el evento `remigrated_v1` y suena un Telegram por huella del archivo
+   (nota 5 de la ronda 2).
+
+Prueba: `test_ledger.py::test_a_first_tick_that_does_not_save_loses_no_pending_edge` (`run_tick`: estado v1 con un
+F9 y un F2b pendientes; el tick 1 termina `daemon_offline`; el tick 2 está sano; cada aviso suena una vez y la foto
+queda en `respaldos/` después del tick 2, no antes). En la red, `--cut-migration` gana una variante cuyo primer tick
+de la cabeza no escribe.
 
 ### 4.4 Reversión
 
@@ -787,11 +818,11 @@ tipado del PR4. Regla: **el cargador del PR4 acepta `version` 1 y 2**. Con 2 lee
 `state_version_ahead`. Una `version` mayor que 2 da `state_error`. El cargador final (§6.7) rechaza versiones
 desconocidas, pero 1 y 2 son conocidas para todo el código desde el PR4.
 
-**v2 sigue escribiendo `notified_nonstandard`** (además de las marcas sticky) hasta el PR de limpieza. Es barato y
+**v2 sigue escribiendo `notified_nonstandard`** (además de las marcas sticky) hasta el PR11 de limpieza (§7). Es barato y
 hace que ni la reversión de emergencia repita un aviso ya entregado.
 
-**`last_foto.json` sale del camino al migrar** (nota 5 de la ronda 1). La migración la mueve a
-`respaldos/last_foto.v1.<ts>.json`. Así un clon con código viejo que toque el `state_dir`, o una reversión de
+**`last_foto.json` sale del camino al migrar** (nota 5 de la ronda 1), una vez que el v2 ya está escrito (orden
+fijo de §4.3). Se mueve a `respaldos/last_foto.v1.<ts>.json`. Así un clon con código viejo que toque el `state_dir`, o una reversión de
 emergencia, arranca en frío (sin F9 ni F2b ese tick, sin duplicados) en lugar de leer una foto congelada que, pasados
 los 7 días de las marcas, volvería a anunciar F9 ya entregados (nota 1 de la ronda 1). `export-v1` es el único que
 vuelve a escribir una `last_foto.json`.
@@ -799,8 +830,10 @@ vuelve a escribir una `last_foto.json`.
 **Reversión de emergencia** (checkout sin exportar, por ejemplo si el código nuevo no arranca): el código viejo
 ignora `version` y lee `sent_keys`, `pending_david_alerts`, `quota_wait`, `ignored_failed_turns`,
 `last_alert_check`, `unanswered_streak` y `notified_nonstandard`, con los mismos nombres y la misma forma. Por eso no
-reenvía nada entregado de esas piezas. Pierde los memos F7 en vuelo (≤ 15 min) y las anclas F1 (puede faltar un F1;
-no duplica). Sin `last_foto.json` arranca en frío. Esto queda en el runbook del PR5.
+reenvía nada entregado de esas piezas. Sin `last_foto.json` arranca en frío. Lo que se pierde, dicho con nombre (nota 5 de la ronda 2): los memos F7 en
+vuelo (≤ 15 min), las anclas F1 (puede faltar un F1; no duplica), los F9 de trabajadores aún sin anunciar y los
+bordes F2b en vuelo; con el PR-F2b, también los F2b guardados bajo silencio. Nada entregado se repite. Esto queda
+en el runbook del PR5.
 
 **Garantías y pruebas:**
 - Ida y vuelta `export_v1(migrate_v1(s, f)) == normalizar(s, f)` sobre generados aleatorios y sobre las copias
@@ -826,7 +859,7 @@ no duplica). Sin `last_foto.json` arranca en frío. Esto queda en el runbook del
 | 4 | `_apply_quota_waits` en dispatch | `quota.step` puro + `after_probes`; la lectura de `ao project get` entra como `default_provider` inyectado | `_apply_quota_waits`, `_finalize_quota_backs`, `_notify_quota_entry`, `_quota_timeline` salen de dispatch |
 | 5 | `detect_with_held`: 9 reglas, 12 Hechos casi iguales; clave F2 parseada; prefijo recalculado; resúmenes en inglés | una función por regla, `_fact()` única, `keys.py`, `Hecho.pr_number`, `notice.fit_body(kind, pid, head, flexible, tail)` usa `NOTICE_PREFIX`. **Los resúmenes en inglés no se tocan**: cambiar el texto es comportamiento observable; queda para decisión (§11) | `_extract_f2_ci_pr`, prefijos duplicados en `_hung_summary`/`_report_summary` |
 | 6 | `PidLock` 143 + `_default_is_pid_alive` 36 con ctypes | `OsLock` sobre flock/msvcrt (ya existe en `state.py:124` como guarda de recuperación; su exclusión entre procesos reales en Windows no está comprobada y se prueba en Gon-PC antes del merge, PR9) | `PidLock`, `_default_is_pid_alive`, `_cleanup_legacy_reclaim_file`, mutex `.guard` |
-| 7 | Código muerto | se borra todo lo listado | tope horario (~70 líneas en `run_tick`, `hourly_sends`, limpieza, `_safe_ts_after`, `rate_cap_per_hour`), `_extract_failed_gh_repos` (los huecos dicen qué repos fallaron), `tz_label`/`error_excerpt`/`david_notified_at`, `parse_quota_resume` (sus usos en `test_quota.py` y `test_lector.py` pasan a `classify_provider_stop`), `run_subprocess` (el runner `None` significa el real; también en `autostart.py`), `notified_nonstandard` como fuente de decisión (se sigue escribiendo hasta el PR de limpieza, §4.4) |
+| 7 | Código muerto | se borra todo lo listado | tope horario (~70 líneas en `run_tick`, `hourly_sends`, limpieza, `_safe_ts_after`, `rate_cap_per_hour`), `_extract_failed_gh_repos` (los huecos dicen qué repos fallaron), `tz_label`/`error_excerpt`/`david_notified_at`, `parse_quota_resume` (sus usos en `test_quota.py` y `test_lector.py` pasan a `classify_provider_stop`), `run_subprocess` (el runner `None` significa el real; también en `autostart.py`), `notified_nonstandard` como fuente de decisión (se sigue escribiendo hasta el PR11 de limpieza, §4.4) |
 | 8 | Fronteras | `ActionGuard` a `guard.py`; `[TIMBRE]`/400 y campos de `gh` en `models.py`; `VALID_COMMAND_SCOPES = frozenset(get_args(CommandScope))`; caché con `atomic_write_json`; `silence rm` llama `Attention.reset` por `Ledger`; umbrales solo en `DetectorConfig`; `Ledger.load` lanza `StateCorruptionError` en vez de devolver `None` en silencio | dependencia `rules → dispatch`; 3 copias de prefijo y largo; 2 de campos `gh`; `TickConfig.idle_seconds/stall_seconds/cut_fresh_seconds` |
 | 9 | `timbre detect` no reproduce el tick | `timbre detect --state-dir` corre `decide()` sobre el ledger (solo lectura) e imprime el plan con motivos de retención; `--foto/--prev-foto` sigue funcionando con `Baseline.from_foto(prev)` | `_format_detect_human` se simplifica |
 | 10 | 3 dobles de AO | `tests/support/ao_world.py`: un solo doble con mapa opcional de respuestas exactas (lo que usa hoy `FakeRunner`), estado de reglas (lo de `FakeProjectRunner`), `ao.db` sqlite temporal | `FakeRunner`, `FakeProjectRunner`, `FakeAoWorld` |
@@ -928,17 +961,17 @@ los PR y puede avisar estancamiento antes de tiempo. Queda en un issue de seguim
 | Punto | Respuesta |
 | --- | --- |
 | (1) Nivel | Archivo. `state.json` es un solo documento atómico (antes eran dos: estado y foto, guardados por separado) |
-| (2) Timeout / 429-500 / 401-403 / vacío o incompleto | JSON ilegible o no objeto en `state.json`/`silence.json` → `StateCorruptionError` → tick `state_error`, un Telegram por huella del archivo, nada se sobreescribe (como hoy). Campos individuales inválidos → se descartan por entrada (como hoy). `version` desconocida (> 2) → `state_error`, nunca se interpreta a ciegas. Permiso denegado al escribir → excepción → el tick falla visible en `task.stderr.log` sin marcar nada entregado (la marca solo existe en memoria). `repo_cache.json` corrupto → caché vacía (como hoy) |
+| (2) Timeout / 429-500 / 401-403 / vacío o incompleto | JSON ilegible o no objeto en `state.json`/`silence.json` → `StateCorruptionError` → tick `state_error`, un Telegram por huella del archivo, nada se sobreescribe (como hoy). Entradas de `sent_keys` que son objeto se conservan aunque les falten campos o traigan campos desconocidos (carga tolerante, como hoy; descartar una marca `sent` sería reenviar); en el resto de piezas, los ítems inválidos se descartan por entrada, como hoy. `version` desconocida (> 2) → `state_error`, nunca se interpreta a ciegas. Permiso denegado al escribir → excepción → el tick falla visible en `task.stderr.log` sin marcar nada entregado (la marca solo existe en memoria). `repo_cache.json` corrupto → caché vacía (como hoy) |
 | (3) Pieza apagada | Disco lleno: `atomic_write_json` falla antes del `os.replace`; el archivo anterior queda intacto |
-| (4) Modos / día / reinicio | Dry-run: no crea directorio, caché ni eventos (como hoy, `test_tick_dry_run_does_not_create_repo_cache_json`). Migración: idempotente (cargar v2 no migra); la copia a `respaldos/` se hace una sola vez. `silence rm` toma el candado y resetea `Attention` vía `Ledger` (una puerta). Reinicio a mitad de escritura: `os.replace` es atómico |
-| (5) Pruebas | `test_timbre.py::test_corrupt_state_or_silence_fails_closed_without_sending_or_overwriting`, `::test_corrupt_state_telegram_alert_deduped_across_ticks_and_clears_on_recovery` (`run_tick`), `::test_silence_cli_handles_corrupt_files_with_exit_state_error` (`main`); *nuevas* PR4 `test_ledger.py::test_live_states_keep_their_v1_shape` y PR5 `test_ledger.py::test_v1_to_v2_round_trip_on_the_three_machines`, `test_ledger.py::test_unknown_version_is_a_state_error` (`run_tick`) |
+| (4) Modos / día / reinicio | Dry-run: no crea directorio, caché ni eventos (como hoy, `test_tick_dry_run_does_not_create_repo_cache_json`). Migración: cargar no toca disco; solo el primer guardado de un tick real escribe, en el orden fijo de §4.3 (copia v1 → v2 → mover la foto). Un tick que no guarda deja todo como estaba, y la carga siguiente repite la misma migración. Cargar v2 no migra. `silence rm` toma el candado y resetea `Attention` vía `Ledger` (una puerta). Reinicio a mitad de escritura: `os.replace` es atómico |
+| (5) Pruebas | `test_timbre.py::test_corrupt_state_or_silence_fails_closed_without_sending_or_overwriting`, `::test_corrupt_state_telegram_alert_deduped_across_ticks_and_clears_on_recovery` (`run_tick`), `::test_silence_cli_handles_corrupt_files_with_exit_state_error` (`main`); *nuevas* PR4 `test_ledger.py::test_live_states_keep_their_v1_shape` y PR5 `test_ledger.py::test_v1_to_v2_round_trip_on_the_three_machines`, `test_ledger.py::test_a_first_tick_that_does_not_save_loses_no_pending_edge` (`run_tick`), `test_ledger.py::test_unknown_version_is_a_state_error` (`run_tick`) |
 
 ### 6.8 Candado
 
 | Punto | Respuesta |
 | --- | --- |
 | (1) Nivel | Directorio de estado (una instancia por máquina y `state_dir`) |
-| (2) Timeout / 429-500 / 401-403 / vacío o incompleto | No bloqueante: si otro lo tiene → `busy`, exit 0, se reintenta en 60 s. No se puede abrir el archivo (permiso) → `busy` (no se corre sin candado) |
+| (2) Timeout / 429-500 / 401-403 / vacío o incompleto | No bloqueante: si otro lo tiene → `busy`, exit 0, se reintenta en 60 s. No se puede abrir el archivo (permiso) → excepción visible en el registro, como hoy (no se corre sin candado y no se disfraza de `busy`; nota 15) |
 | (3) Pieza apagada | Un tick colgado retiene el candado mientras viva (igual que hoy con PID vivo); los timeouts de cada comando (10/15 s) acotan cuánto |
 | (4) Modos / día / reinicio | Dry-run no toma candado (como hoy). El proceso que muere suelta el candado al instante (el SO lo libera): no hay candado viejo que detectar. PID reciclado ya no puede bloquear 5 min. Despliegue del PR9: se detiene la tarea antes de cambiar (procedimiento §8) para que nunca convivan el candado viejo y el nuevo |
 | (5) Pruebas | *nuevas* PR9 `test_store.py::test_a_dead_holder_releases_the_lock_at_once` (subproceso que toma el candado y muere; `main(["silence","add",...])` lo obtiene), `test_store.py::test_a_reused_pid_never_blocks_the_tick` (`run_tick`; hoy falla: `PidLock` ve el PID vivo y devuelve `busy`), `test_timbre.py::test_silence_mutations_respect_tick_pidlock_without_overwriting_state` (`main`, se conserva renombrada) |
@@ -967,7 +1000,9 @@ distinto contra la matriz §6. Tope 3 rondas sobre el plan. Ningún PR de códig
   altas de silencio y `status`. Con `--cut-migration K` corre la base K ticks y la cabeza el resto sobre el mismo
   `state_dir`: prueba directa de "la migración no reenvía ni pierde". Con `--reverse K` (injerto del candidato 1)
   corre la cabeza K ticks y después `c46fabe` sobre el mismo `state_dir` (tras `export-v1` y también sin exportar,
-  la reversión de emergencia de §4.4): ninguna acción repetida ni perdida salvo las que §4.4 declara.
+  la reversión de emergencia de §4.4): ninguna acción repetida ni perdida salvo las que §4.4 declara. Variante (d),
+  ida y vuelta: cabeza → merge del PR4 → cabeza (nota 7 de la ronda 2). Los escenarios incluyen saltos de reloj de
+  más de 7 días (nota 21 de la ronda 1).
 - `tools/dup_sends.py <events.jsonl> --since <ts>`: busca una `fact_key` con dos `sent` o dos `notified_david`
   (se usa en el despliegue de la ola 2, §8).
 - `tests/test_replay_golden.py`: 50 semillas fijas con sus trazas grabadas de `c46fabe` en
@@ -991,9 +1026,10 @@ distinto contra la matriz §6. Tope 3 rondas sobre el plan. Ningún PR de códig
 **PR2: aislamiento por proyecto y sesión (B1) y alerta de deriva deduplicada (B2)**.
 - `ReadGap` y `Foto.gaps` (con `from_dict` que acepta fotos viejas); lector por proyecto/sesión; `run_tick` usa
   `processed = only_projects ∩ leídos` por el **mismo** camino que hoy usa `--only-project` (integración mínima;
-  la reestructura llega en PR7-PR8); `_merge_last_foto` conserva las sesiones previas de proyectos no procesados y
-  los ids ilegibles. `keys.drift` con plantilla.
-- Falla antes: las 6 pruebas de `tests/test_tick_isolation.py` (§6.2) con los casos B-F de `evidencia/b1_b2_b3.py`
+  la reestructura llega en PR7-PR8); `_merge_last_foto` conserva los ids de ítems ilegibles (las sesiones de proyectos no
+  procesados se siguen refrescando, como hoy). `keys.drift` con plantilla. `unreadable_since` entra como clave nueva
+  del v1 (`TimbreState`) y pasa al `Ledger` en el PR4.
+- Falla antes: las 9 pruebas de `tests/test_tick_isolation.py` (§6.2) con los casos B-F de `evidencia/b1_b2_b3.py`
   (`cli_contract_error` y 2 Telegram hoy).
 - Pruebas que cambian porque fijaban el bug (se reescriben con el comportamiento nuevo, explicado en el PR):
   `test_lector.py::test_cli_contract_error_fail_closed_when_required_session_fields_missing`,
@@ -1008,7 +1044,7 @@ distinto contra la matriz §6. Tope 3 rondas sobre el plan. Ningún PR de códig
 
 **PR3: detector por reglas y claves en un módulo** (puro).
 - `keys.py`, `Hecho.pr_number`, `_fact()`, una función por regla, `NOTICE_PREFIX`/`MAX_NOTICE_LEN` en `models`,
-  `notice.fit_body`. `detect_with_held` se queda como alias interno hasta PR5.
+  `notice.fit_body`, y la tabla `KINDS` (§3.5), que entra aquí y desde este PR es la única fuente por tipo de hecho. `detect_with_held` se queda como alias interno hasta PR5.
 - Falla antes: `test_detector.py::test_ci_facts_carry_their_pr_number` (`detect`: `pr_number` no existe);
   `test_architecture.py::test_notice_prefix_has_one_source` (lint AST: el literal `[TIMBRE]` solo en `models.py`; hoy
   está en 4 módulos: `guard.py:26`, `dispatch.py:87`, `detector.py:120` y `:152`, `rules.py:454`); `test_keys.py` fija cada formato con un literal tomado de `sent_keys` reales redactados.
@@ -1019,7 +1055,8 @@ distinto contra la matriz §6. Tope 3 rondas sobre el plan. Ningún PR de códig
 - `ledger.py` con `Marks`, `AlertQueue`, `Attention`, `QuotaBook` tipados; serializa **la misma forma v1** (sin
   `hourly_sends` ni los 3 campos muertos de `QuotaWait`: el código viejo los tolera). Se borran tope horario,
   `parse_quota_resume`, `run_subprocess`, `_extract_failed_gh_repos`. Nadie fuera de `ledger.py` indexa
-  `sent_keys`.
+  `sent_keys`. El PR4 **siempre escribe `version: 1`** y lee 1 y 2 (§4.4). `QueuedAlert` lleva `sticky` (nota 21). El
+  lint de AGENTS.md pasa a obligatorio.
 - Falla antes: `test_ledger.py::test_live_states_keep_their_v1_shape` (cargar y guardar las copias redactadas da el
   mismo JSON menos los campos muertos; la API no existe en la base);
   `test_architecture.py::test_only_the_ledger_touches_persistent_maps` (lint AST: subíndices de `sent_keys`,
@@ -1046,8 +1083,10 @@ distinto contra la matriz §6. Tope 3 rondas sobre el plan. Ningún PR de códig
   `test_baseline.py::test_a_gh_outage_neither_loses_nor_invents_a_ci_edge` (`run_tick`).
 - Igualdad: red verde; `--cut-migration` en todos los puntos de corte de 500 semillas: cero acciones de más o de
   menos. Esta es la prueba de "ninguna migración reenvía ni pierde".
-- Riesgo: **alto** (esquema persistente). Revertir: runbook §4.4 (exportar y luego `git revert`). Despliegue: ola 2,
-  canario de 24 h en una máquina antes de las otras dos.
+- Riesgo: **alto** (esquema persistente). Revertir: runbook §4.4 completo (detener la tarea, `export-v1` con candado,
+  revert hasta el merge del PR4, reinstalar). Despliegue: ola 2 con la tarea detenida antes del `pull`; canario de
+  24 h en una máquina antes de las otras dos. La suite gana semillas fijas con corte de migración por `run_tick`
+  (nota 8 de la ronda 1).
 
 **PR6: cuota como máquina de estados pura**.
 - `quota.step`/`after_probes`, `QuotaBook`, `AoClient.default_provider` inyectado. Se borran `_apply_quota_waits`,
@@ -1069,7 +1108,9 @@ distinto contra la matriz §6. Tope 3 rondas sobre el plan. Ningún PR de códig
 
 **PR8: entrega por `Outlet`, `run_tick` corto y `timbre detect` = `decide()`**.
 - `delivery.execute`, `RealOutlet`/`DryOutlet`, `tick.py`; `dispatch.py` se borra; `ActionGuard` a `guard.py`;
-  `rules.py` deja de importar dispatch.
+  `rules.py` deja de importar dispatch. `execute()` vuelve a mirar marca y cola antes de cada Telegram (nota 16;
+  lo cubre `test_f4_and_f5_notify_david_directly_and_retry_pending_alerts`). `checkpoint()` corre antes y después de
+  cada acción externa, lo que también acaba con el Telegram repetido cada tick cuando el disco está lleno (nota 24).
 - Falla antes: `test_cli.py::test_detect_reproduces_the_dry_run_tick` (`main(["detect","--state-dir",d,"--json"])`
   frente a `main(["tick","--dry-run","--state-dir",d,"--json"])`: mismas claves, cids y motivos; hoy `detect` no
   aplica la memoria) y `test_architecture.py::test_run_tick_fits_on_a_screen` (AST: ≤ 120 líneas; hoy 933) y
@@ -1093,7 +1134,7 @@ distinto contra la matriz §6. Tope 3 rondas sobre el plan. Ningún PR de códig
   `models.DetectorConfig`; hoy en 3 sitios), `::test_no_code_file_exceeds_1000_lines` y
   `::test_agents_md_cites_only_existing_symbols` (injerto del candidato 2: cada `archivo::Clase::prueba` y cada símbolo
   de `timbre/` que cita la tabla "Rules and what enforces them" debe existir; así la tabla no se pudre al mover
-  código). Esta última se activa ya en el PR0 en modo informe y pasa a obligatoria aquí.
+  código). Esta última se activa en el PR0 en modo informe y pasa a obligatoria en el PR4 (nota 17); cada PR actualiza las filas de AGENTS.md de los símbolos que mueve.
 - Riesgo: bajo. Revertir: `git revert`. Despliegue: ola 3.
 
 **PR-B4 (aprobado por David)**: una escalada por proyecto y tick; el bucle consulta el silencio
@@ -1114,6 +1155,12 @@ hoy 0 avisos de F2b tras quitar el silencio; después 1, con la misma clave `f2b
 `test_detector.py::test_coordinator_summaries_are_spanish` (`detect`: hoy "PR #N approved on …"). Las claves y los
 cids no cambian; la red lo marca como `expected_diff: textos`.
 
+**PR11: limpieza de compatibilidad** (ola 4). Cuando la ola 3 lleva 14 días estable en las tres máquinas y David
+acepta que ya no se revierte por detrás del PR5: deja de escribirse `notified_nonstandard` (las marcas sticky son la
+única fuente), se borran `migrate_v1`, `export-v1` y la lectura de `version` 1, y se retiran de `respaldos/` las copias
+v1 de la migración. Falla antes: `test_architecture.py::test_no_v1_code_paths_remain` (lint AST). Revertir: `git revert`;
+hasta ese momento cualquier versión anterior lee el estado (nota 6 de la ronda 2).
+
 **PR-17 (opcional, P2)**: el ancla F1 guarda los ids de turnos del coordinador presentes en la foto del envío; el
 despertar es el primer turno que no estaba. Falla antes: prueba de la carrera del issue #17 por `run_tick`.
 
@@ -1128,9 +1175,13 @@ sus P0/P1 siguen la política de rondas.
 
 | Ola | PRs | Cambio de esquema | Orden y espera |
 | --- | --- | --- | --- |
-| 1 | PR0-PR3 | No | Mac Mini → MacBook Pro → Gon-PC el mismo día |
+| 1 | PR0-PR3, PR-B4, PR-B7, PR-ES | No | Mac Mini → MacBook Pro → Gon-PC el mismo día |
 | 2 | PR4-PR6 | Sí (PR5) | Canario 24 h en la Mac Mini; luego MacBook Pro; luego Gon-PC |
-| 3 | PR7-PR10 | No (PR9 cambia el candado) | Mac Mini → MacBook Pro → Gon-PC, 2 h entre máquinas |
+| 3 | PR7-PR10, PR-F2b | No (PR9 cambia el candado) | Mac Mini → MacBook Pro → Gon-PC, 2 h entre máquinas |
+| 4 | PR11 | No (deja de admitir revertir por detrás del PR5) | tras 14 días estables de la ola 3, mismo orden |
+
+Los cuatro PRs nuevos quedan fuera del tramo que deshace la reversión de la ola 2 (merges de PR5 y PR6). PR-B4, PR-B7
+y PR-ES van en la ola 1, antes del PR4. PR-F2b va en la ola 3, después del PR8 (nota 4 de la ronda 2).
 
 Orden de máquinas: la Mac Mini primero como canario y Gon-PC al final porque concentra lo específico de Windows
 (msvcrt, pythonw, schtasks). Si al medir con `timbre read` la Mac Mini resultara la de más proyectos vivos, se
@@ -1140,9 +1191,11 @@ Por máquina, en orden:
 
 1. **Ensayo en sombra** (solo lectura, antes de mover producción): copiar el `state_dir` a un directorio temporal;
    correr `tick --dry-run --json --state-dir <copia>` con el código de producción y luego con el del PR, seguidos, 3
-   veces. Comparar `dry_run_*` (fact_key, client_message_id, kind). Diferencias que persisten en las 3 corridas y no
+   veces, cada vez sobre una copia nueva del `state_dir` vivo. Comparar las acciones reales anunciadas (clave,
+   client_message_id y texto), no los nombres de los eventos `dry_run_*` (nota 12). En la ola 2 el ensayo de Gon-PC
+   (256 marcas, campo `nota`) es obligatorio antes de tocar cualquier máquina, aunque el canario sea otra. Diferencias que persisten en las 3 corridas y no
    están declaradas → no se despliega.
-2. Solo PR9: `python -m timbre autostart uninstall --json` y comprobar que no corre ningún tick (`pgrep -f "timbre"`
+2. **Toda la ola 2** (P1-3) y el PR9: `python -m timbre autostart uninstall --json` y comprobar que no corre ningún tick (`pgrep -f "timbre"`
    en macOS, `Get-Process pythonw` en Gon-PC) antes de seguir.
 3. `git -C <producción> fetch origin && git -C <producción> checkout main && git -C <producción> pull --ff-only`.
 4. `autostart install` desde la carpeta de producción (AGENTS.md, paso 3).
@@ -1376,3 +1429,36 @@ base).
   `TRANSIENT_ITEM_LIMIT`.
 - 22: restos de proyectos borrados de AO; `status=ok` con huecos.
 - 23: aviso de saldo perdido si el de cuota sigue en cola.
+
+## 16. Respuesta a la ronda 2 de Fable
+
+Veredicto de la ronda 2: CAMBIOS REQUERIDOS, con P1-1 y P1-2 cerrados y 1 P1 nuevo, ningún P0. Publicado
+íntegro en el PR #20. Las sondas `p6` (la foto perdida antes de guardar → 0 avisos pendientes entregados, frente a 2)
+y `p7` (la reversión de emergencia ya no duplica) se volvieron a correr y dan sus salidas.
+
+**P1-3, cerrado.** Mover `last_foto.json` volvía destructiva la migración. Ahora:
+- hay un orden fijo: copia v1 → escribir v2 → mover la foto, y solo en el primer guardado de un tick real;
+- cargar no toca disco, así que un tick que no guarda deja todo como estaba;
+- una carga v2 que encuentra la foto la mueve sin leerla;
+- la ola 2 detiene la tarea antes del `pull`;
+- se corrigió "idempotente" en §6.7;
+- hay prueba nueva por `run_tick` y una variante de `--cut-migration` cuyo primer tick no escribe (§4.3, §6.7,
+  §8 paso 2).
+
+**P2 de la ronda 2:**
+1. **Contradicciones entre el cuerpo y el §15**, corregidas en su sección: §4.3 (sin `state.json` se usa la foto;
+   anclas desde la clave), §6.7 (carga tolerante), §6.8 (el candado que no abre da una excepción visible),
+   PR2 (9 pruebas; las sesiones de proyectos no procesados se refrescan; `unreadable_since` en v1), PR5 (runbook
+   completo), PR10 (lint obligatorio desde el PR4) y §8 (el ensayo compara acciones reales, con una copia nueva por
+   corrida). El esqueleto gana `Mark.anchor`, `Mark.extra`, `QueuedAlert.sticky`, `Plan.ci_holds` y
+   `keys.unreadable`. Las notas 8, 16, 21 y 24 de la ronda 1 se llevaron a las listas de su PR (PR5, PR8, PR0, PR4).
+2. **§3.5 fija qué es "la foto actual"**: todos los ids que listó `session ls`, incluidas las sesiones con hueco.
+3. **`kept_ci` se deriva de `KINDS`** (`ci_kept_by`), así que el PR-F2b sí es una fila.
+4. **Olas de los PRs nuevos:** B4, B7 y ES en la ola 1; F2b en la ola 3. Quedan fuera del tramo que deshace la
+   reversión de la ola 2. `KINDS` entra en el PR3.
+5. **Lo que se pierde en un arranque en frío**, ahora con nombre, y evento + Telegram `remigrated_v1` si el código
+   nuevo vuelve a encontrar un v1.
+6. **El PR de limpieza tiene nombre:** PR11, en la ola 4, con su condición.
+7. **Ida y vuelta en la red** (`--reverse` variante d). El PR4 siempre escribe `version: 1`.
+8. **Un repo con 200 o más PR** queda con hueco `PRS` sin aviso: a seguimiento en el issue #21.
+9. **El canario con pocas marcas:** el ensayo en sombra de Gon-PC es obligatorio antes de la ola 2.
