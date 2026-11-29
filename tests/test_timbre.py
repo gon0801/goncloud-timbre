@@ -7436,7 +7436,10 @@ class TestStateAndCli(unittest.TestCase):
             self.assertEqual(rc_mac, EXIT_OK)
             cli_parsed = plistlib.loads(buf_mac.getvalue().encode("utf-8"))
             self.assertEqual(cli_parsed["StartInterval"], 60)
-            self.assertEqual(cli_parsed["WorkingDirectory"], str(repo_dir.resolve()))
+            # The CLI resolves --repo-dir only when rendering for its own platform; on a
+            # Windows host a darwin render keeps the path as given (8.3 short names included).
+            expected_dir = repo_dir.resolve() if sys.platform == "darwin" else repo_dir
+            self.assertEqual(cli_parsed["WorkingDirectory"], str(expected_dir))
 
             # CLI autostart render --platform win32 -> contains /RL LIMITED
             buf_win = io.StringIO()
