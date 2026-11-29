@@ -8,10 +8,14 @@ of wave 1) produced for one seed, recorded with
 
 This test regenerates each scenario, runs it in-process through `run_tick` and
 compares the trace byte for byte. A seed whose behaviour changed on purpose after
-c46fabe carries `expected_diff: B4` (one escalation per project and tick), recorded
-only when `tools/replay_diff.py::b4_difference` proves B4 explains every difference,
+c46fabe carries `expected_diff`, recorded only when
+`tools/replay_diff.py::declared_difference` proves the label explains every difference,
 and pins the head trace under `head_ticks`; the base trace stays next to it so the
-difference can be read in review. There is no mask.
+difference can be read in review. There is no mask. The labels:
+- `B4`: one escalation per project and tick (`b4_difference`).
+- `textos`: the F2a, F2b, F3a and F3b summaries in Spanish (PR-ES). Nothing but the
+  text of those facts changed: same sends, sessions, client_message_ids, keys, state
+  and ticks (`restore_texts` gives the base's text back and must land on the base).
 """
 
 from __future__ import annotations
@@ -45,7 +49,7 @@ EXTRA_SEEDS = (114, 118, 147, 184, 190, 216, 293, 319, 335, 366)
 # waiting, the pruning of a later tick, so `b4_difference` cannot prove it and
 # `--write-golden` refuses it. Seed 51 takes its place.
 SEEDS = (*range(1, 25), *range(26, 52), *EXTRA_SEEDS)
-DECLARED_DIFFS = {"B4"}
+DECLARED_DIFFS = {"B4", "textos", "B4+textos"}
 RECORD_HINT = (
     "python3 tools/replay_diff.py --base c46fabe --base-label c46fabe "
     "--seed-list 1-24,26-51,114,118,147,184,190,216,293,319,335,366 --write-golden tests/replay/golden"
@@ -143,8 +147,8 @@ class TestReplayGolden(unittest.TestCase):
                 self.assertIn(label, DECLARED_DIFFS)
                 self.assertNotEqual(golden["ticks"], golden["head_ticks"],
                                     "a seed marked expected_diff must still differ from c46fabe")
-                self.assertTrue(replay_diff.b4_difference(golden["ticks"], golden["head_ticks"]),
-                                "B4 has to explain every difference of the seed, tick by tick")
+                self.assertEqual(replay_diff.declared_difference(golden["ticks"], golden["head_ticks"]), label,
+                                 f"{label} has to explain every difference of the seed, tick by tick")
 
     def test_the_seeds_cover_every_fact_and_failure_path(self) -> None:
         inputs: set[str] = set()
