@@ -10,7 +10,8 @@ Container types, dates, numbers and enum values stay. `client_message_id` is
 recomputed from the redacted key with Timbre's formula (`sha256(key)[:24]`), so the
 fixture keeps the invariant the code relies on.
 
-Two checks run on the output before the tool succeeds:
+Two checks run on the output in memory, before anything is written; if either
+fails, nothing is written and the rejected values are never printed:
 - leaks: no original project, session or repo id and no machine name survives;
 - neutrality: every text leaf and every data key matches `is_neutral` (the same
   rule `tests/test_fixtures_neutral.py` enforces on `tests/fixtures/state/`).
@@ -35,6 +36,8 @@ PROJECT_FIELDS = frozenset({"project_id", "projectId"})
 SESSION_FIELDS = frozenset({"session_id", "source_session_id", "orch_id", "orchestrator_id"})
 TURN_FIELDS = frozenset({"source_turn_id", "turn_id", "wake_turn_id"})
 SHA_FIELDS = frozenset({"head_sha", "target_sha"})
+ID_KIND_BY_PARENT = {"last_turn": "turn", "open_turn": "turn", "failed_turns": "turn",
+                     "completed_turns": "turn", "pending_reports": "rpt"}
 FILES = ("state.json", "last_foto.json", "silence.json")
 
 # Segment kinds of each fact-key prefix, in c46fabe's formats. None keeps the segment.
@@ -109,19 +112,25 @@ def is_neutral(value: str) -> bool:
     return bool(pieces) and all(p in KEY_WORDS or p in ENUM_VALUES or _TOKEN.match(p) for p in pieces)
 
 
-def neutral_violations(obj: Any, path: str = "$") -> list[str]:
-    """Every text leaf or data key that is not neutral, with its JSON path."""
+def neutral_violations(obj: Any, path: str = "$", *, show_values: bool = True) -> list[str]:
+    """Every text leaf or data key that is not neutral, with its JSON path.
+
+    With `show_values=False` the rejected value never appears, not even as a segment of
+    a later path: that is what the tool prints, since the value is what is being hidden.
+    """
     found: list[str] = []
     if isinstance(obj, dict):
         for key, value in obj.items():
-            if key not in FIELD_NAMES and not is_neutral(key):
-                found.append(f"{path} key {key!r}")
-            found.extend(neutral_violations(value, f"{path}.{key}"))
+            neutral = key in FIELD_NAMES or is_neutral(key)
+            shown = key if neutral or show_values else "<rechazada>"
+            if not neutral:
+                found.append(f"{path} key {key!r}" if show_values else f"{path} key <rechazada>")
+            found.extend(neutral_violations(value, f"{path}.{shown}", show_values=show_values))
     elif isinstance(obj, list):
         for index, value in enumerate(obj):
-            found.extend(neutral_violations(value, f"{path}[{index}]"))
+            found.extend(neutral_violations(value, f"{path}[{index}]", show_values=show_values))
     elif isinstance(obj, str) and not is_neutral(obj):
-        found.append(f"{path} = {obj!r}")
+        found.append(f"{path} = {obj!r}" if show_values else f"{path} = <rechazado>")
     return found
 
 
@@ -232,7 +241,10 @@ class Redactor:
             elif key in SESSION_FIELDS and isinstance(value, str):
                 out[new_key] = self.alias("sess", value)
             elif key == "id" and isinstance(value, str):
-                out[new_key] = self.known(value) or self.alias("id", value)
+                # A turn or a report gets the alias its fact keys use (f7, f8, qback),
+                # so the same id never becomes two names.
+                kind = ID_KIND_BY_PARENT.get(parent)
+                out[new_key] = self.alias(kind, value) if kind else (self.known(value) or self.alias("id", value))
             elif key in SHA_FIELDS and isinstance(value, str):
                 out[new_key] = self.alias("sha", value)
             elif key == "run_id" and isinstance(value, str):
@@ -285,20 +297,25 @@ def redact_dir(src: Path, dst: Path, machine_alias: str) -> dict[str, Any]:
     for key, entry in (outputs["state.json"] or {}).get("sent_keys", {}).items():
         if "client_message_id" in entry:
             entry["client_message_id"] = client_message_id(key)
-    dst.mkdir(parents=True, exist_ok=True)
-    for name, payload in outputs.items():
-        if payload is not None:
-            (dst / name).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    blob = "".join((dst / name).read_text(encoding="utf-8") for name in FILES if (dst / name).exists())
+    texts = {name: json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+             for name, payload in outputs.items() if payload is not None}
+    # Check before writing: a rejected file must never land where `git add` can pick it up.
+    blob = "".join(texts.values())
     leaks = sorted(original for original in redactor.originals() if original in blob)
     violations = [f"{name}: {v}" for name, payload in outputs.items() if payload is not None
-                  for v in neutral_violations(payload)]
+                  for v in neutral_violations(payload, show_values=False)]
+    written = not leaks and not violations
+    if written:
+        dst.mkdir(parents=True, exist_ok=True)
+        for name, text in texts.items():
+            (dst / name).write_text(text, encoding="utf-8")
     return {
         "machine": machine_alias,
         "projects": len(redactor.maps.get("proj", {})),
         "sessions": len(redactor.maps.get("sess", {})),
         "leaks": len(leaks),
         "non_neutral": violations,
+        "written": written,
     }
 
 

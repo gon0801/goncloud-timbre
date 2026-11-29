@@ -1050,7 +1050,7 @@
       "updated_at": "2026-11-29T03:05:16.347487Z",
       "pr_numbers": [],
       "last_turn": {
-        "id": "id-1",
+        "id": "turn-1",
         "state": "completed",
         "started_at": "2026-11-23T01:11:19Z",
         "completed_at": "2026-11-23T01:11:33Z",
@@ -1066,42 +1066,42 @@
       "failed_turns": [],
       "completed_turns": [
         {
-          "id": "id-2",
+          "id": "turn-2",
           "state": "completed",
           "started_at": "2026-11-23T00:39:49Z",
           "completed_at": "2026-11-23T00:40:07Z",
           "error": null
         },
         {
-          "id": "id-3",
+          "id": "turn-3",
           "state": "completed",
           "started_at": "2026-11-23T00:44:54Z",
           "completed_at": "2026-11-23T00:45:04Z",
           "error": null
         },
         {
-          "id": "id-4",
+          "id": "turn-4",
           "state": "completed",
           "started_at": "2026-11-23T00:49:59Z",
           "completed_at": "2026-11-23T00:50:09Z",
           "error": null
         },
         {
-          "id": "id-5",
+          "id": "turn-5",
           "state": "completed",
           "started_at": "2026-11-23T00:53:03Z",
           "completed_at": "2026-11-23T00:53:11Z",
           "error": null
         },
         {
-          "id": "id-6",
+          "id": "turn-6",
           "state": "completed",
           "started_at": "2026-11-23T01:06:14Z",
           "completed_at": "2026-11-23T01:06:25Z",
           "error": null
         },
         {
-          "id": "id-1",
+          "id": "turn-1",
           "state": "completed",
           "started_at": "2026-11-23T01:11:19Z",
           "completed_at": "2026-11-23T01:11:33Z",

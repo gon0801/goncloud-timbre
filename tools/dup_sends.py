@@ -4,9 +4,12 @@
     python3 tools/dup_sends.py <state_dir>/events.jsonl --since 2026-11-29T18:00:00Z
 
 A fact is delivered to the coordinator by a `sent` or a `recovered` event and to
-David by a `notified_david` or a `david_retry_sent` event. Any `fact_key` with two
-deliveries of the same kind since `--since` is a duplicate. Events without a
-`fact_key` (the quota notice logs only its project) are counted, never matched.
+David by a `notified_david` or a `david_retry_sent` event. Deliveries are counted
+over the whole file: a `fact_key` with two or more deliveries on the same channel,
+at least one of them at or after `--since`, is a duplicate. That catches the resend
+a deploy causes: the old code delivered at 17:00, the new one again at 18:01. Events
+without a `fact_key` (the quota notice logs only its project) are counted, never
+matched.
 
 Prints a JSON summary. Exit 0 with no duplicate, 1 with any, 2 on unreadable input.
 Standard library only.
@@ -34,7 +37,7 @@ def parse_ts(raw: str) -> datetime:
 
 
 def find_duplicates(lines: list[str], since: datetime) -> dict[str, Any]:
-    deliveries: dict[tuple[str, str], list[str]] = defaultdict(list)
+    deliveries: dict[tuple[str, str], list[tuple[bool, str]]] = defaultdict(list)
     without_key = 0
     unreadable = 0
     considered = 0
@@ -49,18 +52,19 @@ def find_duplicates(lines: list[str], since: datetime) -> dict[str, Any]:
             continue
         name = event.get("event")
         channel = "coordinator" if name in COORDINATOR else "david" if name in DAVID else None
-        if channel is None or at < since:
+        if channel is None:
             continue
-        considered += 1
+        recent = at >= since
+        considered += recent
         key = event.get("fact_key")
         if not isinstance(key, str) or not key:
-            without_key += 1
+            without_key += recent
             continue
-        deliveries[(channel, key)].append(f"{event['ts']} {name}")
+        deliveries[(channel, key)].append((recent, f"{event['ts']} {name}"))
     duplicates = [
-        {"channel": channel, "fact_key": key, "deliveries": seen}
+        {"channel": channel, "fact_key": key, "deliveries": [label for _, label in seen]}
         for (channel, key), seen in sorted(deliveries.items())
-        if len(seen) > 1
+        if len(seen) > 1 and any(recent for recent, _ in seen)
     ]
     return {
         "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"),

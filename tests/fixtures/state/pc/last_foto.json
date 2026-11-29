@@ -694,7 +694,7 @@
       "updated_at": "2026-11-29T05:43:07.084113Z",
       "pr_numbers": [],
       "last_turn": {
-        "id": "id-1",
+        "id": "turn-11",
         "state": "completed",
         "started_at": "2026-11-27T04:49:44Z",
         "completed_at": "2026-11-27T04:50:13Z",
@@ -710,14 +710,14 @@
       "failed_turns": [],
       "completed_turns": [
         {
-          "id": "id-2",
+          "id": "turn-12",
           "state": "completed",
           "started_at": "2026-11-24T23:14:03Z",
           "completed_at": "2026-11-24T23:14:30Z",
           "error": null
         },
         {
-          "id": "id-1",
+          "id": "turn-11",
           "state": "completed",
           "started_at": "2026-11-27T04:49:44Z",
           "completed_at": "2026-11-27T04:50:13Z",
@@ -1283,7 +1283,7 @@
       "updated_at": "2026-11-29T11:18:08.582480Z",
       "pr_numbers": [],
       "last_turn": {
-        "id": "id-3",
+        "id": "turn-13",
         "state": "completed",
         "started_at": "2026-11-29T11:18:03Z",
         "completed_at": "2026-11-29T11:18:08Z",
@@ -1293,174 +1293,174 @@
       "progress": {
         "last_entry_at": "2026-11-29T11:18:07Z",
         "last_step": "<redactado>",
-        "turn_id": "turn-12"
+        "turn_id": "turn-13"
       },
       "open_turn": null,
       "failed_turns": [],
       "completed_turns": [
         {
-          "id": "id-4",
+          "id": "turn-14",
           "state": "completed",
           "started_at": "2026-11-29T08:32:28Z",
           "completed_at": "2026-11-29T08:33:39Z",
           "error": null
         },
         {
-          "id": "id-5",
+          "id": "turn-15",
           "state": "completed",
           "started_at": "2026-11-29T08:34:03Z",
           "completed_at": "2026-11-29T08:34:08Z",
           "error": null
         },
         {
-          "id": "id-6",
+          "id": "turn-16",
           "state": "completed",
           "started_at": "2026-11-29T09:12:03Z",
           "completed_at": "2026-11-29T09:12:47Z",
           "error": null
         },
         {
-          "id": "id-7",
+          "id": "turn-17",
           "state": "completed",
           "started_at": "2026-11-29T09:25:11Z",
           "completed_at": "2026-11-29T09:26:06Z",
           "error": null
         },
         {
-          "id": "id-8",
+          "id": "turn-18",
           "state": "completed",
           "started_at": "2026-11-29T09:28:02Z",
           "completed_at": "2026-11-29T09:28:19Z",
           "error": null
         },
         {
-          "id": "id-9",
+          "id": "turn-19",
           "state": "completed",
           "started_at": "2026-11-29T09:39:03Z",
           "completed_at": "2026-11-29T09:39:26Z",
           "error": null
         },
         {
-          "id": "id-10",
+          "id": "turn-20",
           "state": "completed",
           "started_at": "2026-11-29T09:48:03Z",
           "completed_at": "2026-11-29T09:48:26Z",
           "error": null
         },
         {
-          "id": "id-11",
+          "id": "turn-21",
           "state": "completed",
           "started_at": "2026-11-29T09:49:03Z",
           "completed_at": "2026-11-29T09:49:15Z",
           "error": null
         },
         {
-          "id": "id-12",
+          "id": "turn-22",
           "state": "completed",
           "started_at": "2026-11-29T09:51:03Z",
           "completed_at": "2026-11-29T09:51:12Z",
           "error": null
         },
         {
-          "id": "id-13",
+          "id": "turn-23",
           "state": "completed",
           "started_at": "2026-11-29T09:51:32Z",
           "completed_at": "2026-11-29T09:52:39Z",
           "error": null
         },
         {
-          "id": "id-14",
+          "id": "turn-24",
           "state": "completed",
           "started_at": "2026-11-29T09:57:03Z",
           "completed_at": "2026-11-29T09:57:19Z",
           "error": null
         },
         {
-          "id": "id-15",
+          "id": "turn-25",
           "state": "completed",
           "started_at": "2026-11-29T10:01:03Z",
           "completed_at": "2026-11-29T10:01:46Z",
           "error": null
         },
         {
-          "id": "id-16",
+          "id": "turn-26",
           "state": "completed",
           "started_at": "2026-11-29T10:02:32Z",
           "completed_at": "2026-11-29T10:03:02Z",
           "error": null
         },
         {
-          "id": "id-17",
+          "id": "turn-27",
           "state": "completed",
           "started_at": "2026-11-29T10:31:36Z",
           "completed_at": "2026-11-29T10:32:33Z",
           "error": null
         },
         {
-          "id": "id-18",
+          "id": "turn-28",
           "state": "completed",
           "started_at": "2026-11-29T10:33:03Z",
           "completed_at": "2026-11-29T10:33:08Z",
           "error": null
         },
         {
-          "id": "id-19",
+          "id": "turn-29",
           "state": "completed",
           "started_at": "2026-11-29T11:03:41Z",
           "completed_at": "2026-11-29T11:04:21Z",
           "error": null
         },
         {
-          "id": "id-20",
+          "id": "turn-30",
           "state": "completed",
           "started_at": "2026-11-29T11:09:03Z",
           "completed_at": "2026-11-29T11:09:28Z",
           "error": null
         },
         {
-          "id": "id-21",
+          "id": "turn-31",
           "state": "completed",
           "started_at": "2026-11-29T11:11:03Z",
           "completed_at": "2026-11-29T11:11:27Z",
           "error": null
         },
         {
-          "id": "id-22",
+          "id": "turn-32",
           "state": "completed",
           "started_at": "2026-11-29T11:11:45Z",
           "completed_at": "2026-11-29T11:12:08Z",
           "error": null
         },
         {
-          "id": "id-23",
+          "id": "turn-33",
           "state": "completed",
           "started_at": "2026-11-29T11:12:32Z",
           "completed_at": "2026-11-29T11:12:36Z",
           "error": null
         },
         {
-          "id": "id-24",
+          "id": "turn-34",
           "state": "completed",
           "started_at": "2026-11-29T11:14:16Z",
           "completed_at": "2026-11-29T11:14:23Z",
           "error": null
         },
         {
-          "id": "id-25",
+          "id": "turn-35",
           "state": "completed",
           "started_at": "2026-11-29T11:15:32Z",
           "completed_at": "2026-11-29T11:16:20Z",
           "error": null
         },
         {
-          "id": "id-26",
+          "id": "turn-36",
           "state": "completed",
           "started_at": "2026-11-29T11:16:39Z",
           "completed_at": "2026-11-29T11:17:31Z",
           "error": null
         },
         {
-          "id": "id-3",
+          "id": "turn-13",
           "state": "completed",
           "started_at": "2026-11-29T11:18:03Z",
           "completed_at": "2026-11-29T11:18:08Z",
@@ -1527,10 +1527,10 @@
       "progress": {
         "last_entry_at": "2026-11-29T11:23:32Z",
         "last_step": "<redactado>",
-        "turn_id": "turn-13"
+        "turn_id": "turn-37"
       },
       "open_turn": {
-        "id": "id-27",
+        "id": "turn-37",
         "state": "running",
         "started_at": "2026-11-29T11:17:16Z",
         "completed_at": null,
@@ -2075,511 +2075,511 @@
   "failed_gh_repos": [],
   "pending_reports": [
     {
-      "id": "id-28",
+      "id": "rpt-85",
       "session_id": "sess-65",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T11:16:39.482739Z"
     },
     {
-      "id": "id-29",
+      "id": "rpt-86",
       "session_id": "sess-65",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T11:14:11.731796Z"
     },
     {
-      "id": "id-30",
+      "id": "rpt-87",
       "session_id": "sess-65",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T11:11:40.913665Z"
     },
     {
-      "id": "id-31",
+      "id": "rpt-84",
       "session_id": "sess-65",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T11:10:29.815709Z"
     },
     {
-      "id": "id-32",
+      "id": "rpt-83",
       "session_id": "sess-65",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T11:08:53.190192Z"
     },
     {
-      "id": "id-33",
+      "id": "rpt-82",
       "session_id": "sess-65",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T11:02:42.975212Z"
     },
     {
-      "id": "id-34",
+      "id": "rpt-88",
       "session_id": "sess-65",
       "project_id": "proj-2",
       "state": "",
       "created_at": "2026-11-29T11:02:12.425213Z"
     },
     {
-      "id": "id-35",
+      "id": "rpt-89",
       "session_id": "sess-65",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T11:02:08.926605Z"
     },
     {
-      "id": "id-36",
+      "id": "rpt-81",
       "session_id": "sess-64",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T10:03:22.736235Z"
     },
     {
-      "id": "id-37",
+      "id": "rpt-80",
       "session_id": "sess-64",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T10:00:32.177720Z"
     },
     {
-      "id": "id-38",
+      "id": "rpt-79",
       "session_id": "sess-64",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T09:56:45.348281Z"
     },
     {
-      "id": "id-39",
+      "id": "rpt-78",
       "session_id": "sess-64",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T09:48:36.087255Z"
     },
     {
-      "id": "id-40",
+      "id": "rpt-77",
       "session_id": "sess-64",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T09:47:46.620860Z"
     },
     {
-      "id": "id-41",
+      "id": "rpt-76",
       "session_id": "sess-64",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T09:38:16.258269Z"
     },
     {
-      "id": "id-42",
+      "id": "rpt-75",
       "session_id": "sess-64",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T09:27:34.169720Z"
     },
     {
-      "id": "id-43",
+      "id": "rpt-74",
       "session_id": "sess-64",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-29T09:11:19.996654Z"
     },
     {
-      "id": "id-44",
+      "id": "rpt-73",
       "session_id": "sess-62",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T22:56:46.652052Z"
     },
     {
-      "id": "id-45",
+      "id": "rpt-72",
       "session_id": "sess-62",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T22:47:22.460163Z"
     },
     {
-      "id": "id-46",
+      "id": "rpt-71",
       "session_id": "sess-62",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T22:37:48.295471Z"
     },
     {
-      "id": "id-47",
+      "id": "rpt-70",
       "session_id": "sess-62",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T22:30:54.481747Z"
     },
     {
-      "id": "id-48",
+      "id": "rpt-69",
       "session_id": "sess-61",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T19:33:26.520348Z"
     },
     {
-      "id": "id-49",
+      "id": "rpt-90",
       "session_id": "sess-61",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T19:33:13.031416Z"
     },
     {
-      "id": "id-50",
+      "id": "rpt-68",
       "session_id": "sess-59",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T08:55:06.245296Z"
     },
     {
-      "id": "id-51",
+      "id": "rpt-67",
       "session_id": "sess-59",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T08:33:37.649572Z"
     },
     {
-      "id": "id-52",
+      "id": "rpt-66",
       "session_id": "sess-59",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T08:16:28.855803Z"
     },
     {
-      "id": "id-53",
+      "id": "rpt-65",
       "session_id": "sess-58",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T08:08:19.718751Z"
     },
     {
-      "id": "id-54",
+      "id": "rpt-64",
       "session_id": "sess-58",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T07:45:08.770096Z"
     },
     {
-      "id": "id-55",
+      "id": "rpt-63",
       "session_id": "sess-58",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T05:52:42.876562Z"
     },
     {
-      "id": "id-56",
+      "id": "rpt-62",
       "session_id": "sess-57",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T03:57:30.139254Z"
     },
     {
-      "id": "id-57",
+      "id": "rpt-61",
       "session_id": "sess-57",
       "project_id": "proj-2",
       "state": "needs_input",
       "created_at": "2026-11-27T02:59:03.023932Z"
     },
     {
-      "id": "id-58",
+      "id": "rpt-91",
       "session_id": "sess-74",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T04:21:17.021183Z"
     },
     {
-      "id": "id-59",
+      "id": "rpt-92",
       "session_id": "sess-78",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:37:19.548951Z"
     },
     {
-      "id": "id-60",
+      "id": "rpt-93",
       "session_id": "sess-79",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:37:19.486353Z"
     },
     {
-      "id": "id-61",
+      "id": "rpt-94",
       "session_id": "sess-68",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:37:18.428103Z"
     },
     {
-      "id": "id-62",
+      "id": "rpt-95",
       "session_id": "sess-80",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:37:16.034939Z"
     },
     {
-      "id": "id-63",
+      "id": "rpt-96",
       "session_id": "sess-69",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:37:14.826062Z"
     },
     {
-      "id": "id-64",
+      "id": "rpt-97",
       "session_id": "sess-75",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:37:14.007795Z"
     },
     {
-      "id": "id-65",
+      "id": "rpt-98",
       "session_id": "sess-82",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:37:11.570663Z"
     },
     {
-      "id": "id-66",
+      "id": "rpt-99",
       "session_id": "sess-71",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:37:09.321725Z"
     },
     {
-      "id": "id-67",
+      "id": "rpt-100",
       "session_id": "sess-70",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:37:05.551854Z"
     },
     {
-      "id": "id-68",
+      "id": "rpt-101",
       "session_id": "sess-71",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T01:22:31.947619Z"
     },
     {
-      "id": "id-69",
+      "id": "rpt-102",
       "session_id": "sess-68",
       "project_id": "proj-4",
       "state": "needs_input",
       "created_at": "2026-11-20T00:42:35.678004Z"
     },
     {
-      "id": "id-70",
+      "id": "rpt-103",
       "session_id": "sess-69",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T00:22:09.726969Z"
     },
     {
-      "id": "id-71",
+      "id": "rpt-104",
       "session_id": "sess-69",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-20T00:02:29.236824Z"
     },
     {
-      "id": "id-72",
+      "id": "rpt-105",
       "session_id": "sess-70",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T23:24:58.183059Z"
     },
     {
-      "id": "id-73",
+      "id": "rpt-106",
       "session_id": "sess-80",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T23:02:13.068548Z"
     },
     {
-      "id": "id-74",
+      "id": "rpt-107",
       "session_id": "sess-75",
       "project_id": "proj-4",
       "state": "stuck",
       "created_at": "2026-11-19T21:56:52.345621Z"
     },
     {
-      "id": "id-75",
+      "id": "rpt-108",
       "session_id": "sess-78",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T21:00:12.673480Z"
     },
     {
-      "id": "id-76",
+      "id": "rpt-109",
       "session_id": "sess-82",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T19:13:05.997147Z"
     },
     {
-      "id": "id-77",
+      "id": "rpt-110",
       "session_id": "sess-75",
       "project_id": "proj-4",
       "state": "stuck",
       "created_at": "2026-11-19T17:38:33.381076Z"
     },
     {
-      "id": "id-78",
+      "id": "rpt-111",
       "session_id": "sess-79",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T17:38:27.194711Z"
     },
     {
-      "id": "id-79",
+      "id": "rpt-112",
       "session_id": "sess-80",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T17:03:41.495250Z"
     },
     {
-      "id": "id-80",
+      "id": "rpt-113",
       "session_id": "sess-75",
       "project_id": "proj-4",
       "state": "needs_input",
       "created_at": "2026-11-19T16:42:40.406830Z"
     },
     {
-      "id": "id-81",
+      "id": "rpt-114",
       "session_id": "sess-78",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T16:36:12.792750Z"
     },
     {
-      "id": "id-82",
+      "id": "rpt-115",
       "session_id": "sess-75",
       "project_id": "proj-4",
       "state": "needs_input",
       "created_at": "2026-11-19T16:32:41.515861Z"
     },
     {
-      "id": "id-83",
+      "id": "rpt-116",
       "session_id": "sess-78",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T16:27:33.866602Z"
     },
     {
-      "id": "id-84",
+      "id": "rpt-117",
       "session_id": "sess-80",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T15:39:51.305463Z"
     },
     {
-      "id": "id-85",
+      "id": "rpt-118",
       "session_id": "sess-78",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T15:25:03.312536Z"
     },
     {
-      "id": "id-86",
+      "id": "rpt-119",
       "session_id": "sess-80",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T15:11:14.323903Z"
     },
     {
-      "id": "id-87",
+      "id": "rpt-120",
       "session_id": "sess-75",
       "project_id": "proj-4",
       "state": "stuck",
       "created_at": "2026-11-19T15:10:03.568890Z"
     },
     {
-      "id": "id-88",
+      "id": "rpt-121",
       "session_id": "sess-75",
       "project_id": "proj-4",
       "state": "needs_input",
       "created_at": "2026-11-19T14:56:04.489491Z"
     },
     {
-      "id": "id-89",
+      "id": "rpt-122",
       "session_id": "sess-78",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T10:00:44.340115Z"
     },
     {
-      "id": "id-90",
+      "id": "rpt-123",
       "session_id": "sess-78",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T09:53:05.931301Z"
     },
     {
-      "id": "id-91",
+      "id": "rpt-124",
       "session_id": "sess-78",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T09:46:10.826437Z"
     },
     {
-      "id": "id-92",
+      "id": "rpt-125",
       "session_id": "sess-78",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T09:41:37.345966Z"
     },
     {
-      "id": "id-93",
+      "id": "rpt-126",
       "session_id": "sess-79",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T09:29:46.546262Z"
     },
     {
-      "id": "id-94",
+      "id": "rpt-127",
       "session_id": "sess-77",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T08:52:24.425158Z"
     },
     {
-      "id": "id-95",
+      "id": "rpt-128",
       "session_id": "sess-75",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T08:49:52.127159Z"
     },
     {
-      "id": "id-96",
+      "id": "rpt-129",
       "session_id": "sess-76",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T08:19:20.525575Z"
     },
     {
-      "id": "id-97",
+      "id": "rpt-130",
       "session_id": "sess-76",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T08:14:37.107420Z"
     },
     {
-      "id": "id-98",
+      "id": "rpt-131",
       "session_id": "sess-76",
       "project_id": "proj-4",
       "state": "done",
       "created_at": "2026-11-19T07:59:21.540317Z"
     },
     {
-      "id": "id-99",
+      "id": "rpt-132",
       "session_id": "sess-91",
       "project_id": "proj-8",
       "state": "needs_input",
       "created_at": "2026-11-18T06:14:41.228161Z"
     },
     {
-      "id": "id-100",
+      "id": "rpt-133",
       "session_id": "sess-91",
       "project_id": "proj-8",
       "state": "done",
