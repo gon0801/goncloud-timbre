@@ -1999,6 +1999,19 @@ def run_tick(
             pid = notice.project_id
             kind_label = notice.kind_label
             notice_key = notice.fact_key
+            if silence.is_silenced(pid):
+                # Silenced earlier in this same tick by an escalation: one escalation per
+                # project, and its remaining notices wait like any silenced fact (B4).
+                record_event(
+                    {
+                        "ts": captured_str,
+                        "event": "suppressed_silenced",
+                        "project_id": pid,
+                        "kind": kind_label,
+                        "fact_key": notice_key,
+                    }
+                )
+                continue
             notice_ci_prs = tuple(
                 pr
                 for pr in (_extract_f2_ci_pr(hecho) for hecho in notice.facts)
