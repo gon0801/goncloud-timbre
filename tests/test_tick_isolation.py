@@ -197,6 +197,23 @@ class TestTickIsolation(unittest.TestCase):
             self.assertEqual(world.sends, [])
             self.assertNotIn("f9:beta:beta-1", state_of(Path(td))["sent_keys"])
 
+    def test_a_known_session_with_an_unreadable_id_is_not_announced_as_new(self) -> None:
+        # Same as above, but the broken item has a readable projectId and no readable id,
+        # so no gap can name the session: the project's gap alone keeps it known.
+        broken = sess("beta-1", "beta", "worker")
+        broken["id"] = ""
+        with tempfile.TemporaryDirectory() as td:
+            telegram = Telegram()
+            world = World(base_sessions("alpha", "beta"))
+            self.assertEqual(tick(Path(td), world, telegram, NOW).status, "ok")
+            world.sessions = base_sessions("alpha") + [sess("beta-orch", "beta", "orchestrator"), broken]
+            world.sends.clear()
+            self.assertEqual(tick(Path(td), world, telegram, NOW + timedelta(minutes=1)).status, "ok")
+            world.sessions = base_sessions("alpha", "beta")
+            self.assertEqual(tick(Path(td), world, telegram, NOW + timedelta(minutes=2)).status, "ok")
+            self.assertEqual(world.sends, [])
+            self.assertNotIn("f9:beta:beta-1", state_of(Path(td))["sent_keys"])
+
     def test_three_transient_items_stop_the_tick_as_offline(self) -> None:
         # Two slow items are two gaps; the third in the same tick means AO is hung.
         timeout = "command timed out after 10.0s"

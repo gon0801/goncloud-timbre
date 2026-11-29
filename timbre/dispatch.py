@@ -1116,7 +1116,16 @@ def _merge_last_foto(
             return True
         return pid in failed_project_ids
 
-    unread_known = curr_foto.unreadable_session_ids() - {s.id for s in curr_foto.sessions}
+    # A known session stays known while its project cannot be read: a gap may name it,
+    # or its id may be the unreadable part, so the project's gap alone must keep it.
+    current_ids = {s.id for s in curr_foto.sessions}
+    unread_projects = curr_foto.unread_projects()
+    unread_known = {
+        s.id
+        for s in prev_foto.sessions
+        if s.id not in current_ids
+        and (s.id in curr_foto.unreadable_session_ids() or s.project_id in unread_projects)
+    }
 
     prev_prs_by_key: dict[tuple[str, int], PrSnapshot] = {
         (pr.project_id, pr.number): pr for pr in prev_foto.open_prs
