@@ -48,14 +48,14 @@ class TestTheStateFixturesAreNeutral(unittest.TestCase):
 
     def test_the_rule_rejects_what_redaction_must_remove(self) -> None:
         for raw in (
-            "goncloud-orbit-32",
-            "comparativa-encargos-1g3jgj4r",
+            "cliente-ejemplo-32",
+            "encargo-inventado-9x7k2m",
             "/Users/someone/dev/repo",
             "https://github.com/someone/private-repo",
             "ghp_0123456789abcdefABCDEF",
-            "ao send --session goncloud-orbit-32 --message hola",
+            "ao send --session cliente-ejemplo-32 --message hola",
             "Revisa el pedido del cliente",
-            "f1:goncloud-orbit:goncloud-orbit-34:2026-11-23T19:36:16Z",
+            "f1:cliente-ejemplo:cliente-ejemplo-34:2026-11-23T19:36:16Z",
             "MacBook-Pro.local",
         ):
             with self.subTest(raw=raw):
