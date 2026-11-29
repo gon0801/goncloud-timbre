@@ -1,0 +1,21 @@
+{
+"seed": 20,
+"base": "c46fabe",
+"scenario": "d531d8753d7f77dc4e49aa8c783ab9e9cda9ca35bdff5c790d9493d6d9a8b59f",
+"ticks": [
+{"at": "2026-11-20T10:34:00Z", "hechos": 1, "sends": [["sess-1", "f9121a972291670f7c993640", "[TIMBRE] F6_worker_hung (proj-1): sess-3 lleva 683s sin avance (última entrada 2026-11-20T10:22:37Z; último paso: message: paso 1). Lee el estado real: ao session get sess-3 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f6:proj-1:sess-3:2026-11-20T10:22:37Z": ["sent", "f9121a972291670f7c993640"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
+{"at": "2026-11-20T10:35:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 1},
+{"at": "2026-11-20T10:37:00Z", "hechos": 2, "sends": [["sess-1", "21915d18b8dfe0130d887cda", "[TIMBRE] F7_turn_cut (proj-1): AO cortó el turno de sess-2 por falta de respuesta (falló 2026-11-20T10:36:48Z). Revisa qué alcanzó a hacer: ao session get sess-2 --transcript 20. Si el trabajo quedó a medias, reanúdalo con ao send o reinícialo sin cambiar de modelo."]], "state": {"sent+": {"f7:proj-1:sess-2:turn-2": ["sent", "21915d18b8dfe0130d887cda"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 2},
+{"at": "2026-11-20T10:38:00Z", "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 3},
+{"at": "2026-11-20T10:40:00Z", "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 4},
+{"at": "2026-11-20T10:43:00Z", "dry_run": true, "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 5},
+{"at": "2026-11-20T10:44:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 6},
+{"at": "2026-11-20T10:45:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 7},
+{"at": "2026-11-20T10:46:00Z", "hechos": 2, "sends": [["sess-1", "577d8808ab77a4d6d75bbf14", "[TIMBRE] F1_worker_idle (proj-1): 150s sin actividad. Lee el último reporte: ao session get sess-3 --transcript 20. Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y reportar al acabar (no esperes sin turno). Si llegan reportes viejos, compáralos con el estado actual."]], "state": {"sent+": {"f1:proj-1:sess-3:2026-11-20T10:43:30Z": ["sent", "577d8808ab77a4d6d75bbf14"]}, "streak": {"proj-1": 2}}, "status": "ok", "tick": 8},
+{"at": "2026-11-20T10:47:00Z", "hechos": 2, "silenced": [["proj-1", "orch_unresponsive_2_alerts"]], "state": {"queue": ["escalate_unresponsive:proj-1:2026-11-20T10:47:00Z"], "silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 2}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nEl coordinador no respondió después de 2 avisos seguidos. Pausé las alertas de este proyecto. Revisa Agent Orchestrator en machine-replay y reactívalo con timbre silence rm proj-1."], "tick": 9},
+{"at": "2026-11-20T10:49:00Z", "hechos": 2, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 2}}, "status": "ok", "tick": 10},
+{"at": "2026-11-20T10:53:00Z", "hechos": 1, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-20T10:54:00Z", "hechos": 1, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
+{"at": "2026-11-20T10:55:00Z", "hechos": 1, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 13}
+]
+}

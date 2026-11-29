@@ -1,0 +1,22 @@
+{
+"seed": 31,
+"base": "c46fabe",
+"scenario": "1cac6b11fb7d0fd26eeff4e95177e7058fefd29af5c5d067a570c9b1c46aaf95",
+"ticks": [
+{"at": "2026-11-20T08:12:00Z", "hechos": 1, "sends": [["sess-1", "963069f3c3f63a2eb2f2b464", "[TIMBRE] F1_worker_idle (proj-1): 1126s sin actividad. Lee el último reporte: ao session get sess-2 --transcript 20. Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y reportar al acabar (no esperes sin turno). Si llegan reportes viejos, compáralos con el estado actual."]], "state": {"sent+": {"f1:proj-1:sess-2:2026-11-20T07:53:14Z": ["sent", "963069f3c3f63a2eb2f2b464"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
+{"at": "2026-11-20T08:15:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 1},
+{"at": "2026-11-20T08:16:00Z", "hechos": 0, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 2},
+{"at": "2026-11-20T08:20:00Z", "hechos": 0, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 3},
+{"at": "2026-11-20T08:21:00Z", "hechos": 0, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 4},
+{"at": "2026-11-20T08:22:00Z", "hechos": 0, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 5},
+{"at": "2026-11-20T08:23:00Z", "hechos": 0, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 6},
+{"at": "2026-11-20T08:24:00Z", "hechos": 0, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
+{"at": "2026-11-20T08:26:00Z", "hechos": 0, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
+{"at": "2026-11-20T08:27:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 9},
+{"at": "2026-11-20T08:28:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-28T10:28:00Z", "hechos": 1, "state": {"sent-": ["f1:proj-1:sess-2:2026-11-20T07:53:14Z"], "silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-28T10:32:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
+{"at": "2026-11-28T10:33:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 13},
+{"at": "2026-11-28T10:34:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 14}
+]
+}

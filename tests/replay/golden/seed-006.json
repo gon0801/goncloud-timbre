@@ -1,0 +1,25 @@
+{
+"seed": 6,
+"base": "c46fabe",
+"scenario": "23dcca791d031039f738aac046c4bd266adbcc3434f116a8900938978e43f247",
+"ticks": [
+{"at": "2026-11-20T17:47:00Z", "hechos": 1, "sends": [["sess-1", "596fd39002793962c666b57d", "[TIMBRE] F1_worker_idle (proj-1): 993s sin actividad. Lee el último reporte: ao session get sess-2 --transcript 20. Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y reportar al acabar (no esperes sin turno). Si llegan reportes viejos, compáralos con el estado actual."]], "state": {"sent+": {"f1:proj-1:sess-2:2026-11-20T17:30:27Z": ["sent", "596fd39002793962c666b57d"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
+{"at": "2026-11-20T17:48:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 1},
+{"at": "2026-11-20T17:49:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 2},
+{"at": "2026-11-20T17:51:00Z", "hechos": 1, "sends": [["sess-1", "708944e1e86127dd05a8046b", "[TIMBRE] F2_ci_done (proj-1): PR #38 CI pending -> passing on sha-1"]], "state": {"sent+": {"f2b:proj-1:pr38:sha-1:passing": ["sent", "708944e1e86127dd05a8046b"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 3},
+{"at": "2026-11-20T17:52:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 4},
+{"at": "2026-11-20T17:53:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-20T18:22:40Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-6"}}, "silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 5},
+{"at": "2026-11-20T17:54:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-20T18:22:40Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-6"}}, "silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 6},
+{"at": "2026-11-20T17:55:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
+{"at": "2026-11-20T17:56:00Z", "hechos": 2, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
+{"at": "2026-11-20T21:00:00Z", "hechos": 2, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 9},
+{"at": "2026-11-20T21:01:00Z", "hechos": 2, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-20T21:02:00Z", "hechos": 2, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-20T21:03:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
+{"at": "2026-11-20T21:04:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 13},
+{"at": "2026-11-20T21:05:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-20T21:34:40Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-11"}}, "silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 14},
+{"at": "2026-11-20T21:06:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-20T21:34:40Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-11"}}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 15},
+{"at": "2026-11-20T21:11:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-20T21:34:40Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-11"}}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 16},
+{"at": "2026-11-20T21:12:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 17}
+]
+}

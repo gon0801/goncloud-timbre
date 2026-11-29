@@ -1,0 +1,21 @@
+{
+"seed": 34,
+"base": "c46fabe",
+"scenario": "9fc4d8fd4232e6ca3cb12d862c977cbff7d2befa14b1c7f26045aee7e566b80c",
+"ticks": [
+{"at": "2026-11-20T17:01:00Z", "hechos": 1, "sends": [["sess-1", "c4b7c64953c4c549dae3227d", "[TIMBRE] F6_worker_hung (proj-1): sess-2 lleva 657s sin avance (última entrada 2026-11-20T16:50:03Z; último paso: message: paso 1). Lee el estado real: ao session get sess-2 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f6:proj-1:sess-2:2026-11-20T16:50:03Z": ["sent", "c4b7c64953c4c549dae3227d"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
+{"at": "2026-11-20T17:07:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 1},
+{"at": "2026-11-27T22:07:00Z", "hechos": 0, "state": {"sent-": ["f6:proj-1:sess-2:2026-11-20T16:50:03Z"], "streak": {"proj-1": 1}}, "status": "ok", "tick": 2},
+{"at": "2026-11-28T01:06:00Z", "hechos": 1, "state": {"sent+": {"f4:proj-1:sess-1:2026-11-28T01:05:50Z": ["sent", null]}, "streak": {"proj-1": 1}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nSe cerró el coordinador y queda trabajo pendiente. Abre Agent Orchestrator en machine-replay para reanudarlo."], "tick": 3},
+{"at": "2026-11-28T01:09:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 4},
+{"at": "2026-11-28T01:11:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 5},
+{"at": "2026-11-28T01:12:00Z", "hechos": 1, "sends": [["sess-3", "2efea2a992ff2657457bddc4", "[TIMBRE] F9_worker_new (proj-1): Trabajador nuevo; lee su encargo: ao session get sess-4 --transcript 40. Si lo lanzaste tú y ya cumple la Compuerta de plan, no hagas nada; si no, adóptalo y aplícale la Compuerta de plan antes de que siga programando."]], "state": {"sent+": {"f9:proj-1:sess-4": ["sent", "2efea2a992ff2657457bddc4"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 6},
+{"at": "2026-11-28T01:13:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 7},
+{"at": "2026-11-28T01:14:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
+{"at": "2026-11-28T04:02:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "daemon_offline", "tick": 9},
+{"at": "2026-11-28T04:03:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-28T04:04:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-28T04:08:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "daemon_offline", "tick": 12},
+{"at": "2026-11-28T04:09:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 13}
+]
+}
