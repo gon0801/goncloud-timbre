@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    name: pruebas (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.12"   # Mac Mini
+          - os: ubuntu-latest
+            python: "3.14"   # MacBook Pro
+          - os: windows-latest
+            python: "3.14"   # Gon-PC
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # la red de reproducción compara contra commits viejos (c46fabe)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Suite completa
+        run: python -m unittest discover -s tests -q
