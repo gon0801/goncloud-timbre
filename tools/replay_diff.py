@@ -158,21 +158,57 @@ def first_difference(left: list[dict[str, Any]], right: list[dict[str, Any]]) ->
     return None
 
 
-# The fields PR4 declares dead: the head no longer writes them, so a byte
-# comparison reads the base without them and nothing else may differ.
-_STATE_DEAD_QUOTA_FIELDS = ("tz_label", "error_excerpt", "david_notified_at")
+# The fields PR4 declares dead: the base still writes them, the head must not, and
+# nothing else in the file may differ.
+_DEAD_QUOTA_FIELDS = ("tz_label", "error_excerpt", "david_notified_at")
+
+
+def head_dead_fields(raw: str) -> list[str]:
+    """The declared dead fields a state.json still writes, as readable paths."""
+    payload = json.loads(raw)
+    found: list[str] = []
+    if "hourly_sends" in payload:
+        found.append("hourly_sends")
+    for pid, wait in (payload.get("quota_wait") or {}).items():
+        for dead in _DEAD_QUOTA_FIELDS:
+            if dead in wait:
+                found.append(f"quota_wait[{pid}].{dead}")
+    for pid, check in (payload.get("last_alert_check") or {}).items():
+        if "orch_last_at" in check:
+            found.append(f"last_alert_check[{pid}].orch_last_at")
+    return found
 
 
 def normalize_state_json(raw: str) -> str:
-    """`state.json` with the declared dead fields removed, re-dumped for `cmp`."""
+    """The base's `state.json` without the declared dead fields, re-dumped for `cmp`."""
     payload = json.loads(raw) if raw.strip() else {}
     payload.pop("hourly_sends", None)
     for wait in (payload.get("quota_wait") or {}).values():
-        for dead in _STATE_DEAD_QUOTA_FIELDS:
+        for dead in _DEAD_QUOTA_FIELDS:
             wait.pop(dead, None)
     for check in (payload.get("last_alert_check") or {}).values():
         check.pop("orch_last_at", None)
     return json.dumps(payload, indent=2, ensure_ascii=False)
+
+
+def state_json_mismatch(ref_raw: str | None, got_raw: str | None) -> str | None:
+    """Why the head's state.json is not the base's, or None when they match.
+
+    An absent or empty file never counts as equal, and the head must already have
+    dropped every declared dead field: only the base is normalized.
+    """
+    if not ref_raw or not got_raw or not ref_raw.strip() or not got_raw.strip():
+        return "state.json ausente o vacio"
+    try:
+        head = json.loads(got_raw)
+    except json.JSONDecodeError as exc:
+        return f"state.json de la cabeza ilegible: {exc}"
+    dead = head_dead_fields(got_raw)
+    if dead:
+        return "la cabeza escribe campos muertos: " + ", ".join(dead)
+    if normalize_state_json(ref_raw) != json.dumps(head, indent=2, ensure_ascii=False):
+        return "el state.json escrito no es igual al de la base"
+    return None
 
 
 def describe(left: dict[str, Any] | None, right: dict[str, Any] | None, names: tuple[str, str]) -> str:
@@ -542,16 +578,12 @@ def main(argv: list[str] | None = None) -> int:
         for seed, scenario, ref, got, names, ref_state, got_state in results:
             at = first_difference(ref, got)
             if args.state_bytes:
-                same_state = (
-                    ref_state is not None
-                    and got_state is not None
-                    and normalize_state_json(ref_state) == normalize_state_json(got_state)
-                )
-                if at is not None or not same_state:
+                mismatch = state_json_mismatch(ref_state, got_state)
+                if at is not None or mismatch is not None:
                     unexpected += 1
                     where = f" en el tick {at}" if at is not None else ""
-                    print(f"semilla {seed}: DISTINTA{where}"
-                          + ("" if same_state else "; el state.json escrito no es igual"))
+                    reason = "" if mismatch is None else f"; {mismatch}"
+                    print(f"semilla {seed}: DISTINTA{where}{reason}")
                     if at is not None:
                         print(describe(ref[at] if at < len(ref) else None,
                                        got[at] if at < len(got) else None, names))

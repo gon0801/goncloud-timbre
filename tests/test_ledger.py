@@ -64,6 +64,14 @@ class TestTolerantLoading(unittest.TestCase):
             "sent_keys": {
                 "f9:proj-1:sess-1": {"nota": "un campo que Timbre no conoce"},
                 "f1:proj-1:sess-2:2026-11-20T00:00:00Z": {"status": "sent"},
+                "f1:proj-1:sess-3:2026-11-01T00:00:00Z": {
+                    "status": "sent",
+                    "sent_at": "2026-11-01T00:00:00Z",
+                },
+                "f1:proj-1:sess-4:2026-11-29T00:00:00Z": {
+                    "status": "sent",
+                    "created_at": "2026-11-29T00:00:00Z",
+                },
             },
             # Prefixes production no longer writes: they load and expire by TTL.
             "covered_idle": {"sess-2": "2026-11-20T00:00:00Z"},
@@ -83,6 +91,8 @@ class TestTolerantLoading(unittest.TestCase):
             ledger.prune(T0)
             self.assertIn("f9:proj-1:sess-1", ledger.marks)
             self.assertIn("f1:proj-1:sess-2:2026-11-20T00:00:00Z", ledger.marks)
+            self.assertIn("f1:proj-1:sess-4:2026-11-29T00:00:00Z", ledger.marks)
+            self.assertNotIn("f1:proj-1:sess-3:2026-11-01T00:00:00Z", ledger.marks)
             self.assertIsNone(ledger.covered_spell("sess-2"))
 
             out = Path(td) / "saved.json"

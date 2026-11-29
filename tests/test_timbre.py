@@ -2514,6 +2514,58 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertIn(cid, world2.send_calls[-1])
             self.assertIn("--message", world2.send_calls[-1])
 
+    def test_a_failed_send_keeps_the_empty_covered_idle_of_the_write_ahead(self) -> None:
+        t_orch = _utc(2026, 11, 22, 10, 0, 0)
+        t_worker = _utc(2026, 11, 22, 10, 2, 0)
+        t_tick = _utc(2026, 11, 22, 10, 5, 0)
+        fk = f"f1:proj-a:w-1:{format_utc_timestamp(t_worker)}"
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_worker,
+                    ),
+                ],
+                send_returncode=1,
+                send_stderr="ao send: transport error",
+            )
+            report = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                now=lambda: t_tick,
+            )
+
+            self.assertEqual([a["event"] for a in report.actions], ["send_error"])
+            on_disk = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+            mark = on_disk["sent_keys"][fk]
+            self.assertEqual(mark["covered_idle"], {})
+            self.assertEqual(
+                list(mark),
+                [
+                    "status",
+                    "updated_at",
+                    "client_message_id",
+                    "orch_id",
+                    "covered",
+                    "covered_idle",
+                ],
+            )
+
     def test_f2_ci_done_preserved_on_defer_transient_gh_and_only_project(self) -> None:
         t0 = _utc(2026, 11, 22, 10, 0, 0)
         sha = "abcdef1234567890"

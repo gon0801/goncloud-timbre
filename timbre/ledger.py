@@ -52,6 +52,17 @@ def _parse_optional(value: Any) -> datetime | None:
         return None
 
 
+def _entry_timestamp(mark: Mark) -> datetime | None:
+    """The date v1 pruned by: `updated_at`, then `sent_at`, then `created_at`."""
+    if mark.updated_at is not None:
+        return mark.updated_at
+    for name in ("sent_at", "created_at"):
+        parsed = _parse_optional(mark.extra.get(name))
+        if parsed is not None:
+            return parsed
+    return None
+
+
 @dataclass
 class Mark:
     """One delivered fact (before `sent_keys[key]`)."""
@@ -84,7 +95,7 @@ class Mark:
             payload["orch_id"] = self.orch_id
         if self.covered:
             payload["covered"] = list(self.covered)
-        if self.covered_idle:
+        if self.covered_idle or self.status == "pending_send":
             payload["covered_idle"] = dict(self.covered_idle)
         if self.f1_baseline is not None:
             payload["f1_baseline"] = dict(self.f1_baseline)
@@ -259,7 +270,7 @@ class Marks:
         self._marks = {
             key: mark
             for key, mark in self._marks.items()
-            if mark.updated_at is None or mark.updated_at >= cutoff
+            if (stamp := _entry_timestamp(mark)) is None or stamp >= cutoff
         }
 
     def to_dict(self) -> dict[str, Any]:

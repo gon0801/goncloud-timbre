@@ -51,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     seeds = [int(s) for s in args.seeds.split(",") if s.strip()]
     if args.work and len(seeds) != 1:
         raise SystemExit("--work takes exactly one seed")
+
+    def read_state(workspace: Workspace) -> str:
+        state_path = workspace.state_dir / "state.json"
+        return state_path.read_text(encoding="utf-8") if state_path.is_file() else ""
+
     for seed in seeds:
         scenario = generate(seed, include_gaps=args.include_gaps)
         if args.offline_at is not None:
@@ -64,15 +69,16 @@ def main(argv: list[str] | None = None) -> int:
             workspace = Workspace(Path(args.work))
             ticks = run_segment(scenario, workspace, start, stop,
                                 export_after=args.export_after)
+            state_json = read_state(workspace)
         else:
             with tempfile.TemporaryDirectory() as tmp:
                 workspace = Workspace(Path(tmp))
                 ticks = run_segment(scenario, workspace, start, stop,
                                     export_after=args.export_after)
+                state_json = read_state(workspace)
         result: dict[str, object] = {"seed": seed, "scenario": scenario.sha256(), "ticks": ticks}
         if args.state_json:
-            state_path = workspace.state_dir / "state.json"
-            result["state_json"] = state_path.read_text(encoding="utf-8") if state_path.is_file() else ""
+            result["state_json"] = state_json
         sys.stdout.write(json.dumps(result, sort_keys=True, ensure_ascii=False) + "\n")
     return 0
 

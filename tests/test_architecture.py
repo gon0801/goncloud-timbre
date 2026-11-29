@@ -173,6 +173,8 @@ _PERSISTENT_MAPS = frozenset({
     "notified_nonstandard",
     "hourly_sends",
     "ignored_failed_turns",
+    "unreadable_since",
+    "cuts",
 })
 LEDGER_MODULE = "ledger.py"
 
