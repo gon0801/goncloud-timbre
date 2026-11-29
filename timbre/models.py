@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
-from typing import Any, Literal
+from typing import Any, Literal, cast, get_args
 
 SCHEMA_VERSION = 1
 
@@ -21,7 +21,9 @@ SessionRole = Literal["orchestrator", "worker"]
 ActivityState = Literal["active", "idle", "exited", "waiting_input", "unknown"]
 TurnState = Literal["completed", "failed", "running", "queued", "recovered"]
 CiState = Literal["passing", "failing", "pending", "unknown", "none"]
-ReviewStatus = Literal["complete", "running", "pending", "cancelled", "failed", "ineligible"]
+ReviewStatus = Literal[
+    "complete", "running", "pending", "cancelled", "failed", "ineligible", "unknown"
+]
 FactKind = Literal[
     "F1_worker_idle",
     "F2_pr_approved",
@@ -38,35 +40,25 @@ FactKind = Literal[
 ]
 FactTarget = Literal["orchestrator", "david"]
 
-VALID_SESSION_ROLES: frozenset[str] = frozenset({"orchestrator", "worker"})
-VALID_ACTIVITY_STATES: frozenset[str] = frozenset(
-    {"active", "idle", "exited", "waiting_input", "unknown"}
-)
-RAW_ACTIVITY_STATES: frozenset[str] = frozenset({"active", "idle", "exited", "waiting_input"})
-VALID_TURN_STATES: frozenset[str] = frozenset(
-    {"completed", "failed", "running", "queued", "recovered"}
-)
-VALID_CI_STATES: frozenset[str] = frozenset({"passing", "failing", "pending", "unknown", "none"})
-VALID_REVIEW_STATUSES: frozenset[str] = frozenset(
-    {"complete", "running", "pending", "cancelled", "failed", "ineligible"}
-)
-VALID_FACT_KINDS: frozenset[str] = frozenset(
-    {
-        "F1_worker_idle",
-        "F2_pr_approved",
-        "F2_ci_done",
-        "F3_review_cancelled",
-        "F3_review_stalled",
-        "F4_orch_terminated",
-        "F5_stalled_2h",
-        "F6_worker_hung",
-        "F7_turn_cut",
-        "F8_worker_report",
-        "F9_worker_new",
-        "Q_quota_back",
-    }
-)
-VALID_FACT_TARGETS: frozenset[str] = frozenset({"orchestrator", "david"})
+VALID_SESSION_ROLES: frozenset[str] = frozenset(get_args(SessionRole))
+VALID_ACTIVITY_STATES: frozenset[str] = frozenset(get_args(ActivityState))
+RAW_ACTIVITY_STATES: frozenset[str] = VALID_ACTIVITY_STATES - {"unknown"}
+VALID_TURN_STATES: frozenset[str] = frozenset(get_args(TurnState))
+VALID_CI_STATES: frozenset[str] = frozenset(get_args(CiState))
+VALID_REVIEW_STATUSES: frozenset[str] = frozenset(get_args(ReviewStatus))
+VALID_FACT_KINDS: frozenset[str] = frozenset(get_args(FactKind))
+VALID_FACT_TARGETS: frozenset[str] = frozenset(get_args(FactTarget))
+
+# AO 0.15.7 emits "completed" on review runs where 0.15.3 emitted "complete".
+_REVIEW_STATUS_ALIASES: Mapping[str, ReviewStatus] = {"completed": "complete"}
+
+
+def normalize_review_status(raw: str) -> ReviewStatus:
+    """Map an AO review run status into Timbre's vocabulary without aborting the tick."""
+    normalized = _REVIEW_STATUS_ALIASES.get(raw, raw)
+    if normalized in VALID_REVIEW_STATUSES:
+        return cast(ReviewStatus, normalized)
+    return "unknown"
 
 _RFC3339_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$"

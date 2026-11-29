@@ -29,7 +29,7 @@ from timbre.models import (
     SCHEMA_VERSION,
     QUIET_REPORT_STATES,
     RAW_ACTIVITY_STATES,
-    VALID_REVIEW_STATUSES,
+    normalize_review_status,
     VALID_SESSION_ROLES,
     VALID_TURN_STATES,
     CiState,
@@ -471,9 +471,10 @@ def _parse_review_list(
         if not isinstance(run_id, str) or not run_id:
             return "review latestRun missing string 'id'"
 
-        status = latest_run.get("status")
-        if not isinstance(status, str) or status not in VALID_REVIEW_STATUSES:
-            return f"review latestRun has invalid 'status': {status!r}"
+        raw_status = latest_run.get("status")
+        if not isinstance(raw_status, str) or not raw_status:
+            return f"review latestRun has invalid 'status': {raw_status!r}"
+        status = normalize_review_status(raw_status)
 
         target_sha = latest_run.get("targetSha")
         if target_sha is None:
