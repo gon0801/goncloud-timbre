@@ -1459,6 +1459,23 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         self.assertEqual(hecho.target, "orchestrator")
         self.assertNotIn("F1_worker_idle", [h.kind for h in hechos])
 
+    def test_a_cut_worker_that_f1_would_wake_gets_only_the_cut(self) -> None:
+        from timbre.models import TurnSnapshot
+
+        # The worker went idle at the cut, after the coordinator's last move: F1 alone
+        # would sound. F6/F7 run first and mark it, so the coordinator hears it once.
+        orch = _session("goncloud-orbit-32", "goncloud-orbit", role="orchestrator",
+                        status="working", last_activity_at=_ts("2026-11-24T00:30:00Z"))
+        cut_turn = TurnSnapshot(id="turn-cut", state="failed", started_at=_ts("2026-11-24T00:02:08Z"),
+                                completed_at=_ts("2026-11-24T01:03:06Z"), error=self.CUT_ERROR)
+        worker = replace(
+            _session("goncloud-orbit-35", "goncloud-orbit", status="working",
+                     last_activity_at=_ts("2026-11-24T01:03:06Z")),
+            last_turn=cut_turn,
+        )
+        hechos = self._detect(worker, orch, _ts("2026-11-24T01:10:00Z"))
+        self.assertEqual([h.kind for h in hechos], ["F7_turn_cut"])
+
     def test_a_cut_turn_sounds_when_its_successor_already_finished(self) -> None:
         from timbre.models import TurnSnapshot
 

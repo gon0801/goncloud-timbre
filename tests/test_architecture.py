@@ -17,6 +17,41 @@ NOTICE_PREFIX_LITERAL = "[TIMBRE]"
 NOTICE_MODULES = ("guard.py", "dispatch.py", "detector.py", "rules.py")
 
 
+# The modules that build fact keys: each key comes from its function in `keys.py`.
+KEY_MODULES = ("dispatch.py", "detector.py", "rules.py")
+KEY_PREFIXES = (
+    "f1:", "f2a:", "f2b:", "f3a:", "f3b:", "f4:", "f5:", "f5o:", "f6:", "f7:", "f8:", "f9:",
+    "qback:", "quota_enter:", "escalate_unresponsive:", "nonstd:", "cli_drift:", "unreadable:",
+    "rate_cap:", "rules:",
+)
+# Keys still built in place, on purpose:
+# - `rate_cap:` belongs to the dead hourly cap (`rate_cap_per_hour=0`); the PR4 deletes
+#   it whole, so moving it to `keys.py` first would only be deleted twice.
+# - `rules:` keys the one-off rules-sync notice of `rules.py`, outside the detected
+#   facts and their state; it has no episode the tick dedupes.
+KEY_EXCEPTIONS = frozenset({("dispatch.py", "rate_cap:"), ("rules.py", "rules:")})
+
+
+def inline_keys(root: Path = PACKAGE) -> list[str]:
+    """f-strings in the key modules that start like a fact key, as `file:line:prefix`."""
+    found: list[str] = []
+    for name in KEY_MODULES:
+        path = root / name
+        if not path.is_file():
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.JoinedStr) or not node.values:
+                continue
+            head = node.values[0]
+            if not (isinstance(head, ast.Constant) and isinstance(head.value, str)):
+                continue
+            for prefix in KEY_PREFIXES:
+                if head.value.startswith(prefix) and (name, prefix) not in KEY_EXCEPTIONS:
+                    found.append(f"timbre/{name}:{node.lineno}:{prefix}")
+    return sorted(found, key=lambda item: (item.split(":")[0], int(item.split(":")[1])))
+
+
 def _constants(path: Path) -> list[ast.Constant]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     return [node for node in ast.walk(tree) if isinstance(node, ast.Constant)]
@@ -76,6 +111,29 @@ class TestTheDetectorStaysOneFunctionPerRule(unittest.TestCase):
             and node.end_lineno - node.lineno + 1 > self.MAX_FUNCTION_LINES
         }
         self.assertEqual(too_long, {})
+
+
+class TestEveryKeyComesFromKeys(unittest.TestCase):
+    def test_no_fact_key_is_built_inline(self) -> None:
+        self.assertEqual(inline_keys(), [], "build the key with its function in timbre/keys.py")
+
+    def test_the_key_lint_catches_an_inline_key_and_spares_the_exceptions(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "dispatch.py").write_text(
+                'a = f"quota_enter:{pid}:{turn}"\n'
+                'b = f"rate_cap:{pid}:{anchor}"\n'
+                'c = f"f5o:{pid}:{ts}:{n}"\n'
+                'd = f"PR #{n}"\n',
+                encoding="utf-8",
+            )
+            (pkg / "rules.py").write_text('e = f"rules:{pid}:{sid}"\n', encoding="utf-8")
+            self.assertEqual(
+                inline_keys(pkg), ["timbre/dispatch.py:1:quota_enter:", "timbre/dispatch.py:3:f5o:"]
+            )
 
 
 class TestOneSourcePerKind(unittest.TestCase):
