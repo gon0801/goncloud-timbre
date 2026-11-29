@@ -1,0 +1,21 @@
+{
+"seed": 34,
+"base": "c46fabe",
+"scenario": "8c88059ec64d3bbed3a1beea7dbe48a4358c14a289d74469889cdab94ebb0345",
+"ticks": [
+{"at": "2026-11-20T17:01:00Z", "hechos": 1, "sends": [["sess-1", "c4b7c64953c4c549dae3227d", "[TIMBRE] F6_worker_hung (proj-1): sess-2 lleva 657s sin avance (última entrada 2026-11-20T16:50:03Z; último paso: message: paso 1). Lee el estado real: ao session get sess-2 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f6:proj-1:sess-2:2026-11-20T16:50:03Z": ["sent", "c4b7c64953c4c549dae3227d"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
+{"at": "2026-11-20T17:07:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 1},
+{"at": "2026-11-27T22:07:00Z", "hechos": 0, "state": {"sent-": ["f6:proj-1:sess-2:2026-11-20T16:50:03Z"], "streak": {"proj-1": 1}}, "status": "ok", "tick": 2},
+{"at": "2026-11-28T01:06:00Z", "hechos": 1, "state": {"sent+": {"f5:proj-1:2026-11-27T22:06:20Z:0": ["sent", null], "nonstd:machine-replay:sess-1:waiting_input": ["sent", null]}, "streak": {"proj-1": 1}}, "status": "ok", "telegrams": ["Timbre en machine-replay.\nLa sesión sess-1 del proyecto proj-1 está esperando a una persona.\nQué significa: no va a avanzar hasta que alguien le responda, y Timbre no la despierta. Hace falta que revises Agent Orchestrator en machine-replay y le contestes. Este aviso llega una sola vez por sesión.", "Timbre en machine-replay, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. Revisa Agent Orchestrator en machine-replay para ver si está detenido."], "tick": 3},
+{"at": "2026-11-28T01:09:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 4},
+{"at": "2026-11-28T01:10:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "quota_with_time", "next_check": "2026-11-28T01:42:00Z", "notice_pending": false, "probe_seq": 0, "resume_at": "2026-11-28T01:42:00Z", "source_turn_id": "turn-5"}}, "sent+": {"quota_enter:proj-1:turn-5": ["sent", null]}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó la cuota en proj-1 (Timbre en machine-replay).\nRetomo solo a las 18:42 Vancouver. No necesitas hacer nada."], "tick": 5},
+{"at": "2026-11-28T01:11:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 6},
+{"at": "2026-11-28T01:12:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
+{"at": "2026-11-28T04:00:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "daemon_offline", "tick": 8},
+{"at": "2026-11-28T04:01:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 9},
+{"at": "2026-11-28T04:02:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-28T04:06:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-28T04:07:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
+{"at": "2026-11-28T04:08:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 13}
+]
+}

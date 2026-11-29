@@ -1,0 +1,23 @@
+{
+"seed": 40,
+"base": "c46fabe",
+"scenario": "15b9f99ce90639584405541bd9e65f36cd24e72b197e1b9bdf3dfc8dd7462079",
+"ticks": [
+{"at": "2026-11-20T15:49:00Z", "hechos": 1, "sends": [["sess-1", "7777b5a524bf8fd9fc1ea0a0", "[TIMBRE] F1_worker_idle (proj-1): 597s sin actividad. Lee el último reporte: ao session get sess-2 --transcript 20. Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y reportar al acabar (no esperes sin turno). Si llegan reportes viejos, compáralos con el estado actual."]], "state": {"sent+": {"f1:proj-1:sess-2:2026-11-20T15:39:03Z": ["sent", "7777b5a524bf8fd9fc1ea0a0"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
+{"at": "2026-11-20T15:50:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 1},
+{"at": "2026-11-20T15:51:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 2},
+{"at": "2026-11-20T15:52:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 3},
+{"at": "2026-11-20T15:58:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 4},
+{"at": "2026-11-20T16:01:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 5},
+{"at": "2026-11-20T16:02:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 6},
+{"at": "2026-11-20T16:03:00Z", "hechos": 0, "state": {"sent+": {"nonstd:machine-replay:sess-1:waiting_input": ["sent", null]}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Timbre en machine-replay.\nLa sesión sess-1 del proyecto proj-1 está esperando a una persona.\nQué significa: no va a avanzar hasta que alguien le responda, y Timbre no la despierta. Hace falta que revises Agent Orchestrator en machine-replay y le contestes. Este aviso llega una sola vez por sesión."], "tick": 7},
+{"at": "2026-11-20T16:04:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
+{"at": "2026-11-20T16:09:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 9},
+{"at": "2026-11-20T16:10:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-20T16:11:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-20T16:12:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
+{"at": "2026-11-20T16:13:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 13},
+{"at": "2026-11-20T16:15:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 14},
+{"at": "2026-11-20T16:18:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 15}
+]
+}

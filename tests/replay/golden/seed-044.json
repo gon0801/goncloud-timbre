@@ -1,0 +1,23 @@
+{
+"seed": 44,
+"base": "c46fabe",
+"scenario": "e6b0299fd403c4f553f994b3678ea07cdc89496782acf8ba69ca05502039351f",
+"ticks": [
+{"at": "2026-11-20T14:58:00Z", "hechos": 0, "status": "ok", "tick": 0},
+{"at": "2026-11-25T07:58:00Z", "hechos": 1, "sends": [["sess-1", "b08c10a1bf9af811742646d8", "[TIMBRE] F6_worker_hung (proj-1): sess-2 lleva 406848s sin avance (última entrada 2026-11-20T14:57:12Z; último paso: message: paso 1). Lee el estado real: ao session get sess-2 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f6:proj-1:sess-2:2026-11-20T14:57:12Z": ["sent", "b08c10a1bf9af811742646d8"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 1},
+{"at": "2026-11-25T07:59:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 2},
+{"at": "2026-11-30T15:59:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 3},
+{"at": "2026-11-30T16:00:00Z", "dry_run": true, "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 4},
+{"at": "2026-11-30T16:01:00Z", "hechos": 0, "state": {"sent+": {"nonstd:machine-replay:sess-1:waiting_input": ["sent", null]}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Timbre en machine-replay.\nLa sesión sess-1 del proyecto proj-1 está esperando a una persona.\nQué significa: no va a avanzar hasta que alguien le responda, y Timbre no la despierta. Hace falta que revises Agent Orchestrator en machine-replay y le contestes. Este aviso llega una sola vez por sesión."], "tick": 5},
+{"at": "2026-11-30T16:02:00Z", "dry_run": true, "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 6},
+{"at": "2026-11-30T16:03:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
+{"at": "2026-12-03T20:03:00Z", "hechos": 3, "sends": [["sess-1", "844a0dbbd7059ec6f53721fa", "[TIMBRE] F5_stalled_2h (proj-1): 2 h sin avance: revisa trabajadores y sigue el plan (sin movimiento desde 2026-11-30T16:02:56Z)"], ["sess-1", "12e6ef317d8dbc9bb3ed9079", "[TIMBRE] F6_worker_hung (proj-1): sess-2 lleva 273788s sin avance (última entrada 2026-11-30T15:59:52Z; último paso: message: paso 4). Lee el estado real: ao session get sess-2 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f5:proj-1:2026-11-30T16:02:56Z:37": ["sent", null], "f5o:proj-1:2026-11-30T16:02:56Z:37": ["sent", "844a0dbbd7059ec6f53721fa"], "f6:proj-1:sess-2:2026-11-30T15:59:52Z": ["sent", "12e6ef317d8dbc9bb3ed9079"]}, "sent-": ["f6:proj-1:sess-2:2026-11-20T14:57:12Z"], "streak": {"proj-1": 1}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. Revisa Agent Orchestrator en machine-replay para ver si está detenido."], "tick": 8},
+{"at": "2026-12-03T20:05:00Z", "dry_run": true, "hechos": 3, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 9},
+{"at": "2026-12-03T23:10:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 10},
+{"at": "2026-12-03T23:11:00Z", "hechos": 0, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 11},
+{"at": "2026-12-03T23:15:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
+{"at": "2026-12-03T23:16:00Z", "hechos": 1, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 13},
+{"at": "2026-12-03T23:17:00Z", "hechos": 2, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 14},
+{"at": "2026-12-03T23:22:00Z", "hechos": 2, "state": {"silence": {"proj-1": "manual"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 15}
+]
+}

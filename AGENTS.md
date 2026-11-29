@@ -11,6 +11,9 @@ python -m timbre tick --state-dir <dir> --dry-run --json       # one tick, no se
 python -m timbre detect --foto <foto.json> --prev-foto <prev.json> --json
 python -m timbre rules check <project-id> --json
 python -m timbre rules sync <project-id> --dry-run --json
+python3 tools/replay_diff.py --base <sha> --seeds 500           # base vs working tree, tick by tick; <sha> = the commit the change starts from (0ff120c for the rest of wave 1), never c46fabe
+python3 tools/dup_sends.py <state_dir>/events.jsonl --since <ts> # a fact delivered twice
+python3 -I tools/redact_state.py <state_dir> <out_dir> machine-<name>
 ```
 
 `tests/fixtures/` holds trimmed, redacted copies of real `ao session get` payloads.
@@ -90,7 +93,8 @@ once the mistake cannot happen.
 | Only `ao send` to a live orchestrator of the project | `ActionGuard` in `timbre/dispatch.py`; `tests/test_guard.py` |
 | The synced rules live in `rules/` and reach a project only through `timbre rules sync` | `timbre/rules.py`; `tests/test_rules.py` |
 | Alerts are plain Spanish with machine, project and session; telemetry times in UTC | `timbre/dispatch.py` text assertions in `tests/test_timbre.py` |
-| No secrets, tokens or client names in code, commits, fixtures or reports | redacted fixtures; review |
+| A refactor keeps the outward behaviour of c46fabe: sends, recovers, Telegrams, silences and the meaning of the state, seed by seed | `tests/test_replay_golden.py::TestReplayGolden` over `tests/replay/golden/`; a change on purpose is a seed with `expected_diff` and its reviewed head trace, never a mask |
+| No secrets, tokens or client names in code, commits, fixtures or reports | `is_neutral` in `tools/redact_state.py`, `tests/test_fixtures_neutral.py`; review |
 
 Tests call the public entry points (`read_foto`, `detect`, `run_tick`) and assert
 literal expected values. A test that still passes when a function returns `None`

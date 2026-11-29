@@ -1,0 +1,2485 @@
+{
+  "schema_version": 1,
+  "machine": "machine-mac",
+  "ao_version": "0.15.4",
+  "captured_at": "2026-11-29T11:28:35.127152Z",
+  "projects": [
+    {
+      "id": "proj-1",
+      "github_repo": null
+    },
+    {
+      "id": "proj-2",
+      "github_repo": null
+    },
+    {
+      "id": "proj-3",
+      "github_repo": "owner/repo-1"
+    },
+    {
+      "id": "proj-4",
+      "github_repo": "owner/repo-2"
+    },
+    {
+      "id": "proj-5",
+      "github_repo": "owner/repo-3"
+    },
+    {
+      "id": "proj-6",
+      "github_repo": null
+    }
+  ],
+  "sessions": [
+    {
+      "id": "sess-1",
+      "project_id": "proj-1",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-20T17:28:44.378910Z",
+      "updated_at": "2026-11-20T17:28:44.378910Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-2",
+      "project_id": "proj-1",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-20T17:32:06.313001Z",
+      "updated_at": "2026-11-20T17:32:06.313001Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-3",
+      "project_id": "proj-2",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-20T18:03:33.385169Z",
+      "updated_at": "2026-11-20T18:03:33.385169Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-4",
+      "project_id": "proj-3",
+      "role": "orchestrator",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T03:46:02.759815Z",
+      "updated_at": "2026-11-29T03:46:02.759815Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-5",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T05:39:42.830680Z",
+      "updated_at": "2026-11-29T05:39:42.830680Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-6",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "mergeable",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T06:19:07.837114Z",
+      "updated_at": "2026-11-29T06:19:07.837767Z",
+      "pr_numbers": [
+        246
+      ],
+      "last_turn": {
+        "id": "turn-4",
+        "state": "completed",
+        "started_at": "2026-11-29T06:15:07Z",
+        "completed_at": "2026-11-29T06:19:07Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T06:19:07Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-4"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-4",
+          "state": "completed",
+          "started_at": "2026-11-29T06:15:07Z",
+          "completed_at": "2026-11-29T06:19:07Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-7",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T06:15:06.092369Z",
+      "updated_at": "2026-11-29T06:15:06.092369Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-8",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T06:30:08.993244Z",
+      "updated_at": "2026-11-29T06:30:08.993244Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-9",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "mergeable",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T07:09:26.186895Z",
+      "updated_at": "2026-11-29T07:09:26.187156Z",
+      "pr_numbers": [
+        247
+      ],
+      "last_turn": {
+        "id": "turn-5",
+        "state": "completed",
+        "started_at": "2026-11-29T07:04:54Z",
+        "completed_at": "2026-11-29T07:09:26Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T07:09:26Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-5"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-6",
+          "state": "completed",
+          "started_at": "2026-11-29T06:30:10Z",
+          "completed_at": "2026-11-29T06:43:40Z",
+          "error": null
+        },
+        {
+          "id": "turn-5",
+          "state": "completed",
+          "started_at": "2026-11-29T07:04:54Z",
+          "completed_at": "2026-11-29T07:09:26Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-10",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T07:04:53.778370Z",
+      "updated_at": "2026-11-29T07:04:53.778370Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-11",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T07:16:51.207533Z",
+      "updated_at": "2026-11-29T07:16:51.207533Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-12",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "mergeable",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T07:52:07.436910Z",
+      "updated_at": "2026-11-29T07:52:07.437259Z",
+      "pr_numbers": [
+        248
+      ],
+      "last_turn": {
+        "id": "turn-7",
+        "state": "completed",
+        "started_at": "2026-11-29T07:49:18Z",
+        "completed_at": "2026-11-29T07:52:07Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T07:52:07Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-7"
+      },
+      "open_turn": null,
+      "failed_turns": [
+        {
+          "id": "turn-8",
+          "state": "failed",
+          "started_at": "2026-11-29T07:45:14Z",
+          "completed_at": "2026-11-29T07:46:16Z",
+          "error": "<redactado>"
+        }
+      ],
+      "completed_turns": [
+        {
+          "id": "turn-9",
+          "state": "completed",
+          "started_at": "2026-11-29T07:16:52Z",
+          "completed_at": "2026-11-29T07:30:46Z",
+          "error": null
+        },
+        {
+          "id": "turn-7",
+          "state": "completed",
+          "started_at": "2026-11-29T07:49:18Z",
+          "completed_at": "2026-11-29T07:52:07Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-13",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T07:45:13.399640Z",
+      "updated_at": "2026-11-29T07:45:13.399640Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-14",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:04:35.570553Z",
+      "updated_at": "2026-11-29T08:04:35.570553Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-15",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-28T22:37:00.094107Z",
+      "updated_at": "2026-11-28T22:37:00.094107Z",
+      "pr_numbers": [
+        239
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-16",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "mergeable",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T08:26:51.759242Z",
+      "updated_at": "2026-11-29T08:26:51.759506Z",
+      "pr_numbers": [
+        249
+      ],
+      "last_turn": {
+        "id": "turn-10",
+        "state": "completed",
+        "started_at": "2026-11-29T08:19:04Z",
+        "completed_at": "2026-11-29T08:26:51Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T08:26:51Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-10"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-11",
+          "state": "completed",
+          "started_at": "2026-11-29T08:04:37Z",
+          "completed_at": "2026-11-29T08:17:18Z",
+          "error": null
+        },
+        {
+          "id": "turn-12",
+          "state": "completed",
+          "started_at": "2026-11-29T08:19:04Z",
+          "completed_at": "2026-11-29T08:26:25Z",
+          "error": null
+        },
+        {
+          "id": "turn-10",
+          "state": "completed",
+          "started_at": "2026-11-29T08:19:04Z",
+          "completed_at": "2026-11-29T08:26:51Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-17",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:27:24.608000Z",
+      "updated_at": "2026-11-29T08:27:24.608000Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-18",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:44:37.076906Z",
+      "updated_at": "2026-11-29T08:44:37.076906Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-19",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "mergeable",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T09:35:34.208512Z",
+      "updated_at": "2026-11-29T09:35:34.208745Z",
+      "pr_numbers": [
+        250
+      ],
+      "last_turn": {
+        "id": "turn-13",
+        "state": "completed",
+        "started_at": "2026-11-29T09:32:08Z",
+        "completed_at": "2026-11-29T09:35:34Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T09:35:34Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-13"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-14",
+          "state": "completed",
+          "started_at": "2026-11-29T08:44:38Z",
+          "completed_at": "2026-11-29T09:01:09Z",
+          "error": null
+        },
+        {
+          "id": "turn-15",
+          "state": "completed",
+          "started_at": "2026-11-29T09:01:35Z",
+          "completed_at": "2026-11-29T09:06:23Z",
+          "error": null
+        },
+        {
+          "id": "turn-16",
+          "state": "completed",
+          "started_at": "2026-11-29T09:01:35Z",
+          "completed_at": "2026-11-29T09:10:58Z",
+          "error": null
+        },
+        {
+          "id": "turn-13",
+          "state": "completed",
+          "started_at": "2026-11-29T09:32:08Z",
+          "completed_at": "2026-11-29T09:35:34Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-20",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T09:06:56.681306Z",
+      "updated_at": "2026-11-29T09:06:56.681306Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-21",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T09:12:09.642505Z",
+      "updated_at": "2026-11-29T09:12:09.642505Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-22",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T09:32:07.121673Z",
+      "updated_at": "2026-11-29T09:32:07.121673Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-23",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T09:45:49.557608Z",
+      "updated_at": "2026-11-29T09:45:49.557608Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-24",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "mergeable",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T10:31:00.411766Z",
+      "updated_at": "2026-11-29T10:31:00.412131Z",
+      "pr_numbers": [
+        251
+      ],
+      "last_turn": {
+        "id": "turn-17",
+        "state": "completed",
+        "started_at": "2026-11-29T10:27:32Z",
+        "completed_at": "2026-11-29T10:31:00Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T10:31:00Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-17"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-18",
+          "state": "completed",
+          "started_at": "2026-11-29T09:59:06Z",
+          "completed_at": "2026-11-29T10:03:38Z",
+          "error": null
+        },
+        {
+          "id": "turn-19",
+          "state": "completed",
+          "started_at": "2026-11-29T10:05:35Z",
+          "completed_at": "2026-11-29T10:11:56Z",
+          "error": null
+        },
+        {
+          "id": "turn-20",
+          "state": "completed",
+          "started_at": "2026-11-29T10:05:35Z",
+          "completed_at": "2026-11-29T10:12:11Z",
+          "error": null
+        },
+        {
+          "id": "turn-17",
+          "state": "completed",
+          "started_at": "2026-11-29T10:27:32Z",
+          "completed_at": "2026-11-29T10:31:00Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-25",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T10:12:50.735099Z",
+      "updated_at": "2026-11-29T10:12:50.735099Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-26",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-28T23:28:27.322207Z",
+      "updated_at": "2026-11-28T23:28:27.322207Z",
+      "pr_numbers": [
+        241
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-27",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T10:27:31.601920Z",
+      "updated_at": "2026-11-29T10:27:31.601920Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-28",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T10:42:25.919852Z",
+      "updated_at": "2026-11-29T10:42:25.919852Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-29",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "pr_open",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T11:21:16.584567Z",
+      "updated_at": "2026-11-29T11:21:16.584739Z",
+      "pr_numbers": [
+        252
+      ],
+      "last_turn": {
+        "id": "turn-21",
+        "state": "completed",
+        "started_at": "2026-11-29T11:14:29Z",
+        "completed_at": "2026-11-29T11:21:16Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T11:21:16Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-21"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-21",
+          "state": "completed",
+          "started_at": "2026-11-29T11:14:29Z",
+          "completed_at": "2026-11-29T11:21:16Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-30",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T11:13:49.706547Z",
+      "updated_at": "2026-11-29T11:13:49.706547Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-31",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "working",
+      "activity": "active",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T11:21:45.276685Z",
+      "updated_at": "2026-11-29T11:26:30.802656Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-32",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-28T23:50:54.981036Z",
+      "updated_at": "2026-11-28T23:50:54.981036Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-33",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-28T23:58:27.802832Z",
+      "updated_at": "2026-11-28T23:58:27.802832Z",
+      "pr_numbers": [
+        243
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-34",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T00:04:31.519498Z",
+      "updated_at": "2026-11-29T00:04:31.519498Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-35",
+      "project_id": "proj-3",
+      "role": "orchestrator",
+      "status": "idle",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T11:23:28.674183Z",
+      "updated_at": "2026-11-29T11:23:28.674343Z",
+      "pr_numbers": [],
+      "last_turn": {
+        "id": "turn-22",
+        "state": "completed",
+        "started_at": "2026-11-29T11:23:22Z",
+        "completed_at": "2026-11-29T11:23:28Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T11:23:27Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-22"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-23",
+          "state": "completed",
+          "started_at": "2026-11-29T09:03:14Z",
+          "completed_at": "2026-11-29T09:03:24Z",
+          "error": null
+        },
+        {
+          "id": "turn-24",
+          "state": "completed",
+          "started_at": "2026-11-29T09:06:22Z",
+          "completed_at": "2026-11-29T09:07:25Z",
+          "error": null
+        },
+        {
+          "id": "turn-25",
+          "state": "completed",
+          "started_at": "2026-11-29T09:08:27Z",
+          "completed_at": "2026-11-29T09:08:33Z",
+          "error": null
+        },
+        {
+          "id": "turn-26",
+          "state": "completed",
+          "started_at": "2026-11-29T09:11:34Z",
+          "completed_at": "2026-11-29T09:12:35Z",
+          "error": null
+        },
+        {
+          "id": "turn-27",
+          "state": "completed",
+          "started_at": "2026-11-29T09:13:40Z",
+          "completed_at": "2026-11-29T09:13:47Z",
+          "error": null
+        },
+        {
+          "id": "turn-28",
+          "state": "completed",
+          "started_at": "2026-11-29T09:31:27Z",
+          "completed_at": "2026-11-29T09:32:20Z",
+          "error": null
+        },
+        {
+          "id": "turn-29",
+          "state": "completed",
+          "started_at": "2026-11-29T09:35:37Z",
+          "completed_at": "2026-11-29T09:36:48Z",
+          "error": null
+        },
+        {
+          "id": "turn-30",
+          "state": "completed",
+          "started_at": "2026-11-29T09:37:42Z",
+          "completed_at": "2026-11-29T09:37:58Z",
+          "error": null
+        },
+        {
+          "id": "turn-31",
+          "state": "completed",
+          "started_at": "2026-11-29T09:45:01Z",
+          "completed_at": "2026-11-29T09:46:10Z",
+          "error": null
+        },
+        {
+          "id": "turn-32",
+          "state": "completed",
+          "started_at": "2026-11-29T09:47:06Z",
+          "completed_at": "2026-11-29T09:47:16Z",
+          "error": null
+        },
+        {
+          "id": "turn-33",
+          "state": "completed",
+          "started_at": "2026-11-29T09:58:37Z",
+          "completed_at": "2026-11-29T09:59:13Z",
+          "error": null
+        },
+        {
+          "id": "turn-34",
+          "state": "completed",
+          "started_at": "2026-11-29T10:03:50Z",
+          "completed_at": "2026-11-29T10:05:04Z",
+          "error": null
+        },
+        {
+          "id": "turn-35",
+          "state": "completed",
+          "started_at": "2026-11-29T10:05:56Z",
+          "completed_at": "2026-11-29T10:06:05Z",
+          "error": null
+        },
+        {
+          "id": "turn-36",
+          "state": "completed",
+          "started_at": "2026-11-29T10:12:13Z",
+          "completed_at": "2026-11-29T10:13:21Z",
+          "error": null
+        },
+        {
+          "id": "turn-37",
+          "state": "completed",
+          "started_at": "2026-11-29T10:14:18Z",
+          "completed_at": "2026-11-29T10:14:28Z",
+          "error": null
+        },
+        {
+          "id": "turn-38",
+          "state": "completed",
+          "started_at": "2026-11-29T10:26:50Z",
+          "completed_at": "2026-11-29T10:27:42Z",
+          "error": null
+        },
+        {
+          "id": "turn-39",
+          "state": "completed",
+          "started_at": "2026-11-29T10:31:01Z",
+          "completed_at": "2026-11-29T10:32:03Z",
+          "error": null
+        },
+        {
+          "id": "turn-40",
+          "state": "completed",
+          "started_at": "2026-11-29T10:33:06Z",
+          "completed_at": "2026-11-29T10:33:15Z",
+          "error": null
+        },
+        {
+          "id": "turn-41",
+          "state": "completed",
+          "started_at": "2026-11-29T10:41:28Z",
+          "completed_at": "2026-11-29T10:43:46Z",
+          "error": null
+        },
+        {
+          "id": "turn-42",
+          "state": "completed",
+          "started_at": "2026-11-29T10:44:36Z",
+          "completed_at": "2026-11-29T10:44:39Z",
+          "error": null
+        },
+        {
+          "id": "turn-43",
+          "state": "completed",
+          "started_at": "2026-11-29T11:01:19Z",
+          "completed_at": "2026-11-29T11:02:57Z",
+          "error": null
+        },
+        {
+          "id": "turn-44",
+          "state": "completed",
+          "started_at": "2026-11-29T11:03:25Z",
+          "completed_at": "2026-11-29T11:03:32Z",
+          "error": null
+        },
+        {
+          "id": "turn-45",
+          "state": "completed",
+          "started_at": "2026-11-29T11:04:28Z",
+          "completed_at": "2026-11-29T11:04:32Z",
+          "error": null
+        },
+        {
+          "id": "turn-46",
+          "state": "completed",
+          "started_at": "2026-11-29T11:06:08Z",
+          "completed_at": "2026-11-29T11:06:39Z",
+          "error": null
+        },
+        {
+          "id": "turn-47",
+          "state": "completed",
+          "started_at": "2026-11-29T11:10:07Z",
+          "completed_at": "2026-11-29T11:10:15Z",
+          "error": null
+        },
+        {
+          "id": "turn-48",
+          "state": "completed",
+          "started_at": "2026-11-29T11:13:33Z",
+          "completed_at": "2026-11-29T11:14:37Z",
+          "error": null
+        },
+        {
+          "id": "turn-49",
+          "state": "completed",
+          "started_at": "2026-11-29T11:14:57Z",
+          "completed_at": "2026-11-29T11:15:01Z",
+          "error": null
+        },
+        {
+          "id": "turn-50",
+          "state": "completed",
+          "started_at": "2026-11-29T11:21:15Z",
+          "completed_at": "2026-11-29T11:21:54Z",
+          "error": null
+        },
+        {
+          "id": "turn-51",
+          "state": "completed",
+          "started_at": "2026-11-29T11:22:18Z",
+          "completed_at": "2026-11-29T11:22:27Z",
+          "error": null
+        },
+        {
+          "id": "turn-22",
+          "state": "completed",
+          "started_at": "2026-11-29T11:23:22Z",
+          "completed_at": "2026-11-29T11:23:28Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-36",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "mergeable",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T05:11:21.008069Z",
+      "updated_at": "2026-11-29T05:11:21.008224Z",
+      "pr_numbers": [
+        245
+      ],
+      "last_turn": {
+        "id": "turn-52",
+        "state": "completed",
+        "started_at": "2026-11-29T05:08:25Z",
+        "completed_at": "2026-11-29T05:11:21Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T05:11:20Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-52"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-53",
+          "state": "completed",
+          "started_at": "2026-11-29T04:00:07Z",
+          "completed_at": "2026-11-29T04:05:08Z",
+          "error": null
+        },
+        {
+          "id": "turn-54",
+          "state": "completed",
+          "started_at": "2026-11-29T04:00:07Z",
+          "completed_at": "2026-11-29T04:05:32Z",
+          "error": null
+        },
+        {
+          "id": "turn-55",
+          "state": "completed",
+          "started_at": "2026-11-29T04:06:27Z",
+          "completed_at": "2026-11-29T04:08:41Z",
+          "error": null
+        },
+        {
+          "id": "turn-52",
+          "state": "completed",
+          "started_at": "2026-11-29T05:08:25Z",
+          "completed_at": "2026-11-29T05:11:21Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-37",
+      "project_id": "proj-3",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T05:08:24.012496Z",
+      "updated_at": "2026-11-29T05:08:24.012496Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-38",
+      "project_id": "proj-4",
+      "role": "orchestrator",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-23T03:36:26.984062Z",
+      "updated_at": "2026-11-23T03:36:26.984062Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-39",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:11:51.982230Z",
+      "updated_at": "2026-11-29T08:11:51.982230Z",
+      "pr_numbers": [
+        819
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-40",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:11:54.445600Z",
+      "updated_at": "2026-11-29T08:11:54.445600Z",
+      "pr_numbers": [
+        818
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-41",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:11:57.236704Z",
+      "updated_at": "2026-11-29T08:11:57.236704Z",
+      "pr_numbers": [
+        817
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-42",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:11:59.751889Z",
+      "updated_at": "2026-11-29T08:11:59.751889Z",
+      "pr_numbers": [
+        824
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-43",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:12:02.158141Z",
+      "updated_at": "2026-11-29T08:12:02.158141Z",
+      "pr_numbers": [
+        820
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-44",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:12:04.654627Z",
+      "updated_at": "2026-11-29T08:12:04.654627Z",
+      "pr_numbers": [
+        823
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-45",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:12:07.103852Z",
+      "updated_at": "2026-11-29T08:12:07.103852Z",
+      "pr_numbers": [
+        822
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-46",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:12:09.593240Z",
+      "updated_at": "2026-11-29T08:12:09.593240Z",
+      "pr_numbers": [
+        827
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-47",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:12:12.051551Z",
+      "updated_at": "2026-11-29T08:12:12.051551Z",
+      "pr_numbers": [
+        828
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-48",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:12:14.526193Z",
+      "updated_at": "2026-11-29T08:12:14.526193Z",
+      "pr_numbers": [
+        826
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-49",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-23T03:36:19.141592Z",
+      "updated_at": "2026-11-23T03:36:19.141592Z",
+      "pr_numbers": [
+        738
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-50",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:12:16.816621Z",
+      "updated_at": "2026-11-29T08:12:16.816621Z",
+      "pr_numbers": [
+        830
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-51",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:12:19.591325Z",
+      "updated_at": "2026-11-29T08:12:19.591325Z",
+      "pr_numbers": [
+        831
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-52",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-23T03:36:21.946574Z",
+      "updated_at": "2026-11-23T03:36:21.946574Z",
+      "pr_numbers": [
+        739
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-53",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-23T03:36:24.639053Z",
+      "updated_at": "2026-11-23T03:36:24.639053Z",
+      "pr_numbers": [
+        741
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-54",
+      "project_id": "proj-4",
+      "role": "orchestrator",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:28:58.869710Z",
+      "updated_at": "2026-11-29T08:28:58.869710Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-55",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T01:54:56.052837Z",
+      "updated_at": "2026-11-29T01:54:56.052837Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-56",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T01:56:59.311262Z",
+      "updated_at": "2026-11-29T01:56:59.311262Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-57",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T02:17:40.568968Z",
+      "updated_at": "2026-11-29T02:17:40.568968Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-58",
+      "project_id": "proj-4",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T08:11:49.542152Z",
+      "updated_at": "2026-11-29T08:11:49.542152Z",
+      "pr_numbers": [
+        814
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-59",
+      "project_id": "proj-5",
+      "role": "orchestrator",
+      "status": "idle",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-29T05:07:30.973242Z",
+      "updated_at": "2026-11-29T05:07:30.973242Z",
+      "pr_numbers": [],
+      "last_turn": {
+        "id": "turn-56",
+        "state": "completed",
+        "started_at": "2026-11-29T04:53:47Z",
+        "completed_at": "2026-11-29T04:54:26Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-29T05:07:30Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-57"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-58",
+          "state": "completed",
+          "started_at": "2026-11-23T00:24:14Z",
+          "completed_at": "2026-11-23T00:25:46Z",
+          "error": null
+        },
+        {
+          "id": "turn-59",
+          "state": "completed",
+          "started_at": "2026-11-23T00:43:37Z",
+          "completed_at": "2026-11-23T00:44:34Z",
+          "error": null
+        },
+        {
+          "id": "turn-60",
+          "state": "completed",
+          "started_at": "2026-11-23T00:47:47Z",
+          "completed_at": "2026-11-23T00:48:25Z",
+          "error": null
+        },
+        {
+          "id": "turn-61",
+          "state": "completed",
+          "started_at": "2026-11-23T00:53:56Z",
+          "completed_at": "2026-11-23T00:54:10Z",
+          "error": null
+        },
+        {
+          "id": "turn-62",
+          "state": "completed",
+          "started_at": "2026-11-23T01:01:10Z",
+          "completed_at": "2026-11-23T01:01:40Z",
+          "error": null
+        },
+        {
+          "id": "turn-63",
+          "state": "completed",
+          "started_at": "2026-11-23T01:03:13Z",
+          "completed_at": "2026-11-23T01:03:50Z",
+          "error": null
+        },
+        {
+          "id": "turn-64",
+          "state": "completed",
+          "started_at": "2026-11-23T01:22:50Z",
+          "completed_at": "2026-11-23T01:26:25Z",
+          "error": null
+        },
+        {
+          "id": "turn-65",
+          "state": "completed",
+          "started_at": "2026-11-23T01:29:59Z",
+          "completed_at": "2026-11-23T01:30:19Z",
+          "error": null
+        },
+        {
+          "id": "turn-66",
+          "state": "completed",
+          "started_at": "2026-11-23T02:00:20Z",
+          "completed_at": "2026-11-23T02:01:55Z",
+          "error": null
+        },
+        {
+          "id": "turn-67",
+          "state": "completed",
+          "started_at": "2026-11-27T04:52:51Z",
+          "completed_at": "2026-11-27T04:53:17Z",
+          "error": null
+        },
+        {
+          "id": "turn-57",
+          "state": "completed",
+          "started_at": "2026-11-29T04:50:37Z",
+          "completed_at": "2026-11-29T04:51:03Z",
+          "error": null
+        },
+        {
+          "id": "turn-56",
+          "state": "completed",
+          "started_at": "2026-11-29T04:53:47Z",
+          "completed_at": "2026-11-29T04:54:26Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-60",
+      "project_id": "proj-5",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-23T03:41:08.577836Z",
+      "updated_at": "2026-11-23T03:41:08.577836Z",
+      "pr_numbers": [
+        1
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-61",
+      "project_id": "proj-5",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-23T03:41:11.588469Z",
+      "updated_at": "2026-11-23T03:41:11.588469Z",
+      "pr_numbers": [
+        2
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-62",
+      "project_id": "proj-5",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-29T04:56:52.911124Z",
+      "updated_at": "2026-11-29T04:56:52.911124Z",
+      "pr_numbers": [
+        18
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-63",
+      "project_id": "proj-7",
+      "role": "orchestrator",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-18T05:54:48.224767Z",
+      "updated_at": "2026-11-18T05:54:48.224767Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-64",
+      "project_id": "proj-7",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-18T05:54:45.705264Z",
+      "updated_at": "2026-11-18T05:54:45.705264Z",
+      "pr_numbers": [
+        1
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-65",
+      "project_id": "proj-8",
+      "role": "orchestrator",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-19T06:54:43.288603Z",
+      "updated_at": "2026-11-19T06:54:43.288603Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-66",
+      "project_id": "proj-8",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-18T03:29:24.935108Z",
+      "updated_at": "2026-11-18T03:29:24.935108Z",
+      "pr_numbers": [
+        1
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-67",
+      "project_id": "proj-8",
+      "role": "worker",
+      "status": "merged",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-18T04:21:39.635535Z",
+      "updated_at": "2026-11-18T04:21:39.635535Z",
+      "pr_numbers": [
+        4
+      ],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-68",
+      "project_id": "proj-6",
+      "role": "worker",
+      "status": "idle",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-26T05:10:31.122654Z",
+      "updated_at": "2026-11-26T05:10:31.122654Z",
+      "pr_numbers": [],
+      "last_turn": {
+        "id": "turn-68",
+        "state": "completed",
+        "started_at": "2026-11-20T19:22:18Z",
+        "completed_at": "2026-11-20T19:31:02Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-20T19:30:55Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-68"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-69",
+          "state": "completed",
+          "started_at": "2026-11-20T18:54:51Z",
+          "completed_at": "2026-11-20T19:14:14Z",
+          "error": null
+        },
+        {
+          "id": "turn-68",
+          "state": "completed",
+          "started_at": "2026-11-20T19:22:18Z",
+          "completed_at": "2026-11-20T19:31:02Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-69",
+      "project_id": "proj-6",
+      "role": "worker",
+      "status": "idle",
+      "activity": "idle",
+      "is_terminated": false,
+      "last_activity_at": "2026-11-27T19:24:30.598616Z",
+      "updated_at": "2026-11-27T19:24:30.598616Z",
+      "pr_numbers": [],
+      "last_turn": {
+        "id": "turn-70",
+        "state": "recovered",
+        "started_at": "2026-11-20T23:48:18Z",
+        "completed_at": "2026-11-20T23:48:18Z",
+        "error": null
+      },
+      "activity_detail": null,
+      "progress": {
+        "last_entry_at": "2026-11-20T23:48:18Z",
+        "last_step": "<redactado>",
+        "turn_id": "turn-70"
+      },
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [
+        {
+          "id": "turn-71",
+          "state": "completed",
+          "started_at": "2026-11-20T19:13:57Z",
+          "completed_at": "2026-11-20T19:22:29Z",
+          "error": null
+        },
+        {
+          "id": "turn-72",
+          "state": "completed",
+          "started_at": "2026-11-20T19:30:52Z",
+          "completed_at": "2026-11-20T19:32:05Z",
+          "error": null
+        }
+      ],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-70",
+      "project_id": "proj-9",
+      "role": "orchestrator",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-22T23:05:53.975692Z",
+      "updated_at": "2026-11-22T23:05:53.975692Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-71",
+      "project_id": "proj-9",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-22T23:05:56.169314Z",
+      "updated_at": "2026-11-22T23:05:56.169314Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-72",
+      "project_id": "proj-10",
+      "role": "orchestrator",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-22T22:52:11.719148Z",
+      "updated_at": "2026-11-22T22:52:11.719148Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-73",
+      "project_id": "proj-10",
+      "role": "orchestrator",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-22T22:52:32.040819Z",
+      "updated_at": "2026-11-22T22:52:32.040819Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-74",
+      "project_id": "proj-10",
+      "role": "orchestrator",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-22T22:53:35.505801Z",
+      "updated_at": "2026-11-22T22:53:35.505801Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-75",
+      "project_id": "proj-10",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-22T22:53:37.705846Z",
+      "updated_at": "2026-11-22T22:53:37.705846Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    },
+    {
+      "id": "sess-76",
+      "project_id": "proj-10",
+      "role": "worker",
+      "status": "terminated",
+      "activity": "exited",
+      "is_terminated": true,
+      "last_activity_at": "2026-11-22T22:53:39.878782Z",
+      "updated_at": "2026-11-22T22:53:39.878782Z",
+      "pr_numbers": [],
+      "last_turn": null,
+      "activity_detail": null,
+      "progress": null,
+      "open_turn": null,
+      "failed_turns": [],
+      "completed_turns": [],
+      "progress_readable": true,
+      "progress_covers_turn": true
+    }
+  ],
+  "reviews": [],
+  "open_prs": [
+    {
+      "project_id": "proj-3",
+      "number": 252,
+      "state": "OPEN",
+      "head_sha": "sha-32",
+      "ci_state": "passing",
+      "updated_at": "2026-11-29T11:20:57Z"
+    },
+    {
+      "project_id": "proj-3",
+      "number": 251,
+      "state": "OPEN",
+      "head_sha": "sha-30",
+      "ci_state": "passing",
+      "updated_at": "2026-11-29T10:40:31Z"
+    },
+    {
+      "project_id": "proj-3",
+      "number": 250,
+      "state": "OPEN",
+      "head_sha": "sha-28",
+      "ci_state": "passing",
+      "updated_at": "2026-11-29T09:44:40Z"
+    },
+    {
+      "project_id": "proj-3",
+      "number": 249,
+      "state": "OPEN",
+      "head_sha": "sha-26",
+      "ci_state": "passing",
+      "updated_at": "2026-11-29T08:42:52Z"
+    },
+    {
+      "project_id": "proj-3",
+      "number": 248,
+      "state": "OPEN",
+      "head_sha": "sha-33",
+      "ci_state": "passing",
+      "updated_at": "2026-11-29T08:02:24Z"
+    },
+    {
+      "project_id": "proj-3",
+      "number": 247,
+      "state": "OPEN",
+      "head_sha": "sha-34",
+      "ci_state": "passing",
+      "updated_at": "2026-11-29T07:15:32Z"
+    },
+    {
+      "project_id": "proj-3",
+      "number": 246,
+      "state": "OPEN",
+      "head_sha": "sha-35",
+      "ci_state": "passing",
+      "updated_at": "2026-11-29T06:28:08Z"
+    },
+    {
+      "project_id": "proj-3",
+      "number": 245,
+      "state": "OPEN",
+      "head_sha": "sha-36",
+      "ci_state": "passing",
+      "updated_at": "2026-11-29T05:38:11Z"
+    },
+    {
+      "project_id": "proj-5",
+      "number": 20,
+      "state": "OPEN",
+      "head_sha": "sha-37",
+      "ci_state": "passing",
+      "updated_at": "2026-11-29T11:24:30Z"
+    }
+  ],
+  "gh_errors": [],
+  "failed_gh_repos": [],
+  "pending_reports": [
+    {
+      "id": "rpt-63",
+      "session_id": "sess-29",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T11:21:05.656210Z"
+    },
+    {
+      "id": "rpt-62",
+      "session_id": "sess-30",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T11:13:47.118312Z"
+    },
+    {
+      "id": "rpt-61",
+      "session_id": "sess-29",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T11:00:14.622326Z"
+    },
+    {
+      "id": "rpt-60",
+      "session_id": "sess-28",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T10:41:05.012393Z"
+    },
+    {
+      "id": "rpt-59",
+      "session_id": "sess-24",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T10:30:50.920912Z"
+    },
+    {
+      "id": "rpt-58",
+      "session_id": "sess-27",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T10:26:12.685725Z"
+    },
+    {
+      "id": "rpt-57",
+      "session_id": "sess-24",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T10:11:52.404135Z"
+    },
+    {
+      "id": "rpt-56",
+      "session_id": "sess-24",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T10:03:19.806266Z"
+    },
+    {
+      "id": "rpt-55",
+      "session_id": "sess-23",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T09:44:59.053019Z"
+    },
+    {
+      "id": "rpt-54",
+      "session_id": "sess-19",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T09:35:29.409745Z"
+    },
+    {
+      "id": "rpt-53",
+      "session_id": "sess-22",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T09:30:50.044240Z"
+    },
+    {
+      "id": "rpt-52",
+      "session_id": "sess-19",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T09:10:53.407173Z"
+    },
+    {
+      "id": "rpt-51",
+      "session_id": "sess-19",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T09:06:19.103215Z"
+    },
+    {
+      "id": "rpt-50",
+      "session_id": "sess-19",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T09:00:24.587131Z"
+    },
+    {
+      "id": "rpt-49",
+      "session_id": "sess-18",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T08:43:09.582542Z"
+    },
+    {
+      "id": "rpt-48",
+      "session_id": "sess-16",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T08:26:21.282997Z"
+    },
+    {
+      "id": "rpt-47",
+      "session_id": "sess-16",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T08:17:07.736477Z"
+    },
+    {
+      "id": "rpt-46",
+      "session_id": "sess-14",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T08:02:45.810170Z"
+    },
+    {
+      "id": "rpt-45",
+      "session_id": "sess-12",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T07:52:03.352266Z"
+    },
+    {
+      "id": "rpt-44",
+      "session_id": "sess-13",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T07:44:16.373087Z"
+    },
+    {
+      "id": "rpt-43",
+      "session_id": "sess-12",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T07:30:32.228933Z"
+    },
+    {
+      "id": "rpt-42",
+      "session_id": "sess-11",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T07:15:47.081832Z"
+    },
+    {
+      "id": "rpt-41",
+      "session_id": "sess-9",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T07:09:22.834591Z"
+    },
+    {
+      "id": "rpt-40",
+      "session_id": "sess-10",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T07:03:44.265989Z"
+    },
+    {
+      "id": "rpt-39",
+      "session_id": "sess-9",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T06:41:18.563408Z"
+    },
+    {
+      "id": "rpt-38",
+      "session_id": "sess-8",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T06:28:39.332240Z"
+    },
+    {
+      "id": "rpt-37",
+      "session_id": "sess-6",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T06:18:55.562956Z"
+    },
+    {
+      "id": "rpt-36",
+      "session_id": "sess-7",
+      "project_id": "proj-3",
+      "state": "needs_input",
+      "created_at": "2026-11-29T06:14:27.986909Z"
+    },
+    {
+      "id": "rpt-27",
+      "session_id": "sess-62",
+      "project_id": "proj-5",
+      "state": "done",
+      "created_at": "2026-11-29T04:53:01.117607Z"
+    },
+    {
+      "id": "rpt-64",
+      "session_id": "sess-69",
+      "project_id": "proj-6",
+      "state": "done",
+      "created_at": "2026-11-20T19:31:56.874192Z"
+    },
+    {
+      "id": "rpt-65",
+      "session_id": "sess-68",
+      "project_id": "proj-6",
+      "state": "done",
+      "created_at": "2026-11-20T19:30:53.177656Z"
+    },
+    {
+      "id": "rpt-66",
+      "session_id": "sess-69",
+      "project_id": "proj-6",
+      "state": "done",
+      "created_at": "2026-11-20T19:21:47.125882Z"
+    },
+    {
+      "id": "rpt-67",
+      "session_id": "sess-68",
+      "project_id": "proj-6",
+      "state": "done",
+      "created_at": "2026-11-20T19:14:03.444114Z"
+    },
+    {
+      "id": "rpt-68",
+      "session_id": "sess-3",
+      "project_id": "proj-2",
+      "state": "done",
+      "created_at": "2026-11-20T18:01:06.445683Z"
+    },
+    {
+      "id": "rpt-69",
+      "session_id": "sess-2",
+      "project_id": "proj-1",
+      "state": "done",
+      "created_at": "2026-11-20T17:31:32.851245Z"
+    },
+    {
+      "id": "rpt-70",
+      "session_id": "sess-64",
+      "project_id": "proj-7",
+      "state": "done",
+      "created_at": "2026-11-18T05:50:05.873556Z"
+    }
+  ],
+  "reports_error": null
+}

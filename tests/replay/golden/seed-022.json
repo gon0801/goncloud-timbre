@@ -1,0 +1,20 @@
+{
+"seed": 22,
+"base": "c46fabe",
+"scenario": "d1df7d50b3cb782fb8041cb03b44551c7c3de8474bc1916c313ce52205510df7",
+"ticks": [
+{"at": "2026-11-20T10:23:00Z", "hechos": 2, "sends": [["sess-1", "439eb99876e8381e1248729b", "[TIMBRE] F1_worker_idle (proj-1): 737s sin actividad. Lee el último reporte: ao session get sess-2 --transcript 20. Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y reportar al acabar (no esperes sin turno). Si llegan reportes viejos, compáralos con el estado actual."], ["sess-1", "31d6a15d9605d2c221084656", "[TIMBRE] F1_worker_idle (proj-1): 193s sin actividad. Lee el último reporte: ao session get sess-3 --transcript 20. Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y reportar al acabar (no esperes sin turno). Si llegan reportes viejos, compáralos con el estado actual."]], "state": {"sent+": {"f1:proj-1:sess-2:2026-11-20T10:10:43Z": ["sent", "439eb99876e8381e1248729b"], "f1:proj-1:sess-3:2026-11-20T10:19:47Z": ["sent", "31d6a15d9605d2c221084656"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
+{"at": "2026-11-20T10:29:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "daemon_offline", "tick": 1},
+{"at": "2026-11-20T10:30:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-20T10:59:09Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-4"}}, "sent+": {"quota_enter:proj-1:turn-4": ["sent", null]}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó el saldo en DeepSeek para proj-1 (Timbre en machine-replay).\nRecarga saldo; retomo solo cuando haya. No necesitas hacer nada más."], "tick": 2},
+{"at": "2026-11-20T10:35:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-20T10:59:09Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-4"}}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 3},
+{"at": "2026-11-20T10:36:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 4},
+{"at": "2026-11-20T10:37:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 5},
+{"at": "2026-11-20T10:38:00Z", "dry_run": true, "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 6},
+{"at": "2026-11-20T10:39:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
+{"at": "2026-11-20T10:41:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
+{"at": "2026-11-20T13:08:00Z", "hechos": 2, "sends": [["sess-1", "38dbbc6f1a13d4ef05f92980", "[TIMBRE] F5_stalled_2h (proj-1): 2 h sin avance: revisa trabajadores y sigue el plan (sin movimiento desde 2026-11-20T10:40:48Z)"]], "state": {"sent+": {"f5:proj-1:2026-11-20T10:40:48Z:0": ["sent", null], "f5o:proj-1:2026-11-20T10:40:48Z:0": ["pending_send", "38dbbc6f1a13d4ef05f92980"]}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. Revisa Agent Orchestrator en machine-replay para ver si está detenido."], "tick": 9},
+{"at": "2026-11-20T13:09:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-20T13:10:00Z", "dry_run": true, "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-20T13:11:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 12}
+]
+}
