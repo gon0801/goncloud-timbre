@@ -2072,6 +2072,8 @@ class TestTheCoordinatorReadsSpanish(unittest.TestCase):
             projects=(ProjectInfo(id=pid, github_repo="gon0801/repo"),),
             sessions=(
                 _session(f"{pid}-1", pid, role="orchestrator", last_activity_at=self.t1),
+                # Another worker listed first: F3 must name the reviewed worker, not the first one.
+                _session(f"{pid}-0", pid, last_activity_at=self.t0),
                 _session(worker, pid, last_activity_at=self.t0, pr_numbers=(pr0 + 10, pr0 + 11)),
             ),
             reviews=(
