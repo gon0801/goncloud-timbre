@@ -48,8 +48,9 @@ contains:
   - textos (PR-ES), through `restore_texts`: giving back the base's message to every
     send whose only change is the summary of an F2a, F2b, F3a or F3b fact leaves the
     base trace itself. Same ticks, sends, sessions, client_message_ids, keys and
-    state; the rewritten summary keeps the PR, sha, state, run id and seconds of the
-    English one. A base that already speaks Spanish declares nothing.
+    state; the rewritten summary is the one Spanish wording of the same state
+    (`_SPANISH_SUMMARIES`, matched whole) with the English one's PR, sha, run id and
+    seconds. A base that already speaks Spanish declares nothing.
   - B4+textos: B4 holds once the text is given back.
   `--strict` turns all of them off.
 
@@ -230,17 +231,41 @@ def b4_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> boo
     return all(_key_project(key) in doubled for key in dropped)
 
 
-# PR-ES: the four summaries as the base wrote them, and what the head must keep of each.
-# `say` maps the base's state word to the Spanish words that must stand for it.
-_ENGLISH_SUMMARIES: dict[str, tuple[re.Pattern[str], dict[str, str]]] = {
-    "F2_pr_approved": (re.compile(r"PR #(?P<pr>\d+) approved on (?P<sha>\S{1,8}) with CI (?P<state>passing|none)"),
-                       {"passing": "con CI en verde", "none": "no tiene CI"}),
-    "F2_ci_done": (re.compile(r"PR #(?P<pr>\d+) CI pending -> (?P<state>passing|failing) on (?P<sha>\S{1,8})"),
-                   {"passing": "terminó con éxito", "failing": "terminó con fallo"}),
-    "F3_review_cancelled": (re.compile(r"PR #(?P<pr>\d+) review (?P<run>\S+) (?P<state>cancelled|failed)"),
-                            {"cancelled": "se canceló", "failed": "falló"}),
-    "F3_review_stalled": (re.compile(r"PR #(?P<pr>\d+) review (?P<run>\S+) (?P<state>running|pending) for (?P<secs>\d+)s"),
-                          {"running": "en curso", "pending": "pendiente"}),
+# PR-ES: the four summaries as the base wrote them, and the one Spanish wording the
+# head may use for each state. A head summary must match its pattern whole, and every
+# group must give back the base's data: the same PR (in the sentence and in the merge
+# command), the same short sha (and a merge head that starts with it), the same run
+# and seconds. The base never named the reviewed worker, so `worker` only has to be
+# someone other than the coordinator the notice goes to.
+_ENGLISH_SUMMARIES: dict[str, re.Pattern[str]] = {
+    "F2_pr_approved": re.compile(r"PR #(?P<pr>\d+) approved on (?P<sha>\S{1,8}) with CI (?P<state>passing|none)"),
+    "F2_ci_done": re.compile(r"PR #(?P<pr>\d+) CI pending -> (?P<state>passing|failing) on (?P<sha>\S{1,8})"),
+    "F3_review_cancelled": re.compile(r"PR #(?P<pr>\d+) review (?P<run>\S+) (?P<state>cancelled|failed)"),
+    "F3_review_stalled": re.compile(
+        r"PR #(?P<pr>\d+) review (?P<run>\S+) (?P<state>running|pending) for (?P<secs>\d+)s"),
+}
+_RERUN = r"Lanza otra con ao review trigger (?P<worker>\S+) --rerun o con otro revisor\."
+_SPANISH_SUMMARIES: dict[str, dict[str, re.Pattern[str]]] = {
+    "F2_pr_approved": {
+        "passing": re.compile(r"PR #(?P<pr>\d+) aprobado sobre (?P<sha>\S+) con CI en verde\. Intégralo con "
+                              r"gh pr merge (?P<merge_pr>\d+) --merge --match-head-commit (?P<head>\S+)\."),
+        "none": re.compile(r"PR #(?P<pr>\d+) aprobado sobre (?P<sha>\S+) y no tiene CI\. "
+                           r"Sigue tus reglas para un PR sin CI\."),
+    },
+    "F2_ci_done": {
+        "passing": re.compile(r"PR #(?P<pr>\d+) en (?P<sha>\S+): CI terminó con éxito"),
+        "failing": re.compile(r"PR #(?P<pr>\d+) en (?P<sha>\S+): CI terminó con fallo"),
+    },
+    "F3_review_cancelled": {
+        "cancelled": re.compile(r"La revisión (?P<run>\S+) del PR #(?P<pr>\d+) se canceló\. " + _RERUN),
+        "failed": re.compile(r"La revisión (?P<run>\S+) del PR #(?P<pr>\d+) falló\. " + _RERUN),
+    },
+    "F3_review_stalled": {
+        "running": re.compile(r"La revisión (?P<run>\S+) del PR #(?P<pr>\d+) lleva (?P<secs>\d+)s "
+                              r"en curso sin veredicto\. " + _RERUN),
+        "pending": re.compile(r"La revisión (?P<run>\S+) del PR #(?P<pr>\d+) lleva (?P<secs>\d+)s "
+                              r"pendiente sin veredicto\. " + _RERUN),
+    },
 }
 _NOTICE = re.compile(r"\[TIMBRE\] (?P<label>[A-Za-z0-9_+]+) \((?P<pid>[^()]*)\): (?P<body>.*)", re.DOTALL)
 
@@ -257,32 +282,34 @@ def _segments(label: str, body: str) -> list[tuple[str, str]] | None:
             for i, m in enumerate(starts)]
 
 
-def _same_facts_in_spanish(kind: str, base: str, head: str) -> bool:
-    """The base's English summary of an F2/F3 fact and the head's one carry the same data."""
-    if kind not in _ENGLISH_SUMMARIES:
-        return False
-    pattern, say = _ENGLISH_SUMMARIES[kind]
-    found = pattern.fullmatch(base)
+def _same_facts_in_spanish(kind: str, base: str, head: str, destination: str) -> bool:
+    """The head's summary is the one Spanish wording of the base's English one, with its data."""
+    english = _ENGLISH_SUMMARIES.get(kind)
+    found = english.fullmatch(base) if english is not None else None
     if found is None:
         return False
     data = found.groupdict()
-    if pattern.fullmatch(head) or say[data["state"]] not in head:
+    state = data.pop("state")
+    spanish = _SPANISH_SUMMARIES[kind][state].fullmatch(head)
+    if spanish is None:
         return False
-    if not re.search(rf"PR #{data['pr']}(?!\d)", head):
+    said = spanish.groupdict()
+    if any(said.get(name) != value for name, value in data.items()):
         return False
-    if data.get("sha") and data["sha"] not in head:
+    if "merge_pr" in said and said["merge_pr"] != data["pr"]:
         return False
-    if data.get("run") and not re.search(rf"(?<!\S){re.escape(data['run'])}(?!\S)", head):
+    if "head" in said and said["head"][:8] != data["sha"]:
         return False
-    return not data.get("secs") or re.search(rf"(?<!\d){data['secs']}s(?!\w)", head) is not None
+    return "worker" not in said or said["worker"] != destination
 
 
-def text_only_change(base: str, head: str) -> bool:
+def text_only_change(base: str, head: str, destination: str) -> bool:
     """True only when a notice changed nothing but the text of its F2a, F2b, F3a and F3b facts.
 
     Same kinds and project in the prefix, same facts in the same order; every other
     fact's summary byte for byte; each changed summary was the base's English one and
-    the head's keeps its PR, sha, CI or review state, run id and seconds.
+    the head's is the Spanish wording of the same state with the same data
+    (`_SPANISH_SUMMARIES`). `destination` is the session the notice goes to.
     """
     b, h = _NOTICE.fullmatch(base), _NOTICE.fullmatch(head)
     if b is None or h is None or (b["label"], b["pid"]) != (h["label"], h["pid"]) or base == head:
@@ -291,7 +318,7 @@ def text_only_change(base: str, head: str) -> bool:
     if left is None or right is None or [k for k, _ in left] != [k for k, _ in right]:
         return False
     for (kind, old), (_, new) in zip(left, right):
-        if old != new and not _same_facts_in_spanish(kind, old, new):
+        if old != new and not _same_facts_in_spanish(kind, old, new, destination):
             return False
     return True
 
@@ -312,7 +339,7 @@ def restore_texts(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> lis
             for i, (was, now) in enumerate(zip(old, new)):
                 if (len(was) == len(now) == 3 and was[:2] == now[:2]
                         and isinstance(was[2], str) and isinstance(now[2], str)
-                        and text_only_change(was[2], now[2])):
+                        and text_only_change(was[2], now[2], now[0])):
                     new[i] = [*now[:2], was[2]]
     return restored
 

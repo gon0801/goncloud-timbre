@@ -354,7 +354,7 @@ class TestOnlyProvenTextsAreDeclared(unittest.TestCase):
         self.assertIsNone(replay_diff.declared_difference(base, head), index)
 
     def test_a_spanish_text_that_loses_or_bends_a_datum_is_not_textos(self) -> None:
-        self.assertTrue(replay_diff.text_only_change(_EN_F2B, _ES_F2B))
+        self.assertTrue(replay_diff.text_only_change(_EN_F2B, _ES_F2B, "sess-3"))
         for name, head in (
             ("another PR", _ES_F2B.replace("#430", "#431")),
             ("PR as a prefix", _ES_F2B.replace("#430", "#4301")),
@@ -365,23 +365,60 @@ class TestOnlyProvenTextsAreDeclared(unittest.TestCase):
             ("another project", _ES_F2B.replace("(proj-2)", "(proj-3)")),
         ):
             with self.subTest(name=name):
-                self.assertFalse(replay_diff.text_only_change(_EN_F2B, head))
+                self.assertFalse(replay_diff.text_only_change(_EN_F2B, head, "sess-3"))
         stalled = "[TIMBRE] F3_review_stalled (proj-2): PR #431 review run-1 pending for 9932s"
         spanish = ("[TIMBRE] F3_review_stalled (proj-2): La revisión run-1 del PR #431 lleva 9932s "
                    "pendiente sin veredicto. Lanza otra con ao review trigger sess-5 --rerun o con otro revisor.")
-        self.assertTrue(replay_diff.text_only_change(stalled, spanish))
-        self.assertFalse(replay_diff.text_only_change(stalled, spanish.replace("9932s", "9933s")))
-        self.assertFalse(replay_diff.text_only_change(stalled, spanish.replace("run-1 ", "run-12 ")))
-        self.assertFalse(replay_diff.text_only_change(stalled, spanish.replace("pendiente", "en curso")))
+        self.assertTrue(replay_diff.text_only_change(stalled, spanish, "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(stalled, spanish.replace("9932s", "9933s"), "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(stalled, spanish.replace("run-1 ", "run-12 "), "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(stalled, spanish.replace("pendiente", "en curso"), "sess-3"))
 
     def test_a_grouped_notice_may_change_only_its_f2b_part(self) -> None:
         def grouped(f1: str, f2b: str) -> str:
             return f"[TIMBRE] F1_worker_idle+F2_ci_done (proj-2): {f1}; F2_ci_done: {f2b}"
 
         en, es = _EN_F2B.split(": ", 1)[1], _ES_F2B.split(": ", 1)[1]
-        self.assertTrue(replay_diff.text_only_change(grouped(_F1, en), grouped(_F1, es)))
-        self.assertFalse(replay_diff.text_only_change(grouped(_F1, en), grouped(_F1.replace("345s", "346s"), es)))
-        self.assertFalse(replay_diff.text_only_change(grouped(_F1, en), grouped(_F1, es)[: -len(es) - 14]))
+        self.assertTrue(replay_diff.text_only_change(grouped(_F1, en), grouped(_F1, es), "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(grouped(_F1, en), grouped(_F1.replace("345s", "346s"), es), "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(grouped(_F1, en), grouped(_F1, es)[: -len(es) - 14], "sess-3"))
+
+    def test_an_action_that_points_elsewhere_is_not_textos(self) -> None:
+        """Round 1, P1-1: every datum of the Spanish text, the action's too, is the base's."""
+        def label(english: str, spanish: str) -> str | None:
+            cid = "c" * 24
+            base = [{"tick": 0, "status": "ok", "hechos": 1, "sends": [["sess-3", cid, english]]}]
+            head = [dict(base[0], sends=[["sess-3", cid, spanish]])]
+            return replay_diff.declared_difference(base, head)
+
+        head = "d9281fe0a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        approved = "[TIMBRE] F2_pr_approved (proj-2): PR #600 approved on d9281fe0 with CI passing"
+        merge = ("[TIMBRE] F2_pr_approved (proj-2): PR #600 aprobado sobre d9281fe0 con CI en verde. "
+                 f"Intégralo con gh pr merge 600 --merge --match-head-commit {head}.")
+        short = "[TIMBRE] F2_pr_approved (proj-2): PR #600 approved on sha-1 with CI passing"
+        exact = ("[TIMBRE] F2_pr_approved (proj-2): PR #600 aprobado sobre sha-1 con CI en verde. "
+                 "Intégralo con gh pr merge 600 --merge --match-head-commit sha-1.")
+        no_ci = "[TIMBRE] F2_pr_approved (proj-2): PR #21 approved on 21cafeff with CI none"
+        rules = ("[TIMBRE] F2_pr_approved (proj-2): PR #21 aprobado sobre 21cafeff y no tiene CI. "
+                 "Sigue tus reglas para un PR sin CI.")
+        stalled = "[TIMBRE] F3_review_stalled (proj-2): PR #431 review run-1 pending for 9932s"
+        rerun = ("[TIMBRE] F3_review_stalled (proj-2): La revisión run-1 del PR #431 lleva 9932s pendiente "
+                 "sin veredicto. Lanza otra con ao review trigger sess-5 --rerun o con otro revisor.")
+        for english, spanish in ((approved, merge), (short, exact), (no_ci, rules), (stalled, rerun)):
+            self.assertEqual(label(english, spanish), "textos")
+
+        for name, english, spanish in (
+            ("merge of another PR", approved, merge.replace("gh pr merge 600", "gh pr merge 601")),
+            ("merge of another head", approved, merge.replace(head, "e1f2a3b4c5d6e7f8")),
+            ("an instruction added", approved, merge + " Luego despliega."),
+            ("merge without its head", approved, merge.replace(f" --match-head-commit {head}", "")),
+            ("sha-12 for sha-1 everywhere", short, exact.replace("sha-1", "sha-12")),
+            ("sha-12 for sha-1 in the sentence", short, exact.replace("sobre sha-1", "sobre sha-12")),
+            ("a merge without CI", no_ci, rules + " Intégralo con gh pr merge 21 --merge."),
+            ("F3 names the coordinator it goes to", stalled, rerun.replace("trigger sess-5", "trigger sess-3")),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(label(english, spanish))
 
     def test_b4_and_textos_together_are_both_proven(self) -> None:
         escalation = f"Timbre en m, proyecto proj-1.\n{replay_diff.ESCALATION_MARK} después de 2"
