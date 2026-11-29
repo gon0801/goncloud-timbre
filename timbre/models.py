@@ -7,11 +7,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import re
+from types import MappingProxyType
 from typing import Any, Literal, cast, get_args
 
 SCHEMA_VERSION = 1
 
-# Longest notice the dispatcher accepts in one `ao send`.
+# Every coordinator notice starts with this prefix, and none is longer than the cap:
+# `guard` refuses an `ao send` that breaks either. This is their only source.
+NOTICE_PREFIX = "[TIMBRE] "
 MAX_NOTICE_LEN = 400
 
 # A checkpoint says "still going", not "read this now". Every other state, including
@@ -89,6 +92,34 @@ def format_utc_timestamp(dt: datetime) -> str:
         raise ValueError("timestamp must be timezone-aware")
     utc_dt = dt.astimezone(timezone.utc)
     return utc_dt.isoformat().replace("+00:00", "Z")
+
+
+def notice_head(kind_label: str, project_id: str) -> str:
+    """What every coordinator notice carries before its body."""
+    return f"{NOTICE_PREFIX}{kind_label} ({project_id}): "
+
+
+def fit_body(
+    kind_label: str,
+    project_id: str,
+    head: str,
+    flexible: str,
+    tail: str,
+    *,
+    min_room: int = 0,
+    fallback: str = "",
+) -> str:
+    """Build a body whose fixed parts survive the cap: only `flexible` shrinks.
+
+    The room is what the notice head, `head` and `tail` leave under the cap. Below
+    `min_room`, or when nothing of `flexible` fits, `fallback` stands in for it.
+    """
+    room = MAX_NOTICE_LEN - len(notice_head(kind_label, project_id)) - len(head) - len(tail)
+    if room < min_room:
+        viewed = fallback
+    else:
+        viewed = flexible[: max(room, 0)] or fallback
+    return f"{head}{viewed}{tail}"
 
 
 def _require_str(data: Mapping[str, Any], key: str) -> str:
@@ -604,6 +635,7 @@ class Hecho:
     summary: str
     session_id: str | None = None
     event_at: datetime | None = None
+    pr_number: int | None = None  # F2a, F2b, F3a, F3b: the PR the fact is about
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -618,6 +650,7 @@ class Hecho:
             "event_at": (
                 format_utc_timestamp(self.event_at) if self.event_at is not None else None
             ),
+            "pr_number": self.pr_number,
         }
 
     @classmethod
@@ -633,6 +666,9 @@ class Hecho:
         event_raw = data.get("event_at")
         if event_raw is not None and not isinstance(event_raw, str):
             raise ValueError("field 'event_at' must be str or None")
+        pr_number = data.get("pr_number")  # a Hecho saved before the field existed has none
+        if pr_number is not None and (isinstance(pr_number, bool) or not isinstance(pr_number, int)):
+            raise ValueError("field 'pr_number' must be int or None")
         return cls(
             kind=_require_literal(data, "kind", VALID_FACT_KINDS),
             project_id=_require_str(data, "project_id"),
@@ -643,6 +679,7 @@ class Hecho:
             summary=_require_str(data, "summary"),
             session_id=session_id,
             event_at=parse_utc_timestamp(event_raw) if isinstance(event_raw, str) else None,
+            pr_number=pr_number,
         )
 
 
@@ -653,3 +690,136 @@ class DetectorConfig:
     project_stalled_seconds: int = 7200
     worker_stall_seconds: int = 600
     cut_turn_fresh_seconds: int = 900
+
+
+class HoldReason(str, Enum):
+    """A filter that held a fact back this tick; the value is today's event name."""
+
+    QUOTA = "suppressed_quota_wait"
+    NONSTANDARD = "deferred_nonstandard_activity"
+    SILENCED = "suppressed_silenced"
+    F8_COVERED = "f8_covered_by_notice"
+
+
+class Deferral(str, Enum):
+    """Why a planned notice did not go out this tick."""
+
+    ORCH_BUSY = "orch_busy"  # deferred_active / deferred_not_idle
+    SEND_ERROR = "send_error"
+    RECOVER_TRANSIENT = "recover_transient"  # recover_error that keeps the pending send
+    NO_LIVE_ORCH = "no_live_orch"
+    ESCALATED = "escalated"
+
+
+EdgeKind = Literal["level", "baseline_sessions", "baseline_ci", "baseline_cut"]
+
+
+@dataclass(frozen=True, slots=True)
+class KindSpec:
+    """Everything that is decided per fact kind, in one row.
+
+    - `targets`: who may receive it (`F5_stalled_2h` goes to both).
+    - `edge`: which memory of the past it is measured against; `level` facts are
+      derived again from each Foto and only leave a mark once delivered.
+    - `keeps_edge_on`: the holds and deferrals that keep an edge's evidence alive.
+    - `counts_toward_streak`: a delivered notice of this kind counts as unanswered.
+    - `covers_reports`: an unsent notice of this kind absorbs the same worker's F8.
+    - `groups_with`: kinds it shares one notice with, for the same worker.
+    """
+
+    kind: FactKind
+    targets: frozenset[FactTarget]
+    edge: EdgeKind
+    keeps_edge_on: frozenset[HoldReason | Deferral]
+    counts_toward_streak: bool
+    covers_reports: bool
+    groups_with: frozenset[FactKind] = frozenset()
+
+
+# An edge of F9 or F7 survives every hold and deferral; only delivery consumes it.
+_EDGE_KEPT_ALWAYS: frozenset[HoldReason | Deferral] = frozenset(
+    {
+        HoldReason.QUOTA,
+        HoldReason.NONSTANDARD,
+        HoldReason.SILENCED,
+        Deferral.ORCH_BUSY,
+        Deferral.SEND_ERROR,
+        Deferral.RECOVER_TRANSIENT,
+        Deferral.NO_LIVE_ORCH,
+        Deferral.ESCALATED,
+    }
+)
+# F2b's edge is consumed by a silence or an escalation in the same tick, unlike F9 and
+# F7. That is today's code, kept as it is; PR-F2b turns this row into the one above.
+_CI_EDGE_KEPT: frozenset[HoldReason | Deferral] = frozenset(
+    {
+        HoldReason.QUOTA,
+        HoldReason.NONSTANDARD,
+        Deferral.ORCH_BUSY,
+        Deferral.SEND_ERROR,
+        Deferral.RECOVER_TRANSIENT,
+    }
+)
+_TO_ORCH: frozenset[FactTarget] = frozenset({"orchestrator"})
+_TO_DAVID: frozenset[FactTarget] = frozenset({"david"})
+_NONE: frozenset[HoldReason | Deferral] = frozenset()
+
+
+def _level(
+    kind: FactKind,
+    *,
+    targets: frozenset[FactTarget] = _TO_ORCH,
+    counts_toward_streak: bool = True,
+    covers_reports: bool = False,
+    groups_with: frozenset[FactKind] = frozenset(),
+) -> KindSpec:
+    return KindSpec(
+        kind=kind,
+        targets=targets,
+        edge="level",
+        keeps_edge_on=_NONE,
+        counts_toward_streak=counts_toward_streak,
+        covers_reports=covers_reports,
+        groups_with=groups_with,
+    )
+
+
+KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
+    spec.kind: spec
+    for spec in (
+        _level("F1_worker_idle", covers_reports=True, groups_with=frozenset({"F2_ci_done"})),
+        _level("F2_pr_approved"),
+        KindSpec(
+            kind="F2_ci_done",
+            targets=_TO_ORCH,
+            edge="baseline_ci",
+            keeps_edge_on=_CI_EDGE_KEPT,
+            counts_toward_streak=True,
+            covers_reports=False,
+            groups_with=frozenset({"F1_worker_idle"}),
+        ),
+        _level("F3_review_cancelled"),
+        _level("F3_review_stalled"),
+        _level("F4_orch_terminated", targets=_TO_DAVID),
+        _level("F5_stalled_2h", targets=frozenset({"orchestrator", "david"})),
+        _level("F6_worker_hung", covers_reports=True),
+        KindSpec(
+            kind="F7_turn_cut",
+            targets=_TO_ORCH,
+            edge="baseline_cut",
+            keeps_edge_on=_EDGE_KEPT_ALWAYS,
+            counts_toward_streak=True,
+            covers_reports=True,
+        ),
+        _level("F8_worker_report"),
+        KindSpec(
+            kind="F9_worker_new",
+            targets=_TO_ORCH,
+            edge="baseline_sessions",
+            keeps_edge_on=_EDGE_KEPT_ALWAYS,
+            counts_toward_streak=True,
+            covers_reports=False,
+        ),
+        _level("Q_quota_back", counts_toward_streak=False),
+    )
+})
