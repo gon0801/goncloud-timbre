@@ -298,6 +298,138 @@ class TestOnlyAProvenB4IsDeclared(unittest.TestCase):
         self.assertFalse(replay_diff.b4_difference(golden["ticks"], head))
 
 
+_EN_F2B = "[TIMBRE] F2_ci_done (proj-2): PR #430 CI pending -> passing on sha-1"
+_ES_F2B = "[TIMBRE] F2_ci_done (proj-2): PR #430 en sha-1: CI terminó con éxito"
+_F1 = "F1_worker_idle: 345s sin actividad. Lee el último reporte: ao session get sess-5 --transcript 20."
+
+
+class TestOnlyProvenTextsAreDeclared(unittest.TestCase):
+    """`declared_difference` calls a seed `textos` only when nothing but PR-ES text moved."""
+
+    def _seed17(self) -> tuple[list, list]:
+        golden = _golden(17)
+        self.assertEqual(golden["expected_diff"], "textos")
+        return golden["ticks"], json.loads(json.dumps(golden["head_ticks"]))
+
+    def test_the_recorded_textos_seeds_are_accepted(self) -> None:
+        for seed in (1, 17, 35, 45, 50):
+            golden = _golden(seed)
+            with self.subTest(seed=seed):
+                self.assertEqual(replay_diff.declared_difference(golden["ticks"], golden["head_ticks"]), "textos")
+                self.assertEqual(replay_diff.restore_texts(golden["ticks"], golden["head_ticks"]), golden["ticks"])
+
+    def test_a_changed_cid_session_or_lost_send_is_not_textos(self) -> None:
+        base, head = self._seed17()
+        for field, mutate in (
+            ("cid", lambda send: send.__setitem__(1, "0" * 24)),
+            ("session", lambda send: send.__setitem__(0, "sess-9")),
+        ):
+            changed = json.loads(json.dumps(head))
+            mutate(changed[13]["sends"][0])
+            with self.subTest(field=field):
+                self.assertIsNone(replay_diff.declared_difference(base, changed))
+        lost = json.loads(json.dumps(head))
+        lost[13]["sends"] = []
+        self.assertIsNone(replay_diff.declared_difference(base, lost))
+
+    def test_a_difference_outside_the_sends_is_not_textos(self) -> None:
+        base, head = self._seed17()
+        for name, mutate in (
+            ("state", lambda tick: tick.setdefault("state", {}).setdefault("sent+", {}).update({"f9:x": ["sent", "c"]})),
+            ("status", lambda tick: tick.__setitem__("status", "daemon_offline")),
+            ("hechos", lambda tick: tick.__setitem__("hechos", tick["hechos"] + 1)),
+            ("telegram", lambda tick: tick.setdefault("telegrams", []).append("Timbre en m, proyecto proj-2.")),
+        ):
+            changed = json.loads(json.dumps(head))
+            mutate(changed[13])
+            with self.subTest(name=name):
+                self.assertIsNone(replay_diff.declared_difference(base, changed))
+        self.assertIsNone(replay_diff.declared_difference(base, head + [head[-1]]))
+
+    def test_another_facts_text_is_not_textos(self) -> None:
+        base, head = self._seed17()
+        index, send = next((i, s) for i, tick in enumerate(head) for s in tick.get("sends", [])
+                           if s[2].startswith("[TIMBRE] F1_worker_idle"))
+        send[2] = send[2].replace("sin actividad", "inactivo")
+        self.assertIsNone(replay_diff.declared_difference(base, head), index)
+
+    def test_a_spanish_text_that_loses_or_bends_a_datum_is_not_textos(self) -> None:
+        self.assertTrue(replay_diff.text_only_change(_EN_F2B, _ES_F2B, "sess-3"))
+        for name, head in (
+            ("another PR", _ES_F2B.replace("#430", "#431")),
+            ("PR as a prefix", _ES_F2B.replace("#430", "#4301")),
+            ("no sha", _ES_F2B.replace(" en sha-1", "")),
+            ("the opposite state", _ES_F2B.replace("con éxito", "con fallo")),
+            ("unchanged English", _EN_F2B),
+            ("another kind", _ES_F2B.replace("F2_ci_done", "F2_pr_approved")),
+            ("another project", _ES_F2B.replace("(proj-2)", "(proj-3)")),
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(replay_diff.text_only_change(_EN_F2B, head, "sess-3"))
+        stalled = "[TIMBRE] F3_review_stalled (proj-2): PR #431 review run-1 pending for 9932s"
+        spanish = ("[TIMBRE] F3_review_stalled (proj-2): La revisión run-1 del PR #431 lleva 9932s "
+                   "pendiente sin veredicto. Lanza otra con ao review trigger sess-5 --rerun o con otro revisor.")
+        self.assertTrue(replay_diff.text_only_change(stalled, spanish, "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(stalled, spanish.replace("9932s", "9933s"), "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(stalled, spanish.replace("run-1 ", "run-12 "), "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(stalled, spanish.replace("pendiente", "en curso"), "sess-3"))
+
+    def test_a_grouped_notice_may_change_only_its_f2b_part(self) -> None:
+        def grouped(f1: str, f2b: str) -> str:
+            return f"[TIMBRE] F1_worker_idle+F2_ci_done (proj-2): {f1}; F2_ci_done: {f2b}"
+
+        en, es = _EN_F2B.split(": ", 1)[1], _ES_F2B.split(": ", 1)[1]
+        self.assertTrue(replay_diff.text_only_change(grouped(_F1, en), grouped(_F1, es), "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(grouped(_F1, en), grouped(_F1.replace("345s", "346s"), es), "sess-3"))
+        self.assertFalse(replay_diff.text_only_change(grouped(_F1, en), grouped(_F1, es)[: -len(es) - 14], "sess-3"))
+
+    def test_an_action_that_points_elsewhere_is_not_textos(self) -> None:
+        """Round 1, P1-1: every datum of the Spanish text, the action's too, is the base's."""
+        def label(english: str, spanish: str) -> str | None:
+            cid = "c" * 24
+            base = [{"tick": 0, "status": "ok", "hechos": 1, "sends": [["sess-3", cid, english]]}]
+            head = [dict(base[0], sends=[["sess-3", cid, spanish]])]
+            return replay_diff.declared_difference(base, head)
+
+        head = "d9281fe0a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        approved = "[TIMBRE] F2_pr_approved (proj-2): PR #600 approved on d9281fe0 with CI passing"
+        merge = ("[TIMBRE] F2_pr_approved (proj-2): PR #600 aprobado sobre d9281fe0 con CI en verde. "
+                 f"Intégralo con gh pr merge 600 --merge --match-head-commit {head}.")
+        short = "[TIMBRE] F2_pr_approved (proj-2): PR #600 approved on sha-1 with CI passing"
+        exact = ("[TIMBRE] F2_pr_approved (proj-2): PR #600 aprobado sobre sha-1 con CI en verde. "
+                 "Intégralo con gh pr merge 600 --merge --match-head-commit sha-1.")
+        no_ci = "[TIMBRE] F2_pr_approved (proj-2): PR #21 approved on 21cafeff with CI none"
+        rules = ("[TIMBRE] F2_pr_approved (proj-2): PR #21 aprobado sobre 21cafeff y no tiene CI. "
+                 "Sigue tus reglas para un PR sin CI.")
+        stalled = "[TIMBRE] F3_review_stalled (proj-2): PR #431 review run-1 pending for 9932s"
+        rerun = ("[TIMBRE] F3_review_stalled (proj-2): La revisión run-1 del PR #431 lleva 9932s pendiente "
+                 "sin veredicto. Lanza otra con ao review trigger sess-5 --rerun o con otro revisor.")
+        for english, spanish in ((approved, merge), (short, exact), (no_ci, rules), (stalled, rerun)):
+            self.assertEqual(label(english, spanish), "textos")
+
+        for name, english, spanish in (
+            ("merge of another PR", approved, merge.replace("gh pr merge 600", "gh pr merge 601")),
+            ("merge of another head", approved, merge.replace(head, "e1f2a3b4c5d6e7f8")),
+            ("an instruction added", approved, merge + " Luego despliega."),
+            ("merge without its head", approved, merge.replace(f" --match-head-commit {head}", "")),
+            ("sha-12 for sha-1 everywhere", short, exact.replace("sha-1", "sha-12")),
+            ("sha-12 for sha-1 in the sentence", short, exact.replace("sobre sha-1", "sobre sha-12")),
+            ("a merge without CI", no_ci, rules + " Intégralo con gh pr merge 21 --merge."),
+            ("F3 names the coordinator it goes to", stalled, rerun.replace("trigger sess-5", "trigger sess-3")),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(label(english, spanish))
+
+    def test_b4_and_textos_together_are_both_proven(self) -> None:
+        escalation = f"Timbre en m, proyecto proj-1.\n{replay_diff.ESCALATION_MARK} después de 2"
+        base = [{"tick": 0, "status": "ok", "hechos": 3, "sends": [["sess-9", "c" * 24, _EN_F2B]],
+                 "telegrams": [escalation] * 2}]
+        head = [dict(base[0], sends=[["sess-9", "c" * 24, _ES_F2B]], telegrams=[escalation])]
+        self.assertEqual(replay_diff.declared_difference(base, head), "B4+textos")
+        head[0]["sends"] = [["sess-9", "d" * 24, _ES_F2B]]
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+
 def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "dispatch.py") -> Path:
     """A copy of this checkout's timbre/ with one edit: a head that regresses on purpose."""
     import shutil
@@ -337,6 +469,28 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
         for seed in (17, 24, 43):
             self.assertRegex(output, rf"semilla {seed}: DISTINTA en el tick \d+")
         self.assertIn("3 semillas, 3 con diferencias no declaradas", output)
+
+    def test_the_spanish_f2b_is_declared_and_a_bent_one_is_not(self) -> None:
+        spanish = 'f"PR #{num} en {pr.head_sha[:8]}: CI terminó {_CI_DONE[pr.ci_state]}"'
+        with tempfile.TemporaryDirectory() as tmp:
+            english = _mutated_tree(Path(tmp) / "en", spanish,
+                                    'f"PR #{num} CI pending -> {pr.ci_state} on {pr.head_sha[:8]}"',
+                                    module="detector.py")
+            bent = _mutated_tree(Path(tmp) / "bent", '"passing": "con éxito", "failing": "con fallo"',
+                                 '"passing": "con fallo", "failing": "con éxito"', module="detector.py")
+            outputs = {}
+            for name, head in (("cabeza", ROOT), ("doblada", bent)):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = replay_diff.main(["--base-tree", str(english), "--head", str(head), "--seed-list", "6,13"])
+                outputs[name] = (code, out.getvalue())
+        code, output = outputs["cabeza"]
+        self.assertEqual(code, replay_diff.EXIT_SAME, output)
+        for seed in (6, 13):
+            self.assertRegex(output, rf"semilla {seed}: distinta desde el tick \d+ \(diferencia esperada: textos;")
+        code, output = outputs["doblada"]
+        self.assertEqual(code, replay_diff.EXIT_DIFF, output)
+        self.assertIn("2 semillas, 2 con diferencias no declaradas", output)
 
 
 if __name__ == "__main__":

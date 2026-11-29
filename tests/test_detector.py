@@ -26,7 +26,9 @@ from timbre import (
     parse_utc_timestamp,
 )
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
+from timbre.dispatch import _plan_notices, fact_client_message_id
 from timbre.lector import CmdResult
+from timbre.models import KINDS
 
 
 def _ts(raw: str) -> datetime:
@@ -2036,6 +2038,153 @@ class TestTheCiFactsCarryTheirPr(unittest.TestCase):
             self.assertEqual(Hecho.from_dict(hecho.to_dict()), hecho)
         old = {key: value for key, value in hechos[0].to_dict().items() if key != "pr_number"}
         self.assertIsNone(Hecho.from_dict(old).pr_number)
+
+
+def _sha(pr: int) -> str:
+    return f"{pr}cafe".ljust(40, "f")
+
+
+class TestTheCoordinatorReadsSpanish(unittest.TestCase):
+    """F2a, F2b, F3a and F3b reach the coordinator in plain Spanish (PR-ES, plan §11.6)."""
+
+    t0 = _ts("2026-11-29T12:00:00Z")
+    t1 = t0 + timedelta(hours=1)
+
+    def _foto(
+        self,
+        at: datetime,
+        ci: str,
+        *,
+        pid: str = "proj-es",
+        worker: str = "proj-es-2",
+        run: str = "run-{}",
+        pr0: int = 0,
+    ) -> Foto:
+        def review(pr: int, status: str, verdict: str = "") -> ReviewSnapshot:
+            return ReviewSnapshot(
+                worker, pid, pr0 + pr, _sha(pr0 + pr), run.format(pr0 + pr), status, verdict, self.t0  # type: ignore[arg-type]
+            )
+
+        prs = ((10, ci), (11, "failing" if ci == "passing" else ci), (20, "passing"), (21, "none"),
+               (30, "none"), (31, "none"), (40, "none"), (41, "none"))
+        return _make_foto(
+            at,
+            projects=(ProjectInfo(id=pid, github_repo="gon0801/repo"),),
+            sessions=(
+                _session(f"{pid}-1", pid, role="orchestrator", last_activity_at=self.t1),
+                # Another worker listed first: F3 must name the reviewed worker, not the first one.
+                _session(f"{pid}-0", pid, last_activity_at=self.t0),
+                _session(worker, pid, last_activity_at=self.t0, pr_numbers=(pr0 + 10, pr0 + 11)),
+            ),
+            reviews=(
+                review(20, "complete", "approved"),
+                review(21, "complete", "approved"),
+                review(30, "cancelled"),
+                review(31, "failed"),
+                review(40, "running"),
+                review(41, "pending"),
+            ),
+            open_prs=tuple(
+                PrSnapshot(pid, pr0 + pr, "OPEN", _sha(pr0 + pr), state, at)  # type: ignore[arg-type]
+                for pr, state in prs
+            ),
+        )
+
+    def test_coordinator_summaries_are_spanish(self) -> None:
+        hechos = detect(self._foto(self.t0, "pending"), self._foto(self.t1, "passing"))
+        rerun = "Lanza otra con ao review trigger proj-es-2 --rerun o con otro revisor."
+
+        self.assertEqual(
+            [(h.kind, h.fact_key, h.summary) for h in hechos],
+            [
+                ("F2_ci_done", f"f2b:proj-es:pr10:{_sha(10)}:passing",
+                 "PR #10 en 10cafeff: CI terminó con éxito"),
+                ("F2_ci_done", f"f2b:proj-es:pr11:{_sha(11)}:failing",
+                 "PR #11 en 11cafeff: CI terminó con fallo"),
+                ("F2_pr_approved", f"f2a:proj-es:pr20:{_sha(20)}",
+                 "PR #20 aprobado sobre 20cafeff con CI en verde. Intégralo con "
+                 f"gh pr merge 20 --merge --match-head-commit {_sha(20)}."),
+                ("F2_pr_approved", f"f2a:proj-es:pr21:{_sha(21)}",
+                 "PR #21 aprobado sobre 21cafeff y no tiene CI. Sigue tus reglas para un PR sin CI."),
+                ("F3_review_cancelled", "f3a:proj-es:pr30:run-30",
+                 f"La revisión run-30 del PR #30 se canceló. {rerun}"),
+                ("F3_review_cancelled", "f3a:proj-es:pr31:run-31",
+                 f"La revisión run-31 del PR #31 falló. {rerun}"),
+                ("F3_review_stalled", "f3b:proj-es:pr40:run-40",
+                 f"La revisión run-40 del PR #40 lleva 3600s en curso sin veredicto. {rerun}"),
+                ("F3_review_stalled", "f3b:proj-es:pr41:run-41",
+                 f"La revisión run-41 del PR #41 lleva 3600s pendiente sin veredicto. {rerun}"),
+            ],
+        )
+        for hecho in hechos:
+            with self.subTest(fact_key=hecho.fact_key):
+                self.assertLessEqual(len(f"[TIMBRE] {hecho.kind} ({hecho.project_id}): {hecho.summary}"), 400)
+
+    def test_the_longest_spanish_notices_fit_whole_under_the_cap(self) -> None:
+        """Production-sized ids, 5-digit PRs and a week-long stall: every action survives."""
+        long = {
+            "pid": "goncloud-orbit-temporada-invierno-2026",
+            "worker": "goncloud-orbit-temporada-invierno-2026-" + "x" * 25,
+            "run": "run_94574b08-8552-4ca4-85ce-b8bd2c60de64-{}",
+            "pr0": 99900,
+        }
+        late = self.t0 + timedelta(days=7)
+        hechos = detect(self._foto(self.t0, "pending", **long), self._foto(late, "passing", **long))
+        self.assertEqual(len(hechos), 8)
+        for hecho in hechos:
+            with self.subTest(fact_key=hecho.fact_key):
+                notice = f"[TIMBRE] {hecho.kind} ({hecho.project_id}): {hecho.summary}"
+                self.assertLessEqual(len(notice), 400)
+                self.assertTrue(
+                    notice.endswith(("--rerun o con otro revisor.", "fffff.", "un PR sin CI.", "con éxito",
+                                     "con fallo")),
+                    notice,
+                )
+
+    def test_an_f1_with_its_f2b_splits_where_the_english_notice_did(self) -> None:
+        """The text never moves a key or a client_message_id.
+
+        F2a, F3a and F3b always go alone, so their client_message_id is the hash of
+        their key. An F2b shares its worker's notice with F1 while both fit the cap,
+        and the notice's id hashes the keys it carries, so its Spanish text keeps the
+        English length: on both sides of the cap the notices and ids stay the same.
+        """
+        for kind in ("F2_pr_approved", "F3_review_cancelled", "F3_review_stalled"):
+            self.assertEqual(KINDS[kind].groups_with, frozenset())
+
+        def english(hecho: Hecho) -> Hecho:
+            if hecho.kind != "F2_ci_done":
+                return hecho
+            _, _, pr, sha, state = hecho.fact_key.split(":")
+            return replace(hecho, summary=f"PR #{pr[2:]} CI pending -> {state} on {sha[:8]}")
+
+        def plan(hechos: tuple[Hecho, ...]) -> list[tuple[str, str]]:
+            return [(n.fact_key, fact_client_message_id(n.fact_key)) for n, _ in _plan_notices(hechos, {})]
+
+        shapes: set[int] = set()
+        for length in range(8, 31):
+            pid = "p" * length
+            for state in ("passing", "failing"):
+                with self.subTest(pid_length=length, state=state):
+                    def foto(at: datetime, ci: str) -> Foto:
+                        return _make_foto(
+                            at,
+                            projects=(ProjectInfo(id=pid, github_repo="gon0801/repo"),),
+                            sessions=(
+                                _session(f"{pid}-1", pid, role="orchestrator", last_activity_at=self.t0),
+                                _session(f"{pid}-2", pid, last_activity_at=self.t0 + timedelta(seconds=1),
+                                         pr_numbers=(10,)),
+                            ),
+                            open_prs=(PrSnapshot(pid, 10, "OPEN", _sha(10), ci, at),),  # type: ignore[arg-type]
+                        )
+
+                    hechos = detect(foto(self.t0, "pending"), foto(self.t0 + timedelta(seconds=1001), state))
+                    self.assertEqual([h.kind for h in hechos], ["F1_worker_idle", "F2_ci_done"])
+                    spanish = plan(hechos)
+                    self.assertEqual(spanish, plan(tuple(english(h) for h in hechos)))
+                    shapes.add(len(spanish))
+        # Short ids share one notice, long ones split in two: the cap was crossed.
+        self.assertEqual(shapes, {1, 2})
 
 
 if __name__ == "__main__":

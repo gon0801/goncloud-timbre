@@ -31,19 +31,28 @@ Modes:
   `b` and `c` need `timbre state export-v1` (PR5); `c` and `d` need the PR4 merge
   (`--pr4 <sha>`). Without them the tool says so and exits 3: it never pretends.
 - `--write-golden DIR`: record the base traces for the seeds. A seed whose head
-  trace differs is written only when `b4_difference` proves it is B4, and then the
-  head trace goes next to it under `head_ticks`.
+  trace differs is written only when `declared_difference` names it (B4, textos or
+  both), and then the head trace goes next to it under `head_ticks`.
 
 A difference is declared only when it is proven, never because of what the scenario
 contains:
 - a seed with a recorded golden (`tests/replay/golden/`, same scenario, same base
   commit) that carries `expected_diff` passes only if the head trace equals its
   recorded `head_ticks`, as `tests/test_replay_golden.py` requires;
-- any other seed passes as B4 only through `b4_difference`: in the one tick where
-  the base escalates a project twice or more, the head escalates it exactly once and
-  drops only that project's extra escalations and the notices left behind silenced;
-  every other tick is identical. A base that already has B4 never escalates twice,
-  so nothing is declared against it. `--strict` turns both off.
+- any other seed passes only through `declared_difference`:
+  - B4, through `b4_difference`: in the one tick where the base escalates a project
+    twice or more, the head escalates it exactly once and drops only that project's
+    extra escalations and the notices left behind silenced; every other tick is
+    identical. A base that already has B4 never escalates twice, so nothing is
+    declared against it.
+  - textos (PR-ES), through `restore_texts`: giving back the base's message to every
+    send whose only change is the summary of an F2a, F2b, F3a or F3b fact leaves the
+    base trace itself. Same ticks, sends, sessions, client_message_ids, keys and
+    state; the rewritten summary is the one Spanish wording of the same state
+    (`_SPANISH_SUMMARIES`, matched whole) with the English one's PR, sha, run id and
+    seconds. A base that already speaks Spanish declares nothing.
+  - B4+textos: B4 holds once the text is given back.
+  `--strict` turns all of them off.
 
 Standard library only. Exit codes: 0 same, 1 differences, 2 usage, 3 needs a later PR.
 """
@@ -222,6 +231,137 @@ def b4_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> boo
     return all(_key_project(key) in doubled for key in dropped)
 
 
+# PR-ES: the four summaries as the base wrote them, and the one Spanish wording the
+# head may use for each state. A head summary must match its pattern whole, and every
+# group must give back the base's data: the same PR (in the sentence and in the merge
+# command), the same short sha (and a merge head that starts with it), the same run
+# and seconds. The base never named the reviewed worker, so `worker` only has to be
+# someone other than the coordinator the notice goes to.
+_ENGLISH_SUMMARIES: dict[str, re.Pattern[str]] = {
+    "F2_pr_approved": re.compile(r"PR #(?P<pr>\d+) approved on (?P<sha>\S{1,8}) with CI (?P<state>passing|none)"),
+    "F2_ci_done": re.compile(r"PR #(?P<pr>\d+) CI pending -> (?P<state>passing|failing) on (?P<sha>\S{1,8})"),
+    "F3_review_cancelled": re.compile(r"PR #(?P<pr>\d+) review (?P<run>\S+) (?P<state>cancelled|failed)"),
+    "F3_review_stalled": re.compile(
+        r"PR #(?P<pr>\d+) review (?P<run>\S+) (?P<state>running|pending) for (?P<secs>\d+)s"),
+}
+_RERUN = r"Lanza otra con ao review trigger (?P<worker>\S+) --rerun o con otro revisor\."
+_SPANISH_SUMMARIES: dict[str, dict[str, re.Pattern[str]]] = {
+    "F2_pr_approved": {
+        "passing": re.compile(r"PR #(?P<pr>\d+) aprobado sobre (?P<sha>\S+) con CI en verde\. Intégralo con "
+                              r"gh pr merge (?P<merge_pr>\d+) --merge --match-head-commit (?P<head>\S+)\."),
+        "none": re.compile(r"PR #(?P<pr>\d+) aprobado sobre (?P<sha>\S+) y no tiene CI\. "
+                           r"Sigue tus reglas para un PR sin CI\."),
+    },
+    "F2_ci_done": {
+        "passing": re.compile(r"PR #(?P<pr>\d+) en (?P<sha>\S+): CI terminó con éxito"),
+        "failing": re.compile(r"PR #(?P<pr>\d+) en (?P<sha>\S+): CI terminó con fallo"),
+    },
+    "F3_review_cancelled": {
+        "cancelled": re.compile(r"La revisión (?P<run>\S+) del PR #(?P<pr>\d+) se canceló\. " + _RERUN),
+        "failed": re.compile(r"La revisión (?P<run>\S+) del PR #(?P<pr>\d+) falló\. " + _RERUN),
+    },
+    "F3_review_stalled": {
+        "running": re.compile(r"La revisión (?P<run>\S+) del PR #(?P<pr>\d+) lleva (?P<secs>\d+)s "
+                              r"en curso sin veredicto\. " + _RERUN),
+        "pending": re.compile(r"La revisión (?P<run>\S+) del PR #(?P<pr>\d+) lleva (?P<secs>\d+)s "
+                              r"pendiente sin veredicto\. " + _RERUN),
+    },
+}
+_NOTICE = re.compile(r"\[TIMBRE\] (?P<label>[A-Za-z0-9_+]+) \((?P<pid>[^()]*)\): (?P<body>.*)", re.DOTALL)
+
+
+def _segments(label: str, body: str) -> list[tuple[str, str]] | None:
+    """A notice's facts as (kind, summary), the way `_notice_text` joined them."""
+    kinds = label.split("+")
+    if len(kinds) == 1:
+        return [(label, body)]
+    starts = list(re.finditer(rf"(?:^|; )({'|'.join(map(re.escape, kinds))}): ", body))
+    if not starts or starts[0].start() != 0:
+        return None
+    return [(m.group(1), body[m.end(): starts[i + 1].start() if i + 1 < len(starts) else len(body)])
+            for i, m in enumerate(starts)]
+
+
+def _same_facts_in_spanish(kind: str, base: str, head: str, destination: str) -> bool:
+    """The head's summary is the one Spanish wording of the base's English one, with its data."""
+    english = _ENGLISH_SUMMARIES.get(kind)
+    found = english.fullmatch(base) if english is not None else None
+    if found is None:
+        return False
+    data = found.groupdict()
+    state = data.pop("state")
+    spanish = _SPANISH_SUMMARIES[kind][state].fullmatch(head)
+    if spanish is None:
+        return False
+    said = spanish.groupdict()
+    if any(said.get(name) != value for name, value in data.items()):
+        return False
+    if "merge_pr" in said and said["merge_pr"] != data["pr"]:
+        return False
+    if "head" in said and said["head"][:8] != data["sha"]:
+        return False
+    return "worker" not in said or said["worker"] != destination
+
+
+def text_only_change(base: str, head: str, destination: str) -> bool:
+    """True only when a notice changed nothing but the text of its F2a, F2b, F3a and F3b facts.
+
+    Same kinds and project in the prefix, same facts in the same order; every other
+    fact's summary byte for byte; each changed summary was the base's English one and
+    the head's is the Spanish wording of the same state with the same data
+    (`_SPANISH_SUMMARIES`). `destination` is the session the notice goes to.
+    """
+    b, h = _NOTICE.fullmatch(base), _NOTICE.fullmatch(head)
+    if b is None or h is None or (b["label"], b["pid"]) != (h["label"], h["pid"]) or base == head:
+        return False
+    left, right = _segments(b["label"], b["body"]), _segments(h["label"], h["body"])
+    if left is None or right is None or [k for k, _ in left] != [k for k, _ in right]:
+        return False
+    for (kind, old), (_, new) in zip(left, right):
+        if old != new and not _same_facts_in_spanish(kind, old, new, destination):
+            return False
+    return True
+
+
+def restore_texts(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The head with each send that changed only by PR-ES text given back the base's text.
+
+    A send is touched only when it is the same send of the same tick: same position,
+    session and client_message_id. Everything else is left as the head had it, so
+    whatever else differs still shows.
+    """
+    restored = json.loads(json.dumps(head))
+    for b, h in zip(base, restored):
+        for where in (lambda tick: tick, lambda tick: tick.get("dry", {})):
+            old, new = where(b).get("sends"), where(h).get("sends")
+            if not isinstance(old, list) or not isinstance(new, list) or len(old) != len(new):
+                continue
+            for i, (was, now) in enumerate(zip(old, new)):
+                if (len(was) == len(now) == 3 and was[:2] == now[:2]
+                        and isinstance(was[2], str) and isinstance(now[2], str)
+                        and text_only_change(was[2], now[2], now[0])):
+                    new[i] = [*now[:2], was[2]]
+    return restored
+
+
+def declared_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> str | None:
+    """Name what explains every difference between two traces, or None.
+
+    `textos` when giving back the base's text to the sends PR-ES rewrote leaves the
+    base itself; `B4` when `b4_difference` holds; `B4+textos` when B4 holds once the
+    text is given back.
+    """
+    if base == head:
+        return None
+    restored = restore_texts(base, head)
+    texts = restored != head
+    if texts and restored == base:
+        return "textos"
+    if b4_difference(base, restored):
+        return "B4+textos" if texts else "B4"
+    return None
+
+
 def recorded_golden(seed: int, scenario: str, base_commit: str | None) -> dict[str, Any] | None:
     """The golden of this seed, when it was recorded from this scenario and this base."""
     path = GOLDEN_DIR / f"seed-{seed:03d}.json"
@@ -368,10 +508,11 @@ def main(argv: list[str] | None = None) -> int:
             at = first_difference(ref, got)
             if args.write_golden is not None:
                 args.write_golden.mkdir(parents=True, exist_ok=True)
-                label = "B4" if at is not None and b4_difference(ref, got) else None
+                label = declared_difference(ref, got) if at is not None else None
                 if at is not None and label is None:
                     unexpected += 1
-                    print(f"semilla {seed}: DISTINTA en el tick {at} y B4 no la explica entera; no se graba")
+                    print(f"semilla {seed}: DISTINTA en el tick {at} y ni B4 ni textos la explican entera; "
+                          "no se graba")
                     print(describe(ref[at] if at < len(ref) else None, got[at] if at < len(got) else None, names))
                     continue
                 write_golden(args.write_golden / f"seed-{seed:03d}.json", seed, args.base_label or args.base,
@@ -395,9 +536,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(describe(recorded[again] if again < len(recorded) else None,
                                    got[again] if again < len(got) else None, ("grabada", names[1])))
                 continue
-            if not args.strict and b4_difference(ref, got):
-                print(f"semilla {seed}: distinta en el tick {at} (diferencia esperada: B4; "
-                      f"los otros {len(got) - 1} ticks son idénticos)")
+            label = None if args.strict else declared_difference(ref, got)
+            if label is not None:
+                print(f"semilla {seed}: distinta desde el tick {at} (diferencia esperada: {label}; "
+                      f"probada en los {len(got)} ticks)")
                 continue
             unexpected += 1
             print(f"semilla {seed}: DISTINTA en el tick {at}")
