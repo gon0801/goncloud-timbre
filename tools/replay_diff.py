@@ -249,8 +249,9 @@ _SPANISH_SUMMARIES: dict[str, dict[str, re.Pattern[str]]] = {
     "F2_pr_approved": {
         "passing": re.compile(r"PR #(?P<pr>\d+) aprobado sobre (?P<sha>\S+) con CI en verde\. Intégralo con "
                               r"gh pr merge (?P<merge_pr>\d+) --merge --match-head-commit (?P<head>\S+)\."),
-        "none": re.compile(r"PR #(?P<pr>\d+) aprobado sobre (?P<sha>\S+) y no tiene CI\. "
-                           r"Sigue tus reglas para un PR sin CI\."),
+        "none": re.compile(r"PR #(?P<pr>\d+) aprobado sobre (?P<sha>\S+) y no tiene CI\. Pega en el PR "
+                           r"la salida real de las pruebas e intégralo con gh pr merge (?P<merge_pr>\d+) "
+                           r"--merge --match-head-commit (?P<head>\S+)\."),
     },
     "F2_ci_done": {
         "passing": re.compile(r"PR #(?P<pr>\d+) en (?P<sha>\S+): CI terminó con éxito"),

@@ -400,7 +400,8 @@ class TestOnlyProvenTextsAreDeclared(unittest.TestCase):
                  "Intégralo con gh pr merge 600 --merge --match-head-commit sha-1.")
         no_ci = "[TIMBRE] F2_pr_approved (proj-2): PR #21 approved on 21cafeff with CI none"
         rules = ("[TIMBRE] F2_pr_approved (proj-2): PR #21 aprobado sobre 21cafeff y no tiene CI. "
-                 "Sigue tus reglas para un PR sin CI.")
+                 "Pega en el PR la salida real de las pruebas e intégralo con gh pr merge 21 --merge "
+                 "--match-head-commit 21cafeff00000000.")
         stalled = "[TIMBRE] F3_review_stalled (proj-2): PR #431 review run-1 pending for 9932s"
         rerun = ("[TIMBRE] F3_review_stalled (proj-2): La revisión run-1 del PR #431 lleva 9932s pendiente "
                  "sin veredicto. Lanza otra con ao review trigger sess-5 --rerun o con otro revisor.")
@@ -414,7 +415,10 @@ class TestOnlyProvenTextsAreDeclared(unittest.TestCase):
             ("merge without its head", approved, merge.replace(f" --match-head-commit {head}", "")),
             ("sha-12 for sha-1 everywhere", short, exact.replace("sha-1", "sha-12")),
             ("sha-12 for sha-1 in the sentence", short, exact.replace("sobre sha-1", "sobre sha-12")),
-            ("a merge without CI", no_ci, rules + " Intégralo con gh pr merge 21 --merge."),
+            ("a merge without CI of another PR", no_ci, rules.replace("gh pr merge 21", "gh pr merge 22")),
+            ("a merge without CI of another head", no_ci, rules.replace("21cafeff00000000", "e1f2a3b4c5d6")),
+            ("a merge without CI that skips the test output", no_ci,
+             rules.replace("Pega en el PR la salida real de las pruebas e intégralo", "Intégralo")),
             ("F3 names the coordinator it goes to", stalled, rerun.replace("trigger sess-5", "trigger sess-3")),
         ):
             with self.subTest(name=name):
