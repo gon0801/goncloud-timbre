@@ -109,12 +109,15 @@ def has_export_v1(tree: Path) -> bool:
 # -- running -------------------------------------------------------------------------
 
 
-def run_full(tree: Path, seed: int, *, include_gaps: bool, offline_at: int | None = None) -> dict[str, Any]:
+def run_full(tree: Path, seed: int, *, include_gaps: bool, offline_at: int | None = None,
+             state_json: bool = False) -> dict[str, Any]:
     cmd = [sys.executable, "-I", str(RUNNER), "--tree", str(tree), "--seeds", str(seed)]
     if include_gaps:
         cmd.append("--include-gaps")
     if offline_at is not None:
         cmd += ["--offline-at", str(offline_at)]
+    if state_json:
+        cmd.append("--state-json")
     return _run(cmd)
 
 
@@ -153,6 +156,23 @@ def first_difference(left: list[dict[str, Any]], right: list[dict[str, Any]]) ->
         if a != b:
             return index
     return None
+
+
+# The fields PR4 declares dead: the head no longer writes them, so a byte
+# comparison reads the base without them and nothing else may differ.
+_STATE_DEAD_QUOTA_FIELDS = ("tz_label", "error_excerpt", "david_notified_at")
+
+
+def normalize_state_json(raw: str) -> str:
+    """`state.json` with the declared dead fields removed, re-dumped for `cmp`."""
+    payload = json.loads(raw) if raw.strip() else {}
+    payload.pop("hourly_sends", None)
+    for wait in (payload.get("quota_wait") or {}).values():
+        for dead in _STATE_DEAD_QUOTA_FIELDS:
+            wait.pop(dead, None)
+    for check in (payload.get("last_alert_check") or {}).values():
+        check.pop("orch_last_at", None)
+    return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
 def describe(left: dict[str, Any] | None, right: dict[str, Any] | None, names: tuple[str, str]) -> str:
@@ -420,6 +440,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--first-seed", type=int, default=1)
     parser.add_argument("--seed-list", help="explicit seeds, e.g. 1-50,114,118 (overrides --seeds)")
     parser.add_argument("--include-gaps", action="store_true", help="add the B1-B3 triggers")
+    parser.add_argument("--state-bytes", action="store_true",
+                        help="also require the state.json left behind to match the base byte for byte "
+                             "(without the fields PR4 declares dead)")
     parser.add_argument("--cut-migration", type=int, metavar="K")
     parser.add_argument("--no-write-first", action="store_true",
                         help="with --cut-migration: the head's first tick saves nothing")
@@ -439,6 +462,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--write-golden records from a commit: use --base")
     if args.cut_migration is not None and args.reverse is not None:
         parser.error("--cut-migration and --reverse are separate runs")
+    if args.state_bytes and (args.cut_migration is not None or args.reverse is not None):
+        parser.error("--state-bytes compares two whole runs: it goes without --cut-migration or --reverse")
     if args.no_write_first and args.cut_migration is None:
         parser.error("--no-write-first goes with --cut-migration")
     if args.reverse is not None and args.variant in ("c", "d") and not args.pr4:
@@ -468,7 +493,13 @@ def main(argv: list[str] | None = None) -> int:
         head = args.head.resolve()
         full_run = args.cut_migration is None and args.reverse is None
 
-        def one(seed: int) -> tuple[int, str, list[dict[str, Any]], list[dict[str, Any]], tuple[str, str]]:
+        def one(seed: int) -> tuple[int, str, list[dict[str, Any]], list[dict[str, Any]],
+                                     tuple[str, str], str | None, str | None]:
+            if args.state_bytes:
+                ref = run_full(base_tree, seed, include_gaps=args.include_gaps, state_json=True)
+                got = run_full(head, seed, include_gaps=args.include_gaps, state_json=True)
+                return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
+                        ref.get("state_json"), got.get("state_json"))
             if args.cut_migration is not None:
                 k = args.cut_migration
                 offline = k if args.no_write_first else None
@@ -476,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
                 n = len(ref["ticks"])
                 got = run_chain([(base_tree, 0, k, False), (head, k, n, False)], seed,
                                 include_gaps=args.include_gaps, offline_at=offline)
-                return seed, ref["scenario"], ref["ticks"], got, ("base", f"base<{k}+cabeza")
+                return seed, ref["scenario"], ref["ticks"], got, ("base", f"base<{k}+cabeza"), None, None
             if args.reverse is not None:
                 k = args.reverse
                 if args.variant == "d":
@@ -485,7 +516,8 @@ def main(argv: list[str] | None = None) -> int:
                     mid = k + max(1, (n - k) // 2)
                     got = run_chain([(head, 0, k, False), (pr4_tree, k, mid, False), (head, mid, n, False)],
                                     seed, include_gaps=args.include_gaps)
-                    return seed, ref["scenario"], ref["ticks"], got, ("cabeza", "cabeza>PR4>cabeza")
+                    return (seed, ref["scenario"], ref["ticks"], got, ("cabeza", "cabeza>PR4>cabeza"),
+                            None, None)
                 ref = run_full(base_tree, seed, include_gaps=args.include_gaps)
                 n = len(ref["ticks"])
                 older = pr4_tree if args.variant == "c" else base_tree
@@ -496,17 +528,36 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     segments = [(head, 0, k, True), (older, k, n, False)]
                 got = run_chain(segments, seed, include_gaps=args.include_gaps)
-                return seed, ref["scenario"], ref["ticks"], got, ("base", f"cabeza<{k}+{args.variant}")
+                return (seed, ref["scenario"], ref["ticks"], got,
+                        ("base", f"cabeza<{k}+{args.variant}"), None, None)
             ref = run_full(base_tree, seed, include_gaps=args.include_gaps)
             got = run_full(head, seed, include_gaps=args.include_gaps)
-            return seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza")
+            return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
+                    None, None)
 
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             results = list(pool.map(one, seeds))
 
         unexpected = 0
-        for seed, scenario, ref, got, names in results:
+        for seed, scenario, ref, got, names, ref_state, got_state in results:
             at = first_difference(ref, got)
+            if args.state_bytes:
+                same_state = (
+                    ref_state is not None
+                    and got_state is not None
+                    and normalize_state_json(ref_state) == normalize_state_json(got_state)
+                )
+                if at is not None or not same_state:
+                    unexpected += 1
+                    where = f" en el tick {at}" if at is not None else ""
+                    print(f"semilla {seed}: DISTINTA{where}"
+                          + ("" if same_state else "; el state.json escrito no es igual"))
+                    if at is not None:
+                        print(describe(ref[at] if at < len(ref) else None,
+                                       got[at] if at < len(got) else None, names))
+                    continue
+                print(f"semilla {seed}: igual ({len(ref)} ticks, state.json igual)")
+                continue
             if args.write_golden is not None:
                 args.write_golden.mkdir(parents=True, exist_ok=True)
                 label = declared_difference(ref, got) if at is not None else None

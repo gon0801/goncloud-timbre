@@ -259,6 +259,44 @@ class TestReplayDiffGuards(unittest.TestCase):
         self.assertEqual(replay_diff.first_difference([{"a": 1}, {"b": 1}], [{"a": 1}, {"b": 2}]), 1)
         self.assertEqual(replay_diff.first_difference([{"a": 1}], [{"a": 1}, {"b": 2}]), 1)
 
+    def test_the_state_comparison_drops_only_the_declared_dead_fields(self) -> None:
+        base = {
+            "version": 1,
+            "sent_keys": {},
+            "hourly_sends": {"proj-1": ["2026-11-29T10:00:00Z"]},
+            "quota_wait": {
+                "proj-1": {
+                    "since": "2026-11-29T10:00:00Z",
+                    "tz_label": "sin hora",
+                    "error_excerpt": "Usage limit reached",
+                    "david_notified_at": None,
+                }
+            },
+            "last_alert_check": {
+                "proj-1": {
+                    "orch_last_at": "2026-11-29T10:00:00Z",
+                    "fact_key": "f1:proj-1:sess-1:2026-11-29T09:00:00Z",
+                }
+            },
+        }
+        head = {
+            "version": 1,
+            "sent_keys": {},
+            "quota_wait": {"proj-1": {"since": "2026-11-29T10:00:00Z"}},
+            "last_alert_check": {
+                "proj-1": {"fact_key": "f1:proj-1:sess-1:2026-11-29T09:00:00Z"}
+            },
+        }
+        self.assertEqual(
+            replay_diff.normalize_state_json(json.dumps(base)),
+            replay_diff.normalize_state_json(json.dumps(head)),
+        )
+        head["sent_keys"] = {"f1:proj-1:sess-1:x": {"status": "sent"}}
+        self.assertNotEqual(
+            replay_diff.normalize_state_json(json.dumps(base)),
+            replay_diff.normalize_state_json(json.dumps(head)),
+        )
+
 
 GOLDEN_DIR = TESTS_DIR / "replay" / "golden"
 

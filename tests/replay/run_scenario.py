@@ -40,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--offline-at", type=int, help="force AO down on this tick")
     parser.add_argument("--export-after", action="store_true",
                         help="run `timbre state export-v1` after the last tick (PR5)")
+    parser.add_argument("--state-json", action="store_true",
+                        help="include the raw state.json left by the last tick")
     args = parser.parse_args(argv)
 
     _bootstrap(Path(args.tree).resolve())
@@ -59,14 +61,19 @@ def main(argv: list[str] | None = None) -> int:
             start = int(raw_start or 0)
             stop = int(raw_stop) if raw_stop else stop
         if args.work:
-            ticks = run_segment(scenario, Workspace(Path(args.work)), start, stop,
+            workspace = Workspace(Path(args.work))
+            ticks = run_segment(scenario, workspace, start, stop,
                                 export_after=args.export_after)
         else:
             with tempfile.TemporaryDirectory() as tmp:
-                ticks = run_segment(scenario, Workspace(Path(tmp)), start, stop,
+                workspace = Workspace(Path(tmp))
+                ticks = run_segment(scenario, workspace, start, stop,
                                     export_after=args.export_after)
-        sys.stdout.write(json.dumps({"seed": seed, "scenario": scenario.sha256(), "ticks": ticks},
-                                    sort_keys=True, ensure_ascii=False) + "\n")
+        result: dict[str, object] = {"seed": seed, "scenario": scenario.sha256(), "ticks": ticks}
+        if args.state_json:
+            state_path = workspace.state_dir / "state.json"
+            result["state_json"] = state_path.read_text(encoding="utf-8") if state_path.is_file() else ""
+        sys.stdout.write(json.dumps(result, sort_keys=True, ensure_ascii=False) + "\n")
     return 0
 
 
