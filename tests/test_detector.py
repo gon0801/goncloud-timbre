@@ -1459,6 +1459,23 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         self.assertEqual(hecho.target, "orchestrator")
         self.assertNotIn("F1_worker_idle", [h.kind for h in hechos])
 
+    def test_a_cut_worker_that_f1_would_wake_gets_only_the_cut(self) -> None:
+        from timbre.models import TurnSnapshot
+
+        # The worker went idle at the cut, after the coordinator's last move: F1 alone
+        # would sound. F6/F7 run first and mark it, so the coordinator hears it once.
+        orch = _session("goncloud-orbit-32", "goncloud-orbit", role="orchestrator",
+                        status="working", last_activity_at=_ts("2026-11-24T00:30:00Z"))
+        cut_turn = TurnSnapshot(id="turn-cut", state="failed", started_at=_ts("2026-11-24T00:02:08Z"),
+                                completed_at=_ts("2026-11-24T01:03:06Z"), error=self.CUT_ERROR)
+        worker = replace(
+            _session("goncloud-orbit-35", "goncloud-orbit", status="working",
+                     last_activity_at=_ts("2026-11-24T01:03:06Z")),
+            last_turn=cut_turn,
+        )
+        hechos = self._detect(worker, orch, _ts("2026-11-24T01:10:00Z"))
+        self.assertEqual([h.kind for h in hechos], ["F7_turn_cut"])
+
     def test_a_cut_turn_sounds_when_its_successor_already_finished(self) -> None:
         from timbre.models import TurnSnapshot
 
@@ -1965,6 +1982,60 @@ class TestTheWorkerNobodyAnnounced(unittest.TestCase):
         message = f"[TIMBRE] {hecho.kind} (orbit): {hecho.summary}"
         self.assertLessEqual(len(message), 400)
         self.assertTrue(message.endswith("antes de que siga programando."))
+
+
+
+class TestTheCiFactsCarryTheirPr(unittest.TestCase):
+    """F2a, F2b, F3a and F3b name their PR in a field, not only inside the key."""
+
+    def test_ci_facts_carry_their_pr_number(self) -> None:
+        t0 = _ts("2026-11-22T12:00:00Z")
+        t1 = t0 + timedelta(hours=1)
+        projects = (ProjectInfo(id="proj-ci", github_repo="gon0801/repo"),)
+        sessions = (
+            _session("proj-ci-1", "proj-ci", role="orchestrator", last_activity_at=t1),
+            _session("proj-ci-2", "proj-ci", last_activity_at=t0, pr_numbers=(10,)),
+        )
+
+        def review(pr: int, run: str, status: str, verdict: str) -> ReviewSnapshot:
+            return ReviewSnapshot("proj-ci-2", "proj-ci", pr, f"sha-{pr}", run, status, verdict, t0)  # type: ignore[arg-type]
+
+        def foto(at: datetime, ci_10: str, *new: SessionSnapshot) -> Foto:
+            return _make_foto(
+                at,
+                projects=projects,
+                sessions=(*sessions, *new),
+                reviews=(
+                    review(20, "run-20", "complete", "approved"),
+                    review(30, "run-30", "cancelled", ""),
+                    review(40, "run-40", "running", ""),
+                ),
+                open_prs=tuple(
+                    PrSnapshot("proj-ci", n, "OPEN", f"sha-{n}", ci, at)  # type: ignore[arg-type]
+                    for n, ci in ((10, ci_10), (20, "passing"), (30, "none"), (40, "none"))
+                ),
+            )
+
+        newcomer = _session("proj-ci-3", "proj-ci", activity="active", last_activity_at=t1)
+        hechos = detect(foto(t0, "pending"), foto(t1, "passing", newcomer))
+
+        self.assertEqual(
+            [(h.kind, h.fact_key, h.pr_number) for h in hechos if h.kind.startswith(("F2", "F3"))],
+            [
+                ("F2_ci_done", "f2b:proj-ci:pr10:sha-10:passing", 10),
+                ("F2_pr_approved", "f2a:proj-ci:pr20:sha-20", 20),
+                ("F3_review_cancelled", "f3a:proj-ci:pr30:run-30", 30),
+                ("F3_review_stalled", "f3b:proj-ci:pr40:run-40", 40),
+            ],
+        )
+        self.assertEqual(
+            [(h.kind, h.pr_number) for h in hechos if not h.kind.startswith(("F2", "F3"))],
+            [("F9_worker_new", None)],
+        )
+        for hecho in hechos:
+            self.assertEqual(Hecho.from_dict(hecho.to_dict()), hecho)
+        old = {key: value for key, value in hechos[0].to_dict().items() if key != "pr_number"}
+        self.assertIsNone(Hecho.from_dict(old).pr_number)
 
 
 if __name__ == "__main__":

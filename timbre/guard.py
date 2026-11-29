@@ -17,14 +17,16 @@ import subprocess
 import sys
 from typing import Literal
 
+from timbre.models import MAX_NOTICE_LEN, NOTICE_PREFIX
+
 CommandScope = Literal["read", "send", "notify", "rules_sync", "autostart"]
 
 VALID_COMMAND_SCOPES: frozenset[str] = frozenset(
     {"read", "send", "notify", "rules_sync", "autostart"}
 )
 
-MESSAGE_PREFIX = "[TIMBRE] "
-MAX_MESSAGE_LEN = 400
+MESSAGE_PREFIX = NOTICE_PREFIX
+MAX_MESSAGE_LEN = MAX_NOTICE_LEN
 
 _GH_PR_JSON_FIELDS = "number,state,headRefOid,updatedAt,statusCheckRollup"
 # `gh pr list` stops at 30 PRs unless told otherwise. A response that reaches this limit may

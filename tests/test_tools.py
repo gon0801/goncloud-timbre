@@ -298,12 +298,12 @@ class TestOnlyAProvenB4IsDeclared(unittest.TestCase):
         self.assertFalse(replay_diff.b4_difference(golden["ticks"], head))
 
 
-def _mutated_tree(root: Path, old: str, new: str, count: int = 1) -> Path:
+def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "dispatch.py") -> Path:
     """A copy of this checkout's timbre/ with one edit: a head that regresses on purpose."""
     import shutil
 
     shutil.copytree(ROOT / "timbre", root / "timbre", ignore=shutil.ignore_patterns("__pycache__"))
-    target = root / "timbre" / "dispatch.py"
+    target = root / "timbre" / module
     text = target.read_text(encoding="utf-8")
     assert text.count(old) == count, (old, text.count(old))
     target.write_text(text.replace(old, new), encoding="utf-8")
@@ -331,7 +331,7 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
 
     def test_a_23_hex_cid_after_a_cut_migration_is_undeclared_in_every_seed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "hexdigest()[:24]", "hexdigest()[:23]")
+            head = _mutated_tree(Path(tmp), "hexdigest()[:24]", "hexdigest()[:23]", module="keys.py")
             code, output = self._diff(head, "--seed-list", "17,24,43", "--cut-migration", "5")
         self.assertEqual(code, replay_diff.EXIT_DIFF)
         for seed in (17, 24, 43):

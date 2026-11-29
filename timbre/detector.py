@@ -1,20 +1,27 @@
-"""Pure F1-F5 fact detector operating exclusively on Foto snapshots."""
+"""Pure fact detector: one function per rule over the current and previous Foto."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
+from timbre import keys
 from timbre.models import (
-    MAX_NOTICE_LEN,
+    KINDS,
     QUIET_REPORT_STATES,
     DetectorConfig,
+    FactKind,
+    FactTarget,
     Foto,
     Hecho,
     PendingReport,
+    PrSnapshot,
+    ReviewSnapshot,
     SessionSnapshot,
     TurnSnapshot,
+    fit_body,
     format_utc_timestamp,
 )
 from timbre.quota import is_quota_error
@@ -47,11 +54,6 @@ _F9_ACTION = (
     "Si lo lanzaste tú y ya cumple la Compuerta de plan, no hagas nada; si no, "
     "adóptalo y aplícale la Compuerta de plan antes de que siga programando."
 )
-
-
-def f9_fact_key(project_id: str, session_id: str) -> str:
-    """The one F9 episode of a worker: its first appearance."""
-    return f"f9:{project_id}:{session_id}"
 
 
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
@@ -117,20 +119,20 @@ def _hung_summary(
     The glimpsed last step is the only variable part: it shrinks to whatever the
     rest of the notice leaves, so no listener ever receives a cut-off action.
     """
-    prefix = f"[TIMBRE] F6_worker_hung ({project_id}): "
     silence = "sin salida visible" if unknown_progress else "sin avance"
     head = (
         f"{session_id} lleva {stalled_seconds}s {silence} "
         f"({since_label} {format_utc_timestamp(since)}; último paso: "
     )
-    tail = f"). {action}"
-    budget = MAX_NOTICE_LEN - len(prefix) - len(head) - len(tail)
-    collapsed = " ".join(step.split())
-    if budget < 12:
-        viewed = "sin detalle"
-    else:
-        viewed = collapsed[:budget] or "sin detalle"
-    return f"{head}{viewed}{tail}"
+    return fit_body(
+        "F6_worker_hung",
+        project_id,
+        head,
+        " ".join(step.split()),
+        f"). {action}",
+        min_room=12,
+        fallback="sin detalle",
+    )
 
 
 def _report_summary(
@@ -148,12 +150,7 @@ def _report_summary(
             f"{session_id} dejó {len(reports)} reportes sin entregar "
             f"(el último {when}). "
         )
-    action = _F8_ACTION.format(session=session_id)
-    prefix = f"[TIMBRE] F8_worker_report ({project_id}): "
-    budget = MAX_NOTICE_LEN - len(prefix) - len(action)
-    if len(head) > budget:
-        head = head[: max(budget, 0)]
-    return f"{head}{action}"
+    return fit_body("F8_worker_report", project_id, "", head, _F8_ACTION.format(session=session_id))
 
 
 def _coordinator_seen_at(orch: SessionSnapshot) -> datetime:
@@ -212,60 +209,46 @@ def _cut_turn(
     return newest
 
 
-def _owned_prs(curr_foto: Foto, project_id: str) -> set[int]:
-    """Return PR numbers owned by this project's local AO sessions or reviews."""
-    return {
-        num
-        for session in curr_foto.sessions
-        if session.project_id == project_id
-        for num in session.pr_numbers
-    } | {
-        review.pr_number
-        for review in curr_foto.reviews
-        if review.project_id == project_id
-    }
+def _open_prs(prs: Sequence[PrSnapshot], project_id: str) -> dict[int, PrSnapshot]:
+    """The project's open PRs by number."""
+    return {pr.number: pr for pr in prs if pr.project_id == project_id and pr.state.upper() == "OPEN"}
+
+
+def _owned_prs(
+    sessions: Sequence[SessionSnapshot], reviews: Sequence[ReviewSnapshot], project_id: str
+) -> frozenset[int]:
+    """PR numbers owned by the project's local AO sessions or reviews."""
+    return frozenset(
+        {num for session in sessions for num in session.pr_numbers}
+        | {review.pr_number for review in reviews if review.project_id == project_id}
+    )
 
 
 def _has_pending_work(
-    curr_foto: Foto,
-    project_id: str,
-    owned_prs: set[int] | None = None,
+    sessions: Sequence[SessionSnapshot], open_prs: Mapping[int, PrSnapshot], owned: frozenset[int]
 ) -> bool:
-    """Return True if project has an owned open PR or a live non-merged worker."""
-    resolved_owned = _owned_prs(curr_foto, project_id) if owned_prs is None else owned_prs
-    has_open_pr = any(
-        pr.project_id == project_id
-        and pr.state.upper() == "OPEN"
-        and pr.number in resolved_owned
-        for pr in curr_foto.open_prs
-    )
-    if has_open_pr:
+    """True if the project has an owned open PR or a live non-merged worker."""
+    if any(num in owned for num in open_prs):
         return True
     return any(
-        session.project_id == project_id
-        and session.role == "worker"
-        and not session.is_terminated
-        and session.status != "merged"
-        for session in curr_foto.sessions
+        session.role == "worker" and not session.is_terminated and session.status != "merged"
+        for session in sessions
     )
 
 
 def _pr_owner_workers(
-    curr_foto: Foto,
-    project_id: str,
-    pr_number: int,
+    p: _Project, reviews: Sequence[ReviewSnapshot], pr_number: int
 ) -> tuple[SessionSnapshot, ...]:
-    """Return the project's worker sessions that own this PR, by PR link or by review."""
+    """The project's worker sessions that own this PR, by PR link or by review."""
     reviewing = {
         review.session_id
-        for review in curr_foto.reviews
-        if review.project_id == project_id and review.pr_number == pr_number
+        for review in reviews
+        if review.project_id == p.id and review.pr_number == pr_number
     }
     return tuple(
         session
-        for session in curr_foto.sessions
-        if session.project_id == project_id
-        and session.role == "worker"
+        for session in p.sessions
+        if session.role == "worker"
         and (pr_number in session.pr_numbers or session.id in reviewing)
     )
 
@@ -289,13 +272,405 @@ class Detection:
     held_ci_prs: frozenset[tuple[str, int]] = frozenset()
 
 
+@dataclass(frozen=True, slots=True)
+class _Project:
+    """One project of the Foto with a coordinator, computed once per tick."""
+
+    id: str
+    orch: SessionSnapshot
+    sessions: tuple[SessionSnapshot, ...]
+    owned_prs: frozenset[int]
+    open_prs: Mapping[int, PrSnapshot]
+    has_pending_work: bool
+    captured_at: datetime
+
+
+@dataclass(slots=True)
+class _Tick:
+    """What every rule reads besides its project, and the CI edges held back."""
+
+    foto: Foto
+    prev_foto: Foto | None
+    prev_session_ids: frozenset[str] | None
+    config: DetectorConfig
+    f1_baselines: Mapping[str, datetime]
+    held: set[tuple[str, int]] = field(default_factory=set)
+
+
+# A rule reads its project and the tick, and may mark the sessions it spoke for:
+# a later rule of the same project skips a marked session.
+_Rule = Callable[[_Project, _Tick, set[str]], list[Hecho]]
+
+
+def _fact(
+    kind: FactKind,
+    p: _Project,
+    key: str,
+    summary: str,
+    *,
+    target: FactTarget | None = None,
+    **extra: Any,
+) -> Hecho:
+    """The one factory of a detected fact; its destination comes from `KINDS`."""
+    targets = KINDS[kind].targets
+    if target is None:
+        (target,) = targets
+    elif target not in targets:
+        raise ValueError(f"{kind} never goes to {target}")
+    return Hecho(
+        kind=kind,
+        project_id=p.id,
+        target=target,
+        orchestrator_id=p.orch.id,
+        fact_key=key,
+        detected_at=p.captured_at,
+        summary=summary,
+        **extra,
+    )
+
+
+def _projects(foto: Foto) -> list[_Project]:
+    """Every project with a coordinator, sorted by id, with what its rules share."""
+    project_ids = sorted(
+        {project.id for project in foto.projects} | {session.project_id for session in foto.sessions}
+    )
+    found: list[_Project] = []
+    for pid in project_ids:
+        sessions = tuple(s for s in foto.sessions if s.project_id == pid)
+        all_orchs = [s for s in sessions if s.role == "orchestrator"]
+        if not all_orchs:
+            continue
+        live_orchs = [s for s in all_orchs if not s.is_terminated]
+        orch = max(live_orchs or all_orchs, key=lambda s: (s.updated_at, s.id))
+        owned = _owned_prs(sessions, foto.reviews, pid)
+        open_prs = _open_prs(foto.open_prs, pid)
+        found.append(
+            _Project(
+                id=pid,
+                orch=orch,
+                sessions=sessions,
+                owned_prs=owned,
+                open_prs=open_prs,
+                has_pending_work=_has_pending_work(sessions, open_prs, owned),
+                captured_at=foto.captured_at,
+            )
+        )
+    return found
+
+
+def _f4(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F4: the coordinator ended while the project still has work pending."""
+    if not p.has_pending_work:
+        return []
+    return [
+        _fact(
+            "F4_orch_terminated",
+            p,
+            keys.f4(p.id, p.orch.id, p.orch.updated_at),
+            f"orchestrator {p.orch.id} terminated with pending work in {p.id}",
+        )
+    ]
+
+
+def _f7(p: _Project, session: SessionSnapshot, cut: TurnSnapshot, cut_at: datetime) -> Hecho:
+    """F7: a turn AO itself gave up on, keyed by the turn."""
+    return _fact(
+        "F7_turn_cut",
+        p,
+        keys.f7(p.id, session.id, cut.id),
+        f"AO cortó el turno de {session.id} por falta de respuesta "
+        f"(falló {format_utc_timestamp(cut_at)}). " + _F7_ACTION.format(session=session.id),
+        session_id=session.id,
+        event_at=cut_at,
+    )
+
+
+def _f6(
+    p: _Project, t: _Tick, session: SessionSnapshot, cut_at: datetime | None
+) -> Hecho | None:
+    """F6: a worker supposed to be working whose transcript stopped moving."""
+    if session.status == "merged" or not session.progress_readable:
+        return None
+    reference = _stall_reference(session)
+    if reference is None or not _is_working(session):
+        return None
+    since, since_label = reference
+    if cut_at is not None and since < cut_at:
+        # The silence is the one the cut already reported: one notice per stall.
+        return None
+    stalled_seconds = int((p.captured_at - since).total_seconds())
+    if stalled_seconds < t.config.worker_stall_seconds:
+        return None
+    step = "ninguna salida desde que empezó el turno"
+    unknown_progress = False
+    if session.progress is not None and session.progress.last_entry_at >= since:
+        step = session.progress.last_step
+    elif not session.progress_covers_turn:
+        # The window started after the turn did, so silence here is ours,
+        # not proof about the worker.
+        unknown_progress = True
+        step = "no puedo saber si avanza"
+    return _fact(
+        "F6_worker_hung",
+        p,
+        keys.f6(p.id, session.id, since),
+        _hung_summary(
+            p.id,
+            session.id,
+            stalled_seconds,
+            since,
+            "última entrada" if since_label == "entrada" else "empezó el turno",
+            step,
+            _F6_ACTION.format(session=session.id),
+            unknown_progress=unknown_progress,
+        ),
+        session_id=session.id,
+        event_at=since,
+    )
+
+
+def _f6_f7(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F7 a turn AO gave up on, F6 a worker that stopped producing output.
+
+    Both wake the coordinator once per episode and mark the worker, so F1 stays quiet.
+    """
+    emitted: list[Hecho] = []
+    for session in p.sessions:
+        if session.role != "worker" or session.is_terminated:
+            continue
+        cut = _cut_turn(session, p.captured_at, t.config)
+        cut_at: datetime | None = None
+        if cut is not None:
+            cut_at = cut.completed_at or cut.started_at
+            emitted.append(_f7(p, session, cut, cut_at))
+            flagged.add(session.id)
+        hung = _f6(p, t, session, cut_at)
+        if hung is not None:
+            emitted.append(hung)
+            flagged.add(session.id)
+    return emitted
+
+
+def _f1(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F1: a live idle worker whose last activity is newer than the coordinator's."""
+    emitted: list[Hecho] = []
+    orch_at = p.orch.last_activity_at
+    for session in p.sessions:
+        if session.id in flagged:
+            continue
+        if (
+            session.role != "worker"
+            or session.is_terminated
+            or session.activity != "idle"
+            or session.last_activity_at <= min(orch_at, t.f1_baselines.get(session.id, orch_at))
+        ):
+            continue
+        idle_seconds = (p.captured_at - session.last_activity_at).total_seconds()
+        if idle_seconds < t.config.worker_idle_seconds:
+            continue
+        emitted.append(
+            _fact(
+                "F1_worker_idle",
+                p,
+                keys.f1(p.id, session.id, session.last_activity_at),
+                f"{int(idle_seconds)}s sin actividad. " + _F1_ACTION.format(session=session.id),
+                session_id=session.id,
+            )
+        )
+    return emitted
+
+
+def _f8(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F8: a report the worker left behind that AO never handed to the coordinator.
+
+    F1's boundary is AO's turn timestamps, and a report written outside a turn never
+    moves them. A notice for this worker in the same tick (F1, F6, F7) already sends
+    the coordinator to the same transcript, so the dispatcher drops this one; it only
+    does so while that notice is still unsent.
+    """
+    reports_by_session: dict[str, list[PendingReport]] = {}
+    for report in t.foto.pending_reports:
+        if report.project_id == p.id:
+            reports_by_session.setdefault(report.session_id, []).append(report)
+    seen_at = _coordinator_seen_at(p.orch)
+    emitted: list[Hecho] = []
+    for session in p.sessions:
+        if session.role != "worker":
+            continue
+        unseen = _unseen_reports(reports_by_session.get(session.id, ()), seen_at, p.captured_at)
+        if not unseen:
+            continue
+        newest = max(unseen, key=lambda report: (report.created_at, report.id))
+        emitted.append(
+            _fact(
+                "F8_worker_report",
+                p,
+                keys.f8(p.id, session.id, newest.id),
+                _report_summary(p.id, session.id, unseen),
+                session_id=session.id,
+                event_at=newest.created_at,
+            )
+        )
+    return emitted
+
+
+def _f9(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F9: a worker that was not in the previous Foto.
+
+    Without one (Timbre just started) every live worker would look new, so nothing
+    is reported.
+    """
+    if t.prev_session_ids is None:
+        return []
+    return [
+        _fact(
+            "F9_worker_new",
+            p,
+            keys.f9(p.id, session.id),
+            _F9_ACTION.format(session=session.id),
+            session_id=session.id,
+        )
+        for session in p.sessions
+        if session.role == "worker"
+        and not session.is_terminated
+        and session.id not in t.prev_session_ids
+    ]
+
+
+def _review_fact(p: _Project, t: _Tick, review: ReviewSnapshot, pr: PrSnapshot) -> Hecho | None:
+    """F2a approved, F3a cancelled or failed, F3b stuck: one review on the PR's head."""
+    if (
+        review.status == "complete"
+        and review.verdict == "approved"
+        and pr.ci_state in ("passing", "none")
+    ):
+        return _fact(
+            "F2_pr_approved",
+            p,
+            keys.f2a(p.id, pr.number, pr.head_sha),
+            f"PR #{pr.number} approved on {pr.head_sha[:8]} with CI {pr.ci_state}",
+            pr_number=pr.number,
+        )
+    if review.status in ("cancelled", "failed"):
+        return _fact(
+            "F3_review_cancelled",
+            p,
+            keys.f3a(p.id, pr.number, review.run_id),
+            f"PR #{pr.number} review {review.run_id} {review.status}",
+            pr_number=pr.number,
+        )
+    if review.status not in ("running", "pending"):
+        return None
+    stalled_seconds = (p.captured_at - review.created_at).total_seconds()
+    if stalled_seconds < t.config.review_stalled_seconds:
+        return None
+    return _fact(
+        "F3_review_stalled",
+        p,
+        keys.f3b(p.id, pr.number, review.run_id),
+        f"PR #{pr.number} review {review.run_id} {review.status} for {int(stalled_seconds)}s",
+        pr_number=pr.number,
+    )
+
+
+def _reviews(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F2a, F3a, F3b: reviews that match the current head of an open PR of the project."""
+    emitted: list[Hecho] = []
+    for review in t.foto.reviews:
+        if review.project_id != p.id:
+            continue
+        pr = p.open_prs.get(review.pr_number)
+        if pr is None or review.target_sha != pr.head_sha:
+            continue
+        hecho = _review_fact(p, t, review, pr)
+        if hecho is not None:
+            emitted.append(hecho)
+    return emitted
+
+
+def _f2b(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F2b: CI went from pending to passing or failing on a PR this project owns.
+
+    While a worker that owns the PR may still push, the edge is held, not reported.
+    """
+    if t.prev_foto is None:
+        return []
+    prev_open_prs = _open_prs(t.prev_foto.open_prs, p.id)
+    emitted: list[Hecho] = []
+    for num, pr in p.open_prs.items():
+        if num not in p.owned_prs:
+            continue
+        prev_pr = prev_open_prs.get(num)
+        if (
+            prev_pr is None
+            or prev_pr.ci_state != "pending"
+            or pr.ci_state not in ("passing", "failing")
+        ):
+            continue
+        owners = _pr_owner_workers(p, t.foto.reviews, num)
+        if not all(
+            _worker_settled(session, p.captured_at, t.config.worker_idle_seconds)
+            for session in owners
+        ):
+            t.held.add((p.id, num))
+            continue
+        emitted.append(
+            _fact(
+                "F2_ci_done",
+                p,
+                keys.f2b(p.id, num, pr.head_sha, pr.ci_state),
+                f"PR #{num} CI pending -> {pr.ci_state} on {pr.head_sha[:8]}",
+                session_id=owners[0].id if len(owners) == 1 else None,
+                pr_number=num,
+            )
+        )
+    return emitted
+
+
+def _f5(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F5: no move for `project_stalled_seconds` with work pending, to David and coordinator."""
+    if not p.has_pending_work:
+        return []
+    timestamps = [s.last_activity_at for s in p.sessions if not s.is_terminated]
+    timestamps.extend(pr.updated_at for num, pr in p.open_prs.items() if num in p.owned_prs)
+    last_move = max(timestamps)
+    stalled_seconds = (p.captured_at - last_move).total_seconds()
+    stalled_for = t.config.project_stalled_seconds
+    if stalled_seconds < stalled_for:
+        return []
+    bucket = max(0, int(stalled_seconds // stalled_for) - 1)
+    return [
+        _fact(
+            "F5_stalled_2h",
+            p,
+            keys.f5(p.id, last_move, bucket, to_orch=False),
+            f"project {p.id} stalled for {int(stalled_seconds)}s with pending work",
+            target="david",
+        ),
+        _fact(
+            "F5_stalled_2h",
+            p,
+            keys.f5(p.id, last_move, bucket, to_orch=True),
+            "2 h sin avance: revisa trabajadores y sigue el plan "
+            f"(sin movimiento desde {format_utc_timestamp(last_move)})",
+            target="orchestrator",
+        ),
+    ]
+
+
+# The rules of a project whose coordinator is alive, in order: F6/F7 mark the
+# sessions they spoke for before F1 looks at them. A terminated coordinator gets
+# only `_f4`.
+_RULES: tuple[_Rule, ...] = (_f6_f7, _f1, _f8, _f9, _reviews, _f2b, _f5)
+
+
 def detect(
     prev_foto: Foto | None,
     curr_foto: Foto,
     *,
     config: DetectorConfig = DetectorConfig(),
 ) -> tuple[Hecho, ...]:
-    """Detect deterministic F1-F5 facts from previous and current Foto snapshots."""
+    """Detect deterministic facts from previous and current Foto snapshots."""
     return detect_with_held(prev_foto, curr_foto, config=config).hechos
 
 
@@ -311,379 +686,26 @@ def detect_with_held(
     `f1_baselines` maps a worker to the coordinator activity its F1 is measured
     against when a newer coordinator turn was only the F9 wake about that worker.
     """
-    baselines = f1_baselines or {}
-    project_ids = sorted(
-        {project.id for project in curr_foto.projects}
-        | {session.project_id for session in curr_foto.sessions}
+    tick = _Tick(
+        foto=curr_foto,
+        prev_foto=prev_foto,
+        prev_session_ids=(
+            None if prev_foto is None else frozenset(s.id for s in prev_foto.sessions)
+        ),
+        config=config,
+        f1_baselines=f1_baselines or {},
     )
-
     emitted: list[Hecho] = []
-    held: set[tuple[str, int]] = set()
-    prev_session_ids = (
-        None if prev_foto is None else {session.id for session in prev_foto.sessions}
-    )
-
-    for pid in project_ids:
-        project_sessions = [s for s in curr_foto.sessions if s.project_id == pid]
-        all_orchs = [s for s in project_sessions if s.role == "orchestrator"]
-        if not all_orchs:
-            continue
-
-        live_orchs = [s for s in all_orchs if not s.is_terminated]
-        orch = (
-            max(live_orchs, key=lambda s: (s.updated_at, s.id))
-            if live_orchs
-            else max(all_orchs, key=lambda s: (s.updated_at, s.id))
-        )
-
-        owned_prs = _owned_prs(curr_foto, pid)
-
-        if orch.is_terminated:
-            if _has_pending_work(curr_foto, pid, owned_prs):
-                emitted.append(
-                    Hecho(
-                        kind="F4_orch_terminated",
-                        project_id=pid,
-                        target="david",
-                        orchestrator_id=orch.id,
-                        fact_key=f"f4:{pid}:{orch.id}:{format_utc_timestamp(orch.updated_at)}",
-                        detected_at=curr_foto.captured_at,
-                        summary=f"orchestrator {orch.id} terminated with pending work in {pid}",
-                    )
-                )
-            continue
-
-        # F6/F7: a worker that is supposed to be working but stopped producing output, and
-        # a turn AO itself gave up on. Both wake the coordinator once per episode.
-        flagged_sessions: set[str] = set()
-        for session in project_sessions:
-            if session.role != "worker" or session.is_terminated:
-                continue
-
-            cut = _cut_turn(session, curr_foto.captured_at, config)
-            cut_at: datetime | None = None
-            if cut is not None:
-                cut_at = cut.completed_at or cut.started_at
-                emitted.append(
-                    Hecho(
-                        kind="F7_turn_cut",
-                        project_id=pid,
-                        target="orchestrator",
-                        orchestrator_id=orch.id,
-                        fact_key=f"f7:{pid}:{session.id}:{cut.id}",
-                        detected_at=curr_foto.captured_at,
-                        summary=f"AO cortó el turno de {session.id} por falta de respuesta "
-                        f"(falló {format_utc_timestamp(cut_at)}). "
-                        + _F7_ACTION.format(session=session.id),
-                        session_id=session.id,
-                        event_at=cut_at,
-                    )
-                )
-                flagged_sessions.add(session.id)
-
-            if session.status == "merged" or not session.progress_readable:
-                continue
-
-            reference = _stall_reference(session)
-            if reference is None or not _is_working(session):
-                continue
-            since, since_label = reference
-            if cut_at is not None and since < cut_at:
-                # The silence is the one the cut already reported: one notice per stall.
-                continue
-            stalled_seconds = int((curr_foto.captured_at - since).total_seconds())
-            if stalled_seconds < config.worker_stall_seconds:
-                continue
-            step = "ninguna salida desde que empezó el turno"
-            unknown_progress = False
-            if (
-                session.progress is not None
-                and session.progress.last_entry_at >= since
-            ):
-                step = session.progress.last_step
-            elif not session.progress_covers_turn:
-                # The window started after the turn did, so silence here is ours,
-                # not proof about the worker.
-                unknown_progress = True
-                step = "no puedo saber si avanza"
-            emitted.append(
-                Hecho(
-                    kind="F6_worker_hung",
-                    project_id=pid,
-                    target="orchestrator",
-                    orchestrator_id=orch.id,
-                    fact_key=f"f6:{pid}:{session.id}:{format_utc_timestamp(since)}",
-                    detected_at=curr_foto.captured_at,
-                    summary=_hung_summary(
-                        pid,
-                        session.id,
-                        stalled_seconds,
-                        since,
-                        "última entrada" if since_label == "entrada" else "empezó el turno",
-                        step,
-                        _F6_ACTION.format(session=session.id),
-                        unknown_progress=unknown_progress,
-                    ),
-                    session_id=session.id,
-                    event_at=since,
-                )
-            )
-            flagged_sessions.add(session.id)
-
-        # F1: live idle worker whose last activity is strictly newer than the orchestrator's
-        for session in project_sessions:
-            if session.id in flagged_sessions:
-                continue
-            if (
-                session.role == "worker"
-                and not session.is_terminated
-                and session.activity == "idle"
-                and session.last_activity_at
-                > min(orch.last_activity_at, baselines.get(session.id, orch.last_activity_at))
-            ):
-                idle_seconds = (
-                    curr_foto.captured_at - session.last_activity_at
-                ).total_seconds()
-                if idle_seconds >= config.worker_idle_seconds:
-                    emitted.append(
-                        Hecho(
-                            kind="F1_worker_idle",
-                            project_id=pid,
-                            target="orchestrator",
-                            orchestrator_id=orch.id,
-                            fact_key=(
-                                f"f1:{pid}:{session.id}:"
-                                f"{format_utc_timestamp(session.last_activity_at)}"
-                            ),
-                            detected_at=curr_foto.captured_at,
-                            summary=(
-                                f"{int(idle_seconds)}s sin actividad. "
-                                + _F1_ACTION.format(session=session.id)
-                            ),
-                            session_id=session.id,
-                        )
-                    )
-                    flagged_sessions.add(session.id)
-
-        # F8: a report the worker left behind that AO never handed to the coordinator.
-        # F1's boundary is AO's turn timestamps, and a report written outside a turn
-        # never moves them. A notice for this worker in the same tick (F1, F6, F7)
-        # already sends the coordinator to the same transcript, so the dispatcher
-        # drops this one; it only does so while that notice is still unsent.
-        reports_by_session: dict[str, list[PendingReport]] = {}
-        for report in curr_foto.pending_reports:
-            if report.project_id == pid:
-                reports_by_session.setdefault(report.session_id, []).append(report)
-        seen_at = _coordinator_seen_at(orch)
-        for session in project_sessions:
-            if session.role != "worker":
-                continue
-            unseen = _unseen_reports(
-                reports_by_session.get(session.id, ()),
-                seen_at,
-                curr_foto.captured_at,
-            )
-            if not unseen:
-                continue
-            newest = max(unseen, key=lambda report: (report.created_at, report.id))
-            emitted.append(
-                Hecho(
-                    kind="F8_worker_report",
-                    project_id=pid,
-                    target="orchestrator",
-                    orchestrator_id=orch.id,
-                    fact_key=f"f8:{pid}:{session.id}:{newest.id}",
-                    detected_at=curr_foto.captured_at,
-                    summary=_report_summary(pid, session.id, unseen),
-                    session_id=session.id,
-                    event_at=newest.created_at,
-                )
-            )
-
-        # F9: a worker that was not in the previous Foto. Without one (Timbre just
-        # started) every live worker would look new, so nothing is reported.
-        if prev_session_ids is not None:
-            for session in project_sessions:
-                if (
-                    session.role != "worker"
-                    or session.is_terminated
-                    or session.id in prev_session_ids
-                ):
-                    continue
-                emitted.append(
-                    Hecho(
-                        kind="F9_worker_new",
-                        project_id=pid,
-                        target="orchestrator",
-                        orchestrator_id=orch.id,
-                        fact_key=f9_fact_key(pid, session.id),
-                        detected_at=curr_foto.captured_at,
-                        summary=_F9_ACTION.format(session=session.id),
-                        session_id=session.id,
-                    )
-                )
-
-        open_prs = {
-            pr.number: pr
-            for pr in curr_foto.open_prs
-            if pr.project_id == pid and pr.state.upper() == "OPEN"
-        }
-
-        # F2a, F3a, F3b: reviews matching an open PR in this project
-        for review in curr_foto.reviews:
-            if review.project_id != pid:
-                continue
-            pr = open_prs.get(review.pr_number)
-            if pr is None:
-                continue
-            if review.target_sha != pr.head_sha:
-                continue
-
-            if (
-                review.status == "complete"
-                and review.verdict == "approved"
-                and pr.ci_state in ("passing", "none")
-            ):
-                emitted.append(
-                    Hecho(
-                        kind="F2_pr_approved",
-                        project_id=pid,
-                        target="orchestrator",
-                        orchestrator_id=orch.id,
-                        fact_key=f"f2a:{pid}:pr{pr.number}:{pr.head_sha}",
-                        detected_at=curr_foto.captured_at,
-                        summary=(
-                            f"PR #{pr.number} approved on {pr.head_sha[:8]} "
-                            f"with CI {pr.ci_state}"
-                        ),
-                    )
-                )
-            elif review.status in ("cancelled", "failed"):
-                emitted.append(
-                    Hecho(
-                        kind="F3_review_cancelled",
-                        project_id=pid,
-                        target="orchestrator",
-                        orchestrator_id=orch.id,
-                        fact_key=f"f3a:{pid}:pr{pr.number}:{review.run_id}",
-                        detected_at=curr_foto.captured_at,
-                        summary=f"PR #{pr.number} review {review.run_id} {review.status}",
-                    )
-                )
-            elif review.status in ("running", "pending"):
-                stalled_seconds = (
-                    curr_foto.captured_at - review.created_at
-                ).total_seconds()
-                if stalled_seconds >= config.review_stalled_seconds:
-                    emitted.append(
-                        Hecho(
-                            kind="F3_review_stalled",
-                            project_id=pid,
-                            target="orchestrator",
-                            orchestrator_id=orch.id,
-                            fact_key=f"f3b:{pid}:pr{pr.number}:{review.run_id}",
-                            detected_at=curr_foto.captured_at,
-                            summary=(
-                                f"PR #{pr.number} review {review.run_id} "
-                                f"{review.status} for {int(stalled_seconds)}s"
-                            ),
-                        )
-                    )
-
-        # F2b: CI transition from pending to passing/failing on a PR owned by this project
-        if prev_foto is not None:
-            prev_open_prs = {
-                pr.number: pr
-                for pr in prev_foto.open_prs
-                if pr.project_id == pid and pr.state.upper() == "OPEN"
-            }
-            for num, pr in open_prs.items():
-                if num not in owned_prs:
-                    continue
-                prev_pr = prev_open_prs.get(num)
-                if (
-                    prev_pr is not None
-                    and prev_pr.ci_state == "pending"
-                    and pr.ci_state in ("passing", "failing")
-                ):
-                    owners = _pr_owner_workers(curr_foto, pid, num)
-                    if not all(
-                        _worker_settled(
-                            session, curr_foto.captured_at, config.worker_idle_seconds
-                        )
-                        for session in owners
-                    ):
-                        held.add((pid, num))
-                        continue
-                    emitted.append(
-                        Hecho(
-                            kind="F2_ci_done",
-                            project_id=pid,
-                            target="orchestrator",
-                            orchestrator_id=orch.id,
-                            fact_key=f"f2b:{pid}:pr{num}:{pr.head_sha}:{pr.ci_state}",
-                            detected_at=curr_foto.captured_at,
-                            summary=(
-                                f"PR #{num} CI pending -> {pr.ci_state} "
-                                f"on {pr.head_sha[:8]}"
-                            ),
-                            session_id=owners[0].id if len(owners) == 1 else None,
-                        )
-                    )
-
-        # F5: project stalled >= project_stalled_seconds with pending work
-        if _has_pending_work(curr_foto, pid, owned_prs):
-            timestamps = [s.last_activity_at for s in project_sessions if not s.is_terminated]
-            timestamps.extend(
-                pr.updated_at for num, pr in open_prs.items() if num in owned_prs
-            )
-            last_move = max(timestamps)
-            stalled_seconds = (curr_foto.captured_at - last_move).total_seconds()
-            if stalled_seconds >= config.project_stalled_seconds:
-                stalled_bucket = max(
-                    0, int(stalled_seconds // config.project_stalled_seconds) - 1
-                )
-                last_move_str = format_utc_timestamp(last_move)
-                emitted.append(
-                    Hecho(
-                        kind="F5_stalled_2h",
-                        project_id=pid,
-                        target="david",
-                        orchestrator_id=orch.id,
-                        fact_key=f"f5:{pid}:{last_move_str}:{stalled_bucket}",
-                        detected_at=curr_foto.captured_at,
-                        summary=(
-                            f"project {pid} stalled for {int(stalled_seconds)}s "
-                            f"with pending work"
-                        ),
-                    )
-                )
-                emitted.append(
-                    Hecho(
-                        kind="F5_stalled_2h",
-                        project_id=pid,
-                        target="orchestrator",
-                        orchestrator_id=orch.id,
-                        fact_key=f"f5o:{pid}:{last_move_str}:{stalled_bucket}",
-                        detected_at=curr_foto.captured_at,
-                        summary=(
-                            "2 h sin avance: revisa trabajadores y sigue el plan "
-                            f"(sin movimiento desde {last_move_str})"
-                        ),
-                    )
-                )
+    for project in _projects(curr_foto):
+        flagged: set[str] = set()
+        rules: Sequence[_Rule] = (_f4,) if project.orch.is_terminated else _RULES
+        for rule in rules:
+            emitted.extend(rule(project, tick, flagged))
 
     deduped: dict[str, Hecho] = {}
     for hecho in emitted:
-        if hecho.fact_key not in deduped:
-            deduped[hecho.fact_key] = hecho
-
+        deduped.setdefault(hecho.fact_key, hecho)
     return Detection(
-        hechos=tuple(
-            sorted(
-                deduped.values(),
-                key=lambda h: (h.project_id, h.kind, h.fact_key),
-            )
-        ),
-        held_ci_prs=frozenset(held),
+        hechos=tuple(sorted(deduped.values(), key=lambda h: (h.project_id, h.kind, h.fact_key))),
+        held_ci_prs=frozenset(tick.held),
     )

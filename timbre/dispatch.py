@@ -13,7 +13,7 @@ import socket
 from typing import Any, Literal
 
 from timbre import keys as timbre_keys
-from timbre.detector import detect_with_held, f9_fact_key
+from timbre.detector import detect_with_held
 from timbre.guard import (
     _REMOTE_TG_SCRIPT,
     CmdResult,
@@ -29,7 +29,9 @@ from timbre.lector import (
     resolve_ao_binary,
 )
 from timbre.models import (
+    KINDS,
     MAX_NOTICE_LEN,
+    NOTICE_PREFIX,
     CliContractError,
     DaemonOffline,
     DetectorConfig,
@@ -43,6 +45,7 @@ from timbre.models import (
     SessionSnapshot,
     TurnSnapshot,
     format_utc_timestamp,
+    notice_head,
     parse_utc_timestamp,
 )
 from timbre.quota import (
@@ -87,7 +90,7 @@ class ActionGuard:
     """Hard-coded capability lock restricting Timbre to `ao send` on live orchestrators."""
 
     ALLOWED_AO_SUBCOMMANDS: frozenset[str] = frozenset({"send"})
-    MESSAGE_PREFIX: str = "[TIMBRE] "
+    MESSAGE_PREFIX: str = NOTICE_PREFIX
     MAX_MESSAGE_LEN: int = MAX_NOTICE_LEN
 
     def __init__(self, sessions: Sequence[SessionSnapshot]) -> None:
@@ -194,9 +197,8 @@ def make_ssh_telegram_notifier(
     return _notify
 
 
-def fact_client_message_id(fact_key: str) -> str:
-    """Derive a deterministic 24-hex idempotency key for ao send."""
-    return hashlib.sha256(fact_key.encode("utf-8")).hexdigest()[:24]
+# Re-exported for whoever imports it from here; the key lives in `timbre.keys`.
+fact_client_message_id = timbre_keys.client_message_id
 
 
 _FRIENDLY_MACHINES: dict[str, str] = {
@@ -230,13 +232,6 @@ def _format_david_hecho_message(hecho: Hecho, machine: str) -> str:
     return f"Timbre en {friendly}, proyecto {pid}.\n{hecho.summary}"
 
 
-def _nonstandard_alert_key(session: SessionSnapshot, machine: str) -> str:
-    if session.activity == "waiting_input":
-        return f"nonstd:{machine}:{session.id}:waiting_input"
-    raw = session.activity_detail or "unknown"
-    return f"nonstd:{machine}:{session.id}:unknown:{raw}"
-
-
 def _format_nonstandard_alert(session: SessionSnapshot, machine: str) -> str:
     friendly = _friendly_machine_name(machine)
     if session.activity == "waiting_input":
@@ -262,9 +257,6 @@ def _format_nonstandard_alert(session: SessionSnapshot, machine: str) -> str:
 def format_timbre_message(hecho: Hecho) -> str:
     """Format a single fact as a coordinator nudge."""
     return format_notice_message(Notice(facts=(hecho,)))
-
-
-_CI_NOTICE_KINDS: frozenset[str] = frozenset({"F1_worker_idle", "F2_ci_done"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +289,11 @@ class Notice:
     def fact_key(self) -> str:
         return "|".join(hecho.fact_key for hecho in self.facts)
 
+    @property
+    def counts_toward_streak(self) -> bool:
+        """A delivered notice counts as unanswered unless all it carries is exempt."""
+        return any(KINDS[hecho.kind].counts_toward_streak for hecho in self.facts)
+
 
 def _alert_nonstandard_session(
     *,
@@ -309,7 +306,7 @@ def _alert_nonstandard_session(
     config: TickConfig,
     record_event: Callable[[dict[str, Any]], None],
 ) -> None:
-    key = _nonstandard_alert_key(session, machine)
+    key = timbre_keys.nonstandard(machine, session)
     if key in state.notified_nonstandard:
         return
     text = _format_nonstandard_alert(session, machine)
@@ -360,7 +357,7 @@ def _coalesce_hechos(hechos: Sequence[Hecho]) -> tuple[Notice, ...]:
     for hecho in hechos:
         key = (
             (hecho.project_id, hecho.target, hecho.orchestrator_id, hecho.session_id)
-            if hecho.kind in _CI_NOTICE_KINDS
+            if KINDS[hecho.kind].groups_with
             and hecho.target == "orchestrator"
             and hecho.session_id is not None
             else None
@@ -437,11 +434,11 @@ def _notice_text(notice: Notice) -> str:
         body = "; ".join(
             f"{hecho.kind}: {' '.join(hecho.summary.split())}" for hecho in notice.facts
         )
-    return f"{ActionGuard.MESSAGE_PREFIX}{notice.kind_label} ({notice.project_id}): {body}"
+    return f"{notice_head(notice.kind_label, notice.project_id)}{body}"
 
 
 def format_notice_message(notice: Notice) -> str:
-    """Format one coordinator nudge with [TIMBRE] prefix and <= 400 chars."""
+    """Format one coordinator nudge with the notice prefix, cut to the message cap."""
     raw = _notice_text(notice)
     if len(raw) <= ActionGuard.MAX_MESSAGE_LEN:
         return raw
@@ -610,18 +607,11 @@ def _read_corruption_marker(marker_path: Path) -> str | None:
     return None
 
 
-def _extract_f2_ci_pr(hecho: Hecho) -> tuple[str, int] | None:
-    if hecho.kind != "F2_ci_done":
+def _ci_edge(hecho: Hecho) -> tuple[str, int] | None:
+    """The PR whose CI edge this fact reports, if it reports one."""
+    if KINDS[hecho.kind].edge != "baseline_ci" or hecho.pr_number is None:
         return None
-    prefix = f"f2b:{hecho.project_id}:pr"
-    if not hecho.fact_key.startswith(prefix):
-        return None
-    rest = hecho.fact_key[len(prefix) :]
-    num_str = rest.split(":", 1)[0]
-    try:
-        return (hecho.project_id, int(num_str))
-    except ValueError:
-        return None
+    return (hecho.project_id, hecho.pr_number)
 
 
 def _extract_failed_gh_repos(curr_foto: Foto) -> set[str]:
@@ -682,7 +672,7 @@ def _resumed_after_failure(session: SessionSnapshot, failed_at: datetime) -> boo
 
 def _quota_probe_key(pid: str, wait: QuotaWait) -> str:
     """The source turn identifies the incident and stays fixed through retries."""
-    return f"qback:{pid}:{wait.source_turn_id}:{wait.probe_seq}"
+    return timbre_keys.quota_probe(pid, wait.source_turn_id, wait.probe_seq)
 
 
 def _provider_for_model(model: Any) -> str | None:
@@ -780,7 +770,7 @@ def _notify_quota_entry(
             state=state,
             state_path=state_path,
             notifier=notifier,
-            fact_key=f"quota_enter:{pid}:{wait.source_turn_id}",
+            fact_key=timbre_keys.quota_enter(pid, wait.source_turn_id),
             text=text,
             now_dt=captured_at,
             kind="quota_wait",
@@ -1335,7 +1325,7 @@ def _f1_baselines(
     for session in sessions:
         if session.role != "worker":
             continue
-        entry = state.sent_keys.get(f9_fact_key(session.project_id, session.id), {})
+        entry = state.sent_keys.get(timbre_keys.f9(session.project_id, session.id), {})
         found = entry.get("f1_baseline")
         if entry.get("status") != "sent" or not isinstance(found, dict):
             continue
@@ -1391,7 +1381,7 @@ def _unannounced_workers(
         if session.role == "worker"
         and not session.is_terminated
         and session.id not in known
-        and state.sent_keys.get(f9_fact_key(session.project_id, session.id), {}).get("status")
+        and state.sent_keys.get(timbre_keys.f9(session.project_id, session.id), {}).get("status")
         != "sent"
     )
 
@@ -1403,7 +1393,7 @@ def _is_covered_idle(state: TimbreState, hecho: Hecho) -> bool:
     covered = state.covered_idle.get(hecho.session_id)
     if not covered:
         return False
-    return hecho.fact_key == f"f1:{hecho.project_id}:{hecho.session_id}:{covered}"
+    return hecho.fact_key == timbre_keys.f1(hecho.project_id, hecho.session_id, covered)
 
 
 def _remember_cuts(
@@ -2160,7 +2150,7 @@ def run_tick(
             kept_nonstandard: list[Hecho] = []
             for hecho in hechos:
                 if hecho.project_id in nonstandard_pids and hecho.target == "orchestrator":
-                    ci_pr = _extract_f2_ci_pr(hecho)
+                    ci_pr = _ci_edge(hecho)
                     if ci_pr is not None:
                         deferred_ci_prs.add(ci_pr)
                     record_event(
@@ -2232,7 +2222,7 @@ def run_tick(
         covered_sessions = {
             hecho.session_id
             for hecho in pending_hechos
-            if hecho.kind in ("F1_worker_idle", "F6_worker_hung", "F7_turn_cut")
+            if KINDS[hecho.kind].covers_reports
             and hecho.session_id is not None
         }
         if covered_sessions:
@@ -2272,7 +2262,7 @@ def run_tick(
                 continue
             notice_ci_prs = tuple(
                 pr
-                for pr in (_extract_f2_ci_pr(hecho) for hecho in notice.facts)
+                for pr in (_ci_edge(hecho) for hecho in notice.facts)
                 if pr is not None
             )
 
@@ -2417,7 +2407,7 @@ def run_tick(
             keys += tuple(
                 key
                 for hecho in notice.facts
-                if hecho.kind in ("F1_worker_idle", "F6_worker_hung", "F7_turn_cut")
+                if KINDS[hecho.kind].covers_reports
                 for key in covered_f8.get(hecho.session_id or "", ())
             )
             if recovery_cid is not None:
@@ -2471,7 +2461,7 @@ def run_tick(
                         "sent_at": captured_str,
                         "orch_id": orch.id,
                     }
-                    if pid not in streak_incremented_this_tick and kind_label != "Q_quota_back":
+                    if pid not in streak_incremented_this_tick and notice.counts_toward_streak:
                         state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
                         streak_incremented_this_tick.add(pid)
                     state.save(state_path)
@@ -2524,7 +2514,7 @@ def run_tick(
 
             if (
                 pid not in streak_incremented_this_tick
-                and kind_label != "Q_quota_back"
+                and notice.counts_toward_streak
                 and state.unanswered_streak.get(pid, 0) >= config.max_unanswered_alerts
             ):
                 reason = "orch_unresponsive_2_alerts"
@@ -2550,7 +2540,7 @@ def run_tick(
                     )
                     continue
 
-                esc_key = f"escalate_unresponsive:{pid}:{captured_str}"
+                esc_key = timbre_keys.escalation(pid, captured_at)
                 notify_res = _send_or_queue_david(
                     state=state,
                     state_path=state_path,
@@ -2635,7 +2625,7 @@ def run_tick(
                     "sent_at": captured_str,
                     "orch_id": orch.id,
                 }
-                if pid not in streak_incremented_this_tick and kind_label != "Q_quota_back":
+                if pid not in streak_incremented_this_tick and notice.counts_toward_streak:
                     state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
                     streak_incremented_this_tick.add(pid)
                 state.save(state_path)
