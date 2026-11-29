@@ -46,7 +46,6 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "tests" / "replay" / "run_scenario.py"
-GOLDEN_DIR = ROOT / "tests" / "replay" / "golden"
 EXIT_SAME, EXIT_DIFF, EXIT_USAGE, EXIT_NEEDS_LATER_PR = 0, 1, 2, 3
 ESCALATION_MARK = "El coordinador no respondió"
 
@@ -155,15 +154,6 @@ def declared_difference(base: list[dict[str, Any]], seed: int, diff_at: int, inc
     return None
 
 
-def golden_labels() -> dict[int, str]:
-    labels: dict[int, str] = {}
-    for path in sorted(GOLDEN_DIR.glob("seed-*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("expected_diff"):
-            labels[int(data["seed"])] = data["expected_diff"]
-    return labels
-
-
 def write_golden(path: Path, seed: int, base_sha: str, scenario: str, base: list[dict[str, Any]],
                  head: list[dict[str, Any]] | None, label: str | None) -> None:
     sys.path.insert(0, str(ROOT / "tests"))
@@ -212,7 +202,6 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_NEEDS_LATER_PR
 
     seeds = list(range(args.first_seed, args.first_seed + args.seeds))
-    expected = golden_labels()
     tmp = Path(tempfile.mkdtemp(prefix="replay-diff-"))
     trees: list[Path] = []
     try:
@@ -278,10 +267,10 @@ def main(argv: list[str] | None = None) -> int:
             if at is None:
                 print(f"semilla {seed}: igual ({len(ref)} ticks)")
                 continue
-            full_run = args.cut_migration is None and args.reverse is None
-            known = label or (expected.get(seed) if full_run else None)
-            if known:
-                print(f"semilla {seed}: distinta en el tick {at} (diferencia esperada: {known})")
+            # Only the cause seen at the first differing tick names a declared change: a seed
+            # labelled B4 in the goldens that now differs earlier is a new difference.
+            if label:
+                print(f"semilla {seed}: distinta en el tick {at} (diferencia esperada: {label})")
                 continue
             unexpected += 1
             print(f"semilla {seed}: DISTINTA en el tick {at}")
