@@ -28,6 +28,8 @@ from timbre.models import (
     DaemonOffline,
     Foto,
     FotoOk,
+    GapScope,
+    ReadGap,
     format_utc_timestamp,
 )
 from timbre.quota import parse_quota_resume
@@ -547,7 +549,9 @@ class TestReadFoto(unittest.TestCase):
         assert isinstance(out2, DaemonOffline)
         self.assertIn("starting", out2.reason)
 
-    def test_cli_contract_error_fail_closed_when_required_session_fields_missing(self) -> None:
+    def test_a_session_item_missing_a_required_field_freezes_only_its_project(self) -> None:
+        # Rewritten in PR2 (B1): this test pinned the whole read aborting with a
+        # contract error. A readable `projectId` now leaves a PROJECT gap there.
         for missing_field in ("role", "lastActivityAt"):
             session_item: dict[str, object] = {
                 "id": "s-1",
@@ -573,11 +577,24 @@ class TestReadFoto(unittest.TestCase):
                 }
             )
             outcome = read_foto(runner=runner, ao_bin="/bin/ao")
-            self.assertIsInstance(outcome, CliContractError)
-            assert isinstance(outcome, CliContractError)
-            self.assertEqual(outcome.ao_version, "0.15.3")
-            self.assertEqual(outcome.command, "ao session ls -a --include-terminated --json")
-            self.assertIn(missing_field, outcome.detail)
+            self.assertIsInstance(outcome, FotoOk)
+            assert isinstance(outcome, FotoOk)
+            self.assertEqual(outcome.foto.ao_version, "0.15.3")
+            self.assertEqual(outcome.foto.sessions, ())
+            self.assertEqual(
+                outcome.foto.gaps,
+                (
+                    ReadGap(
+                        scope=GapScope.PROJECT,
+                        command="ao session ls -a --include-terminated --json",
+                        fault="contract",
+                        detail=f"missing or invalid required field {missing_field!r}",
+                        project_ids=("p-1",),
+                        session_id="s-1",
+                    ),
+                ),
+            )
+            self.assertEqual(outcome.foto.unread_projects(), frozenset({"p-1"}))
 
     def test_gh_failure_degrades_gracefully_and_preserves_ao_data(self) -> None:
         runner = FakeRunner(
@@ -941,7 +958,8 @@ class TestReadFoto(unittest.TestCase):
         out_proj = read_foto(runner=bad_proj_runner, ao_bin="/bin/ao")
         self.assertIsInstance(out_proj, CliContractError)
 
-        # 2. Malformed worker session ID starting with '-' -> CliContractError (never LockViolationError)
+        # 2. Malformed worker session ID starting with '-' -> a PROJECT gap on its project,
+        #    never LockViolationError and never an argv carrying it (PR2: no longer an abort)
         bad_sess_runner = FakeRunner(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
@@ -967,7 +985,14 @@ class TestReadFoto(unittest.TestCase):
             }
         )
         out_sess = read_foto(runner=bad_sess_runner, ao_bin="/bin/ao")
-        self.assertIsInstance(out_sess, CliContractError)
+        self.assertIsInstance(out_sess, FotoOk)
+        assert isinstance(out_sess, FotoOk)
+        self.assertEqual(out_sess.foto.sessions, ())
+        self.assertEqual(
+            [(g.scope, g.project_ids, g.session_id, g.detail) for g in out_sess.foto.gaps],
+            [(GapScope.PROJECT, ("proj-a",), None, "invalid required field 'id': '-bad-worker'")],
+        )
+        self.assertFalse(any("-bad-worker" in call for call in bad_sess_runner.calls))
 
         # 3. Poisoned repo_cache.json entry -> ignored, falls back to `ao project get`
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1780,7 +1805,11 @@ class TestReadFoto(unittest.TestCase):
         self.assertEqual([(pr.project_id, pr.number) for pr in foto.open_prs], [("proj-flex", 42)])
         self.assertEqual(Foto.from_dict(foto.to_dict()), foto)
 
-    def test_project_id_contract_drift_and_malformed_standalone_fail_closed(self) -> None:
+    def test_an_item_without_a_readable_project_is_ignored_and_never_freezes_a_project(self) -> None:
+        # Rewritten in PR2 (B1): this test pinned the whole read aborting. An item
+        # with no readable project (or a standalone one, `projectId: ""`) that cannot
+        # be read is now ignored with an ITEM gap: nothing to freeze, a drift to tell.
+        # A standalone session with no `activity` is read like any other: skipped.
         base_session: dict[str, object] = {
             "id": "standalone-1",
             "projectId": "",
@@ -1836,11 +1865,19 @@ class TestReadFoto(unittest.TestCase):
                     }
                 )
                 outcome = read_foto(runner=runner, ao_bin="/bin/ao")
-                self.assertIsInstance(outcome, CliContractError)
-                assert isinstance(outcome, CliContractError)
-                self.assertEqual(outcome.ao_version, "0.15.3")
+                self.assertIsInstance(outcome, FotoOk)
+                assert isinstance(outcome, FotoOk)
+                self.assertEqual(outcome.foto.sessions, ())
+                self.assertEqual(outcome.foto.unread_projects(), frozenset())
+                if label == "standalone_missing_activity":
+                    self.assertEqual(outcome.foto.gaps, ())
+                    continue
+                expected_command = "ao session ls -a --include-terminated --json"
+                if label == "standalone_invalid_role":
+                    expected_command += " role=unknown"
                 self.assertEqual(
-                    outcome.command, "ao session ls -a --include-terminated --json"
+                    [(g.scope, g.command, g.fault, g.project_ids) for g in outcome.foto.gaps],
+                    [(GapScope.ITEM, expected_command, "contract", ())],
                 )
 
 
@@ -1978,18 +2015,35 @@ class TestTurnReading(unittest.TestCase):
         )
         self.assertIsNone(session.last_turn.error)
 
-    def test_malformed_turn_payload_fails_closed(self) -> None:
+    def _assert_one_project_gap(
+        self, outcome: object, *, command: str, fault: str, detail: str, session_id: str | None
+    ) -> None:
+        """PR2 (B1): what used to abort the read is a PROJECT gap on proj-t; the session stays."""
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(
+            outcome.foto.gaps,
+            (ReadGap(scope=GapScope.PROJECT, command=command, fault=fault, detail=detail,
+                     project_ids=("proj-t",), session_id=session_id),),
+        )
+
+    def test_malformed_turn_payload_leaves_a_gap_on_its_project(self) -> None:
+        # Rewritten in PR2 (B1): this pinned the whole read aborting.
         responses = self._base_responses(self._session())
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(returncode=0, stdout='{"transcript": {"turns": "nope"}}', stderr="")
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
-        self.assertIsInstance(outcome, CliContractError)
-        assert isinstance(outcome, CliContractError)
-        self.assertEqual(
-            outcome.command,
-            "ao session get s-1 --transcript 60 --cap 400 --json",
+        self._assert_one_project_gap(
+            outcome,
+            command="ao session get <session> --transcript 60 --cap 400 --json",
+            fault="contract",
+            detail="field 'turns' must be a list",
+            session_id="s-1",
         )
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual([s.id for s in outcome.foto.sessions], ["s-1"])
+        self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
     def test_a_truncated_quota_error_is_read_again_without_cap(self) -> None:
         full = (
@@ -2162,14 +2216,30 @@ class TestTurnReading(unittest.TestCase):
         self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
     def test_contract_error_keeps_known_session_and_project(self) -> None:
-        bad_session = {**self._session(), "activity": 123}
+        # Rewritten in PR2: an `activity` that is not text now degrades to "unknown"
+        # (AGENTS invariant), and a field that is still unreadable names the project
+        # and session in its gap instead of in an abort.
+        odd_activity = {**self._session(), "activity": 123}
         outcome = read_foto(
-            runner=FakeRunner(self._base_responses(bad_session)), ao_bin="/bin/ao"
+            runner=FakeRunner(self._base_responses(odd_activity)), ao_bin="/bin/ao"
         )
-        self.assertIsInstance(outcome, CliContractError)
-        assert isinstance(outcome, CliContractError)
-        self.assertEqual(outcome.project_id, "proj-t")
-        self.assertEqual(outcome.session_id, "s-1")
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(outcome.foto.gaps, ())
+        self.assertEqual(
+            [(s.id, s.activity, s.activity_detail) for s in outcome.foto.sessions],
+            [("s-1", "unknown", None)],
+        )
+
+        bad_date = {**self._session(), "updatedAt": "yesterday"}
+        outcome = read_foto(runner=FakeRunner(self._base_responses(bad_date)), ao_bin="/bin/ao")
+        self._assert_one_project_gap(
+            outcome,
+            command="ao session ls -a --include-terminated --json",
+            fault="contract",
+            detail="invalid 'updatedAt': invalid RFC3339 timestamp: 'yesterday'",
+            session_id="s-1",
+        )
 
     def test_unknown_turn_without_a_date_makes_the_turn_unknown(self) -> None:
         responses = self._base_responses(self._session())
@@ -2204,10 +2274,20 @@ class TestTurnReading(unittest.TestCase):
         responses[("/bin/ao", "project", "get", "proj-t", "--json")] = CmdResult(
             returncode=1, stdout="", stderr="project lookup failed"
         )
-        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
-        self.assertIsInstance(outcome, CliContractError)
-        assert isinstance(outcome, CliContractError)
-        self.assertEqual(outcome.project_id, "proj-t")
+        runner = FakeRunner(responses)
+        outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+        self._assert_one_project_gap(
+            outcome,
+            command="ao project get <project> --json",
+            fault="contract",
+            detail="project lookup failed",
+            session_id=None,
+        )
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(outcome.foto.projects[0].id, "proj-t")
+        # The project is not processed this tick, so its sessions are not read.
+        self.assertEqual([call[1:3] for call in runner.calls if call[1] in ("session", "review")],
+                         [("session", "ls")])
 
     def test_project_get_invalid_repo_keeps_known_project(self) -> None:
         responses = self._base_responses(self._session())
@@ -2215,9 +2295,13 @@ class TestTurnReading(unittest.TestCase):
             {"project": {"id": "proj-t", "repo": 123}}
         )
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
-        self.assertIsInstance(outcome, CliContractError)
-        assert isinstance(outcome, CliContractError)
-        self.assertEqual(outcome.project_id, "proj-t")
+        self._assert_one_project_gap(
+            outcome,
+            command="ao project get <project> --json",
+            fault="contract",
+            detail="project object 'repo' must be string or null",
+            session_id=None,
+        )
 
     def test_session_without_transcript_keeps_turn_unknown(self) -> None:
         responses = self._base_responses(self._session())
@@ -2234,7 +2318,13 @@ class TestTurnReading(unittest.TestCase):
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(returncode=2, stdout="", stderr="unknown option '--cap'")
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
-        self.assertIsInstance(outcome, CliContractError)
+        self._assert_one_project_gap(
+            outcome,
+            command="ao session get <session> --transcript 60 --cap 400 --json",
+            fault="contract",
+            detail="unknown option '--cap'",
+            session_id="s-1",
+        )
 
     def test_active_session_reports_progress_and_its_open_turn(self) -> None:
         responses = self._base_responses({**self._session(), "activity": "active"})
@@ -2668,7 +2758,8 @@ class TestTurnReading(unittest.TestCase):
         self.assertIsNone(outcome.foto.sessions[0].last_turn)
         self.assertEqual(len([c for c in runner.calls if c[1:3] == ("session", "get")]), 2)
 
-    def test_turns_present_but_not_a_list_fails_closed_without_retry(self) -> None:
+    def test_turns_present_but_not_a_list_leaves_a_gap_without_retry(self) -> None:
+        # Rewritten in PR2 (B1): a gap on the project instead of an abort; still no retry.
         responses = self._base_responses(self._session())
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
@@ -2679,12 +2770,19 @@ class TestTurnReading(unittest.TestCase):
         )
         runner = FakeRunner(responses)
         outcome = read_foto(runner=runner, ao_bin="/bin/ao")
-        self.assertIsInstance(outcome, CliContractError)
+        self._assert_one_project_gap(
+            outcome,
+            command="ao session get <session> --transcript 60 --cap 400 --json",
+            fault="contract",
+            detail="field 'turns' must be a list",
+            session_id="s-1",
+        )
         self.assertFalse(
             any(c[5:6] == ("120",) for c in runner.calls if c[1:3] == ("session", "get"))
         )
 
-    def test_retry_window_with_unknown_option_still_fails_closed(self) -> None:
+    def test_retry_window_with_unknown_option_leaves_a_gap(self) -> None:
+        # Rewritten in PR2 (B1): the wider retry that drifts is a gap, keyed by its template.
         responses = self._base_responses(self._session())
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
@@ -2697,7 +2795,13 @@ class TestTurnReading(unittest.TestCase):
             ("/bin/ao", "session", "get", "s-1", "--transcript", "120", "--cap", "400", "--json")
         ] = CmdResult(returncode=2, stdout="", stderr="unknown option '--cap'")
         outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
-        self.assertIsInstance(outcome, CliContractError)
+        self._assert_one_project_gap(
+            outcome,
+            command="ao session get <session> --transcript 120 --cap 400 --json",
+            fault="contract",
+            detail="unknown option '--cap'",
+            session_id="s-1",
+        )
 
 
     def test_recovered_turn_from_ao_0154_is_accepted_but_not_healthy(self) -> None:
@@ -3087,7 +3191,9 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
         self.assertEqual(worker.activity, "unknown")
         self.assertEqual(worker.activity_detail, "thinking_v2")
 
-    def test_non_string_or_empty_review_status_still_returns_contract_error(self) -> None:
+    def test_non_string_or_empty_review_status_leaves_a_contract_gap_on_its_project(self) -> None:
+        # Rewritten in PR2 (B1): still a broken contract, now a gap on the worker's
+        # project (with the drift alert keyed by the template) instead of an abort.
         for bad in ("", None, 123):
             with self.subTest(bad=bad):
                 outcome = read_foto(
@@ -3095,9 +3201,15 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
                     ao_bin="/bin/ao",
                     gh_bin="/bin/gh",
                 )
-                self.assertIsInstance(outcome, CliContractError)
-                assert isinstance(outcome, CliContractError)
-                self.assertIn("latestRun", outcome.detail)
+                self.assertIsInstance(outcome, FotoOk)
+                assert isinstance(outcome, FotoOk)
+                self.assertEqual(outcome.foto.reviews, ())
+                self.assertEqual(
+                    [(g.scope, g.command, g.fault, g.detail) for g in outcome.foto.gaps],
+                    [(GapScope.PROJECT, "ao review ls <session> --json", "contract",
+                      f"review latestRun has invalid 'status': {bad!r}")],
+                )
+                self.assertEqual(outcome.foto.unread_projects(), frozenset({"proj-m"}))
 
     def test_valid_sets_match_literal_types(self) -> None:
         from typing import get_args
@@ -3176,3 +3288,38 @@ class TestTheGhPrListLimit(unittest.TestCase):
         self.assertEqual(foto.failed_gh_repos, ())
         self.assertEqual(len(foto.open_prs), 199)
         self.assertEqual(foto.gh_errors, ())
+
+
+class TestFotoGapsOnDisk(unittest.TestCase):
+    """PR2: `Foto.gaps` round-trips, and a Foto saved before it existed still loads."""
+
+    def _foto(self) -> Foto:
+        return Foto(
+            schema_version=SCHEMA_VERSION,
+            machine="machine-test",
+            ao_version="0.15.3",
+            captured_at=datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc),
+            projects=(),
+            sessions=(),
+            reviews=(),
+            open_prs=(),
+            gaps=(
+                ReadGap(GapScope.PROJECT, "ao review ls <session> --json", "missing",
+                        "session sess-2 not found", ("proj-1",), "sess-2"),
+                ReadGap(GapScope.ITEM, "ao session ls -a --include-terminated --json role=reviewer",
+                        "contract", "unsupported session role 'reviewer'", (), "sess-9"),
+            ),
+        )
+
+    def test_gaps_round_trip_and_name_the_unread_projects(self) -> None:
+        foto = self._foto()
+        self.assertEqual(Foto.from_dict(json.loads(json.dumps(foto.to_dict()))), foto)
+        self.assertEqual(foto.unread_projects(), frozenset({"proj-1"}))
+        self.assertEqual(foto.unreadable_session_ids(), frozenset({"sess-2", "sess-9"}))
+
+    def test_a_foto_saved_before_the_gaps_still_loads(self) -> None:
+        old = self._foto().to_dict()
+        del old["gaps"]
+        loaded = Foto.from_dict(old)
+        self.assertEqual(loaded.gaps, ())
+        self.assertEqual(loaded.unread_projects(), frozenset())

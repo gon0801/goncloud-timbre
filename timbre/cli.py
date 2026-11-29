@@ -399,6 +399,16 @@ def _format_human(foto: Foto) -> str:
         for err in foto.gh_errors:
             lines.append(f"  ! {err}")
 
+    if foto.gaps:
+        lines.append("")
+        lines.append("GAPS")
+        for gap in foto.gaps:
+            where = ",".join(gap.project_ids) or "-"
+            lines.append(
+                f"  ! {gap.scope.value}  {where}  session={gap.session_id or '-'}  "
+                f"{gap.fault}  {gap.command}: {gap.detail}"
+            )
+
     return "\n".join(lines)
 
 

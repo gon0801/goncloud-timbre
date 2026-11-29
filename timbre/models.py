@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 import re
 from typing import Any, Literal, cast, get_args
 
@@ -420,6 +421,57 @@ class PrSnapshot:
         )
 
 
+class GapScope(str, Enum):
+    """What a read gap leaves unknown."""
+
+    PROJECT = "project"  # the project is not processed this tick; its memory stays frozen
+    ITEM = "item"  # one session item was ignored (unknown role, no readable project); nothing freezes
+
+
+@dataclass(frozen=True, slots=True)
+class ReadGap:
+    """Something the read did not see; nobody concludes anything from its absence.
+
+    `command` is the template, never the argv with ids: it is what the drift alert
+    is keyed by. `fault` is the `AoFault` value of the failed read. `project_ids`
+    names the projects the gap belongs to; only a `PROJECT` gap freezes them.
+    """
+
+    scope: GapScope
+    command: str
+    fault: str
+    detail: str
+    project_ids: tuple[str, ...] = ()
+    session_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "scope": self.scope.value,
+            "command": self.command,
+            "fault": self.fault,
+            "detail": self.detail,
+            "project_ids": list(self.project_ids),
+            "session_id": self.session_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReadGap:
+        raw_projects = data.get("project_ids", [])
+        if not isinstance(raw_projects, list) or any(not isinstance(p, str) for p in raw_projects):
+            raise ValueError("field 'project_ids' must be a list of strings")
+        session_id = data.get("session_id")
+        if session_id is not None and not isinstance(session_id, str):
+            raise ValueError("field 'session_id' must be str or None")
+        return cls(
+            scope=GapScope(_require_str(data, "scope")),
+            command=_require_str(data, "command"),
+            fault=_require_str(data, "fault"),
+            detail=_require_str(data, "detail"),
+            project_ids=tuple(raw_projects),
+            session_id=session_id,
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class Foto:
     schema_version: int
@@ -434,6 +486,17 @@ class Foto:
     failed_gh_repos: tuple[str, ...] = ()
     pending_reports: tuple[PendingReport, ...] = ()
     reports_error: str | None = None
+    gaps: tuple[ReadGap, ...] = ()
+
+    def unread_projects(self) -> frozenset[str]:
+        """Projects with a `PROJECT` gap: this tick treats them as outside `--only-project`."""
+        return frozenset(
+            pid for gap in self.gaps if gap.scope is GapScope.PROJECT for pid in gap.project_ids
+        )
+
+    def unreadable_session_ids(self) -> frozenset[str]:
+        """Sessions named by a gap: the memory of known sessions never forgets them."""
+        return frozenset(gap.session_id for gap in self.gaps if gap.session_id)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -449,6 +512,7 @@ class Foto:
             "failed_gh_repos": list(self.failed_gh_repos),
             "pending_reports": [r.to_dict() for r in self.pending_reports],
             "reports_error": self.reports_error,
+            "gaps": [gap.to_dict() for gap in self.gaps],
         }
 
     @classmethod
@@ -463,6 +527,7 @@ class Foto:
         raw_failed_gh_repos = data.get("failed_gh_repos", [])
         raw_pending_reports = data.get("pending_reports", [])
         raw_reports_error = data.get("reports_error")
+        raw_gaps = data.get("gaps", [])  # a Foto saved before the gaps existed has none
 
         if not isinstance(raw_projects, list):
             raise ValueError("field 'projects' must be a list")
@@ -484,6 +549,8 @@ class Foto:
             raise ValueError("field 'pending_reports' must be a list")
         if raw_reports_error is not None and not isinstance(raw_reports_error, str):
             raise ValueError("field 'reports_error' must be str or None")
+        if not isinstance(raw_gaps, list) or any(not isinstance(g, Mapping) for g in raw_gaps):
+            raise ValueError("field 'gaps' must be a list of objects")
 
         return cls(
             schema_version=_require_int(data, "schema_version"),
@@ -500,6 +567,7 @@ class Foto:
                 PendingReport.from_dict(r) for r in raw_pending_reports
             ),
             reports_error=raw_reports_error,
+            gaps=tuple(ReadGap.from_dict(g) for g in raw_gaps),
         )
 
 

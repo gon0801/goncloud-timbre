@@ -9,7 +9,7 @@ argv and the rendered command do.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import json
 import re
@@ -30,7 +30,7 @@ SET_CONFIG_CMD = "ao project set-config <project> --json"
 
 class AoFault(str, Enum):
     OFFLINE = "offline"  # daemon or binary unreachable: the tick stops, nothing is marked
-    TRANSIENT = "transient"  # timeout or interrupt: the next tick tries again
+    TRANSIENT = "transient"  # timeout, interrupt, busy, 429/5xx: the next tick tries again
     MISSING = "missing"  # the object vanished between the listing and the read
     REJECTED = "rejected"  # 401/403/permission: nothing is marked lost
     CONTRACT = "contract"  # AO answered in a shape Timbre does not know
@@ -52,6 +52,15 @@ OFFLINE_MARKERS: tuple[str, ...] = (
 )
 MISSING_MARKERS: tuple[str, ...] = ("not found",)
 _REJECTED_RE = re.compile(r"\b(?:401|403)\b|unauthorized|forbidden|permission denied")
+# A status code counts only next to the word that introduces it: a bare 5xx could be
+# part of an id (`proj-512`) inside an answer that is really a broken contract.
+_TRANSIENT_RE = re.compile(
+    r"\b(?:http(?:/[\d.]+)?|status|code)\W{0,3}(?:429|5\d\d)\b|too many requests|database is locked"
+)
+# The third TRANSIENT read of one item in the same tick stops the tick as offline: with
+# the daemon hung, reading on would add a timeout per session; stopping at the first
+# would bring back B1 for one slow session. The uncapped re-read does not count.
+TRANSIENT_ITEM_LIMIT = 3
 _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b")
 _PLACEHOLDER_RE = re.compile(r"^<[a-z_]+>$")
 
@@ -61,8 +70,8 @@ def classify(result: CmdResult, *, item_scoped: bool) -> AoFault | None:
 
     Return codes decide first: 124 and STATUS_CONTROL_C_EXIT are TRANSIENT, 126 and
     127 OFFLINE. Then the text: a daemon that cannot be reached is OFFLINE, "not
-    found" on a read of one object is MISSING, 401/403/permission is REJECTED.
-    Anything else is CONTRACT.
+    found" on a read of one object is MISSING, 401/403/permission is REJECTED,
+    429/5xx/"database is locked" is TRANSIENT. Anything else is CONTRACT.
     """
     if result.returncode == 0:
         return None
@@ -77,6 +86,8 @@ def classify(result: CmdResult, *, item_scoped: bool) -> AoFault | None:
         return AoFault.MISSING
     if _REJECTED_RE.search(text):
         return AoFault.REJECTED
+    if _TRANSIENT_RE.search(text):
+        return AoFault.TRANSIENT
     return AoFault.CONTRACT
 
 
@@ -110,6 +121,11 @@ def render(template: str, args: Sequence[str]) -> list[str]:
     return tokens
 
 
+def is_global(template: str) -> bool:
+    """A global command names no object: `ao status --json`, `ao project ls --json`."""
+    return not any(_PLACEHOLDER_RE.match(token) for token in template.split())
+
+
 def _subcommand(template: str) -> str:
     """`ao project get <project> --json` -> `project get`."""
     words: list[str] = []
@@ -141,10 +157,13 @@ def as_stop(
 ) -> DaemonOffline | CliContractError:
     """What a failed AO command stops the read with.
 
-    OFFLINE and TRANSIENT stop it as `DaemonOffline`; the rest as a contract error.
-    The AO version is asked only for a contract error, as before.
+    OFFLINE and TRANSIENT stop it as `DaemonOffline`, and so does REJECTED on a
+    global command (plan §6.1(2): nothing can be marked, as with AO down); the rest
+    is a contract error. The AO version is asked only for a contract error.
     """
     if err.fault in (AoFault.OFFLINE, AoFault.TRANSIENT):
+        return DaemonOffline(reason=err.detail)
+    if err.fault is AoFault.REJECTED and is_global(err.command):
         return DaemonOffline(reason=err.detail)
     return CliContractError(
         ao_version=ao_version(),
@@ -169,13 +188,18 @@ def read_ao_version(runner: CommandRunner, ao_bin: str, timeout: float) -> str:
 
 
 class AoClient:
-    """Runs AO commands through the guard and answers a value or an `AoError`."""
+    """Runs AO commands through the guard and answers a value or an `AoError`.
+
+    One client lives for one tick. It counts the item reads that came back
+    TRANSIENT; from the `TRANSIENT_ITEM_LIMIT`-th on, such a read answers OFFLINE.
+    """
 
     def __init__(self, runner: CommandRunner, ao_bin: str, timeout: float) -> None:
         self.runner = runner
         self.ao_bin = ao_bin
         self.timeout = timeout
         self._version: str | None = None
+        self._transient_items = 0
 
     @property
     def version(self) -> str:
@@ -190,13 +214,31 @@ class AoClient:
         *,
         item_scoped: bool = False,
         want_object: bool = False,
+        counted: bool = True,
     ) -> Any | AoError:
-        """Run a read and decode its JSON; `want_object` also rejects a non-object."""
+        """Run a read and decode its JSON; `want_object` also rejects a non-object.
+
+        `counted=False` keeps an optional re-read out of the TRANSIENT budget.
+        """
         tokens = render(template, args)
         argv = [self.ao_bin, *tokens[1:]]
         res = run_guarded(self.runner, argv, self.timeout, scope="read")
-        return self._decode(template, " ".join(tokens), res, item_scoped=item_scoped,
-                            want_object=want_object)
+        result = self._decode(template, " ".join(tokens), res, item_scoped=item_scoped,
+                              want_object=want_object)
+        if (
+            isinstance(result, AoError)
+            and result.fault is AoFault.TRANSIENT
+            and item_scoped
+            and counted
+        ):
+            self._transient_items += 1
+            if self._transient_items >= TRANSIENT_ITEM_LIMIT:
+                return replace(
+                    result,
+                    fault=AoFault.OFFLINE,
+                    detail=f"{result.detail} ({TRANSIENT_ITEM_LIMIT} transient item reads this tick)",
+                )
+        return result
 
     def set_config(self, argv: list[str]) -> Any | AoError:
         """Run `ao project set-config <project> ... --json`, built and validated by `rules`."""
@@ -207,6 +249,10 @@ class AoClient:
     def send(self, argv: list[str], *, timeout: float) -> CmdResult:
         """Run an `ao send` argv that `ActionGuard` built."""
         return run_guarded(self.runner, argv, timeout, scope="send")
+
+    def shape_error(self, template: str, args: Sequence[str], detail: str) -> AoError:
+        """A read that succeeded but answered in a shape Timbre does not know."""
+        return AoError(AoFault.CONTRACT, template, detail, " ".join(render(template, args)))
 
     def contract(
         self,

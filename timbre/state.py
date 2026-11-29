@@ -467,9 +467,12 @@ class TimbreState:
     notified_nonstandard: dict[str, str] = field(default_factory=dict)
     pending_cuts: dict[str, dict[str, Any]] = field(default_factory=dict)
     covered_idle: dict[str, str] = field(default_factory=dict)
+    # Project -> first tick it was left unread (a `PROJECT` gap). Written only when
+    # it holds something, so a state without gaps keeps its bytes; older code ignores it.
+    unreadable_since: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "version": self.version,
             "sent_keys": self.sent_keys,
             "hourly_sends": self.hourly_sends,
@@ -484,6 +487,9 @@ class TimbreState:
             "pending_cuts": self.pending_cuts,
             "covered_idle": self.covered_idle,
         }
+        if self.unreadable_since:
+            payload["unreadable_since"] = self.unreadable_since
+        return payload
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TimbreState:
@@ -562,6 +568,13 @@ class TimbreState:
                 if isinstance(key, str) and isinstance(value, str):
                     covered_idle[key] = value
 
+        unreadable_since: dict[str, str] = {}
+        unreadable_raw = data.get("unreadable_since")
+        if isinstance(unreadable_raw, Mapping):
+            for key, value in unreadable_raw.items():
+                if isinstance(key, str) and isinstance(value, str):
+                    unreadable_since[key] = value
+
         return cls(
             version=STATE_VERSION,
             sent_keys=sent_keys,
@@ -574,6 +587,7 @@ class TimbreState:
             notified_nonstandard=notified_nonstandard,
             pending_cuts=pending_cuts,
             covered_idle=covered_idle,
+            unreadable_since=unreadable_since,
         )
 
     @classmethod
