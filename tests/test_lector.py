@@ -2863,5 +2863,229 @@ class TestThePendingReportsRead(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(td).iterdir()), ["ao.db"])
 
 
+
+class TestReviewStatusAndEnumResilience(unittest.TestCase):
+    """AO 0.15.7 returns latestRun.status='completed' (past tense) and future
+    AO versions may add new enum strings. None of them may abort the tick."""
+
+    def _responses(
+        self,
+        *,
+        review_status: object,
+        verdict: str = "approved",
+        worker_status: str = "running",
+        activity: str = "idle",
+        turn_state: str = "completed",
+    ) -> dict[tuple[str, ...], CmdResult]:
+        return {
+            ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+            ("/bin/ao", "--version"): _ok("ao version 0.15.7\n"),
+            ("/bin/ao", "project", "ls", "--json"): _ok(
+                {"projects": [{"id": "proj-m", "name": "Proj M"}]}
+            ),
+            ("/bin/ao", "project", "get", "proj-m", "--json"): _ok(
+                {"project": {"id": "proj-m", "repo": "https://github.com/org/repo.git"}}
+            ),
+            ("/bin/ao", "session", "ls", "-a", "--include-terminated", "--json"): _ok(
+                {
+                    "data": [
+                        {
+                            "id": "proj-m-1",
+                            "projectId": "proj-m",
+                            "role": "orchestrator",
+                            "status": "idle",
+                            "activity": "idle",
+                            "isTerminated": False,
+                            "lastActivityAt": "2026-11-29T10:02:32Z",
+                            "updatedAt": "2026-11-29T10:02:32Z",
+                            "prs": [],
+                        },
+                        {
+                            "id": "proj-m-2",
+                            "projectId": "proj-m",
+                            "role": "worker",
+                            "status": worker_status,
+                            "activity": activity,
+                            "isTerminated": False,
+                            "lastActivityAt": "2026-11-29T10:03:26Z",
+                            "updatedAt": "2026-11-29T10:03:26Z",
+                            "prs": [{"number": 833}],
+                        },
+                    ]
+                }
+            ),
+            (
+                "/bin/ao",
+                "session",
+                "get",
+                "proj-m-1",
+                "--transcript",
+                "60",
+                "--cap",
+                "400",
+                "--json",
+            ): _ok(
+                {
+                    "id": "proj-m-1",
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "t-orch-1",
+                                "state": "completed",
+                                "startedAt": "2026-11-29T10:02:32Z",
+                                "completedAt": "2026-11-29T10:03:02Z",
+                            }
+                        ],
+                        "entries": [],
+                    },
+                }
+            ),
+            (
+                "/bin/ao",
+                "session",
+                "get",
+                "proj-m-2",
+                "--transcript",
+                "60",
+                "--cap",
+                "400",
+                "--json",
+            ): _ok(
+                {
+                    "id": "proj-m-2",
+                    "transcript": {
+                        "turns": [
+                            {
+                                "id": "t-work-1",
+                                "state": turn_state,
+                                "startedAt": "2026-11-29T10:03:00Z",
+                                "completedAt": "2026-11-29T10:03:26Z",
+                            }
+                        ],
+                        "entries": [],
+                    },
+                }
+            ),
+            ("/bin/ao", "review", "ls", "proj-m-2", "--json"): _ok(
+                {
+                    "reviewerHandleId": "",
+                    "reviews": [
+                        {
+                            "prNumber": 833,
+                            "targetSha": "f93cb89b75c8b83ee17b2fe042bb9bcddba24969",
+                            "status": "ineligible",
+                            "latestRun": {
+                                "id": "run-833-r3",
+                                "sessionId": "proj-m-2",
+                                "targetSha": "f93cb89b75c8b83ee17b2fe042bb9bcddba24969",
+                                "status": review_status,
+                                "verdict": verdict,
+                                "createdAt": "2026-11-29T10:01:40.4326934Z",
+                            },
+                        }
+                    ],
+                }
+            ),
+            (
+                "/bin/gh",
+                "pr",
+                "list",
+                "--repo",
+                "org/repo",
+                "--state",
+                "open",
+                "--json",
+                "number,state,headRefOid,updatedAt,statusCheckRollup",
+            ): _ok(
+                [
+                    {
+                        "number": 833,
+                        "headRefOid": "f93cb89b75c8b83ee17b2fe042bb9bcddba24969",
+                        "state": "OPEN",
+                        "statusCheckRollup": [
+                            {
+                                "__typename": "CheckRun",
+                                "status": "COMPLETED",
+                                "conclusion": "SUCCESS",
+                            }
+                        ],
+                        "updatedAt": "2026-11-29T10:02:00Z",
+                    }
+                ]
+            ),
+        }
+
+    def test_ao_0157_review_status_completed_normalizes_to_complete_and_triggers_f2(self) -> None:
+        from datetime import datetime, timezone
+        from timbre.detector import detect
+
+        now = datetime(2026, 11, 29, 10, 4, 0, tzinfo=timezone.utc)
+        outcome = read_foto(
+            runner=FakeRunner(self._responses(review_status="completed", verdict="approved")),
+            ao_bin="/bin/ao",
+            gh_bin="/bin/gh",
+            now=lambda: now,
+        )
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(len(outcome.foto.reviews), 1)
+        self.assertEqual(outcome.foto.reviews[0].status, "complete")
+        self.assertEqual(outcome.foto.reviews[0].verdict, "approved")
+
+        detected = detect(None, outcome.foto)
+        kinds = {h.kind for h in detected}
+        self.assertIn("F2_pr_approved", kinds)
+
+    def test_unseen_future_review_activity_and_turn_enums_never_abort_tick(self) -> None:
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 11, 29, 10, 4, 0, tzinfo=timezone.utc)
+        outcome = read_foto(
+            runner=FakeRunner(
+                self._responses(
+                    review_status="timed_out_v2",
+                    activity="thinking_v2",
+                    turn_state="paused_v2",
+                )
+            ),
+            ao_bin="/bin/ao",
+            gh_bin="/bin/gh",
+            now=lambda: now,
+        )
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        self.assertEqual(outcome.foto.reviews[0].status, "unknown")
+        worker = next(s for s in outcome.foto.sessions if s.id == "proj-m-2")
+        self.assertEqual(worker.activity, "unknown")
+        self.assertEqual(worker.activity_detail, "thinking_v2")
+
+    def test_non_string_or_empty_review_status_still_returns_contract_error(self) -> None:
+        for bad in ("", None, 123):
+            with self.subTest(bad=bad):
+                outcome = read_foto(
+                    runner=FakeRunner(self._responses(review_status=bad)),
+                    ao_bin="/bin/ao",
+                    gh_bin="/bin/gh",
+                )
+                self.assertIsInstance(outcome, CliContractError)
+                assert isinstance(outcome, CliContractError)
+                self.assertIn("latestRun", outcome.detail)
+
+    def test_valid_sets_match_literal_types(self) -> None:
+        from typing import get_args
+        from timbre import models
+
+        pairs = [
+            (models.SessionRole, models.VALID_SESSION_ROLES),
+            (models.ActivityState, models.VALID_ACTIVITY_STATES),
+            (models.TurnState, models.VALID_TURN_STATES),
+            (models.CiState, models.VALID_CI_STATES),
+            (models.ReviewStatus, models.VALID_REVIEW_STATUSES),
+            (models.FactKind, models.VALID_FACT_KINDS),
+            (models.FactTarget, models.VALID_FACT_TARGETS),
+        ]
+        for lit, valid_set in pairs:
+            self.assertEqual(valid_set, frozenset(get_args(lit)))
+
 if __name__ == "__main__":
     unittest.main()
