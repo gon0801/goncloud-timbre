@@ -33,6 +33,10 @@ content, client names and tokens: redact the leaves, keep the container types.
   only AO down, a global read, or the third transient item read stops it.
 - One fact, one `fact_key` per episode. The key carries whatever defines the
   episode: the newest transcript entry, the turn id, the PR head, the report id.
+  Every key is built by its function in `timbre/keys.py`; a format never changes,
+  because a new format resends what was already delivered.
+- What is decided per fact kind (destinations, edge memory, streak, F8 coverage,
+  grouping) is one row of `KINDS` in `timbre/models.py`, and nowhere else.
 - Timbre reads AO's public CLI. The one exception is AO's own database, opened
   `mode=ro`, for the reports AO stores and never delivers; nothing else touches it.
   Writes go through `state.atomic_write_json`.
@@ -83,7 +87,12 @@ once the mistake cannot happen.
 | A project left unread for `UNREADABLE_ALERT_SECONDS` (10 min) or more, for any reason, broken contract included, sounds one Telegram per episode; the episode ends on the first tick that reads it whole | `unreadable_since` in `TimbreState` (`timbre/state.py`), `_alert_unreadable_projects` in `timbre/dispatch.py`, `unreadable` in `timbre/keys.py`; `tests/test_tick_isolation.py::TestTickIsolation::test_a_project_blind_for_10_minutes_sounds_once_per_episode`, `tests/test_tick_isolation.py::TestTickIsolation::test_a_second_project_in_an_already_reported_drift_still_sounds_unreadable` |
 | Model `Literal` types and `VALID_*` sets share one source of truth | `typing.get_args` in `timbre/models.py`; `tests/test_lector.py::TestReviewStatusAndEnumResilience::test_valid_sets_match_literal_types` |
 | A background command carries a timeout and cannot read stdin | the worker applies it: `rules/worker.md` §Comandos en segundo plano, synced into the project by `timbre rules sync`. Timbre cannot look inside a shell, so `F6`/`F7` only report the silence or the cut that a command ignoring the rule leaves behind |
-| One fact sounds once per episode | `sent_keys` + `fact_client_message_id` in `timbre/dispatch.py`; `test_hung_turn_wakes_the_coordinator_once_with_the_real_fixture` |
+| One fact sounds once per episode | `sent_keys` in `timbre/dispatch.py` + `client_message_id` in `timbre/keys.py` (re-exported as `fact_client_message_id`); `test_hung_turn_wakes_the_coordinator_once_with_the_real_fixture` |
+| Every `fact_key` is built by one function of `timbre/keys.py`, and each format stays byte for byte what production already stored | `timbre/keys.py`; `tests/test_keys.py::TestEveryKeyFormat` (a literal per function, from `tests/fixtures/state/`), `tests/test_keys.py::TestTheProductionKeysRebuild` (every current key of the three states rebuilds) |
+| What is decided per fact kind lives in one row of `KINDS`: destinations, edge memory and what keeps it, streak, F8 coverage, grouping | `KINDS` and `KindSpec` in `timbre/models.py`, read by `_fact` in `timbre/detector.py` and by `Notice.counts_toward_streak`, `_coalesce_hechos`, `_ci_edge` in `timbre/dispatch.py`; `tests/test_kinds.py::TestEveryRowAsMeasured`, `tests/test_kinds.py::TestTheCodeReadsTheTable`, `tests/test_architecture.py::TestOneSourcePerKind` |
+| The detector is one function per rule over a project computed once; F6/F7 mark a worker before F1 looks at it | `_RULES`, `_Project` and `_fact` in `timbre/detector.py`; `tests/test_detector.py::TestHungTurnAndCutTurn::test_cut_turn_wakes_the_coordinator_once_and_replaces_f1` |
+| A CI fact (F2a, F2b, F3a, F3b) names its PR in `Hecho.pr_number`; nobody parses it back out of the key | `Hecho.pr_number` in `timbre/models.py`, `_ci_edge` in `timbre/dispatch.py`; `tests/test_detector.py::TestTheCiFactsCarryTheirPr::test_ci_facts_carry_their_pr_number` |
+| The notice prefix and the message cap have one source, and a summary trims only its flexible part | `NOTICE_PREFIX`, `MAX_NOTICE_LEN`, `notice_head` and `fit_body` in `timbre/models.py`; `tests/test_architecture.py::TestOneSourcePerNoticeFact` |
 | A project escalates at most once per tick; the notices left behind wait like any silenced fact | the silence check at the top of the notice loop in `run_tick` (`timbre/dispatch.py`); `tests/test_timbre.py::TestDispatchFlows::test_one_escalation_per_project_per_tick` |
 | There is no global hourly rate cap; per-episode deduplication remains | `TickConfig(rate_cap_per_hour=0)` in `timbre/dispatch.py`; `tests/test_timbre.py::TestDispatchFlows::test_default_has_no_rate_cap` |
 | A quota incident keeps one wait and one Telegram until a healthy turn. Visible quota failures and healthy turns are ordered by completion time, and a new incident takes over in the same tick. | `_apply_quota_waits` + `_finalize_quota_backs` in `timbre/dispatch.py`; `tests/test_timbre.py::TestQuotaIncidentTransitions` and `TestQuotaWakeAndReplay` |
