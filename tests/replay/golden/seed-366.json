@@ -1,0 +1,22 @@
+{
+"seed": 366,
+"base": "c46fabe",
+"scenario": "7cdccf5f02acf0ebb14af2328796b4410885d54b2e3daaeac7acf29efd0bd677",
+"ticks": [
+{"at": "2026-11-20T09:10:00Z", "hechos": 2, "sends": [["sess-1", "cdd1e40d7bb8ba4d92620f8b", "[TIMBRE] F1_worker_idle (proj-1): 229s sin actividad. Lee el último reporte: ao session get sess-2 --transcript 20. Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y reportar al acabar (no esperes sin turno). Si llegan reportes viejos, compáralos con el estado actual."], ["sess-1", "3e4d2ada887edb50ac040e7e", "[TIMBRE] F6_worker_hung (proj-1): sess-3 lleva 950s sin avance (última entrada 2026-11-20T08:54:10Z; último paso: message: paso 1). Lee el estado real: ao session get sess-3 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f1:proj-1:sess-2:2026-11-20T09:06:11Z": ["sent", "cdd1e40d7bb8ba4d92620f8b"], "f6:proj-1:sess-3:2026-11-20T08:54:10Z": ["sent", "3e4d2ada887edb50ac040e7e"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
+{"at": "2026-11-20T09:11:00Z", "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 1},
+{"at": "2026-11-20T09:15:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 2},
+{"at": "2026-11-20T11:56:00Z", "hechos": 2, "sends": [["sess-1", "b83887adc3c1f8a7e407a4c0", "[TIMBRE] F6_worker_hung (proj-1): sess-2 lleva 9697s sin avance (última entrada 2026-11-20T09:14:23Z; último paso: message: paso 2). Lee el estado real: ao session get sess-2 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f6:proj-1:sess-2:2026-11-20T09:14:23Z": ["sent", "b83887adc3c1f8a7e407a4c0"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 3},
+{"at": "2026-11-20T11:57:00Z", "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 4},
+{"at": "2026-11-20T11:58:00Z", "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 5},
+{"at": "2026-11-20T11:59:00Z", "hechos": 2, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 6},
+{"at": "2026-11-20T14:25:00Z", "hechos": 3, "sends": [["sess-1", "d9975e09c2463f08f3f3470f", "[TIMBRE] F5_stalled_2h (proj-1): 2 h sin avance: revisa trabajadores y sigue el plan (sin movimiento desde 2026-11-20T11:58:59Z)"]], "state": {"sent+": {"f5:proj-1:2026-11-20T11:58:59Z:0": ["sent", null], "f5o:proj-1:2026-11-20T11:58:59Z:0": ["sent", "d9975e09c2463f08f3f3470f"]}, "streak": {"proj-1": 1}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. Revisa Agent Orchestrator en machine-replay para ver si está detenido."], "tick": 7},
+{"at": "2026-11-20T14:26:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 8},
+{"at": "2026-11-20T14:27:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 9},
+{"at": "2026-11-20T14:28:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-20T14:29:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-23T05:29:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-23T05:58:40Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-9"}}, "sent+": {"quota_enter:proj-1:turn-9": ["sent", null]}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó el saldo en DeepSeek para proj-1 (Timbre en machine-replay).\nRecarga saldo; retomo solo cuando haya. No necesitas hacer nada más."], "tick": 12},
+{"at": "2026-11-23T05:30:00Z", "dry_run": true, "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-23T05:58:40Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-9"}}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 13},
+{"at": "2026-11-23T05:34:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-23T05:58:40Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-9"}}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 14}
+]
+}

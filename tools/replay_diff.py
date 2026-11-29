@@ -24,9 +24,19 @@ Modes:
   `b` and `c` need `timbre state export-v1` (PR5); `c` and `d` need the PR4 merge
   (`--pr4 <sha>`). Without them the tool says so and exits 3: it never pretends.
 - `--write-golden DIR`: record the base traces for the seeds. A seed whose head
-  trace differs is written only when the difference is one of the declared ones
-  (B4: two escalations of one project in a tick; B7: a full `gh` page), and then
-  the reviewed head trace goes next to it under `head_ticks`.
+  trace differs is written only when `b4_difference` proves it is B4, and then the
+  head trace goes next to it under `head_ticks`.
+
+A difference is declared only when it is proven, never because of what the scenario
+contains:
+- a seed with a recorded golden (`tests/replay/golden/`, same scenario, same base
+  commit) that carries `expected_diff` passes only if the head trace equals its
+  recorded `head_ticks`, as `tests/test_replay_golden.py` requires;
+- any other seed passes as B4 only through `b4_difference`: in the one tick where
+  the base escalates a project twice or more, the head escalates it exactly once and
+  drops only that project's extra escalations and the notices left behind silenced;
+  every other tick is identical. A base that already has B4 never escalates twice,
+  so nothing is declared against it. `--strict` turns both off.
 
 Standard library only. Exit codes: 0 same, 1 differences, 2 usage, 3 needs a later PR.
 """
@@ -34,10 +44,12 @@ Standard library only. Exit codes: 0 same, 1 differences, 2 usage, 3 needs a lat
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +58,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "tests" / "replay" / "run_scenario.py"
+GOLDEN_DIR = ROOT / "tests" / "replay" / "golden"
 EXIT_SAME, EXIT_DIFF, EXIT_USAGE, EXIT_NEEDS_LATER_PR = 0, 1, 2, 3
 ESCALATION_MARK = "El coordinador no respondió"
 
@@ -137,21 +150,86 @@ def describe(left: dict[str, Any] | None, right: dict[str, Any] | None, names: t
     return "\n".join(lines)
 
 
-def declared_difference(base: list[dict[str, Any]], seed: int, diff_at: int, include_gaps: bool) -> str | None:
-    """Name the declared change behind a difference, or None when it is not one."""
-    sys.path.insert(0, str(ROOT / "tests"))
-    from replay.scenarios import generate
+def _mentions(text: str, project: str) -> bool:
+    return re.search(rf"(?<![\w-]){re.escape(project)}(?![\w-])", text) is not None
 
-    scenario = generate(seed, include_gaps=include_gaps)
-    # The first differing tick carries the cause; later ticks only inherit it.
-    tick = base[diff_at] if diff_at < len(base) else {}
-    texts = [t for t in tick.get("telegrams", []) if ESCALATION_MARK in t]
-    projects = [t.split("proyecto ", 1)[1].split(".", 1)[0] for t in texts if "proyecto " in t]
-    if len(projects) != len(set(projects)):
-        return "B4"
-    if any(op["op"] == "gh_flood" for step in scenario.steps[: diff_at + 1] for op in step["ops"]):
-        return "B7"
-    return None
+
+def _escalations(tick: dict[str, Any]) -> Counter[str]:
+    found: Counter[str] = Counter()
+    for text in tick.get("telegrams", []):
+        if ESCALATION_MARK in text and "proyecto " in text:
+            found[text.split("proyecto ", 1)[1].split(".", 1)[0]] += 1
+    return found
+
+
+def _key_project(key: str) -> str | None:
+    parts = key.split(":")
+    return parts[1] if len(parts) > 1 else None
+
+
+def b4_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
+    """True only when B4 (one escalation per project and tick) explains every difference.
+
+    Exactly one tick differs. In it the base escalates some projects twice or more and
+    the head escalates each of them exactly once. The head's Telegrams are the base's
+    minus, for each of those projects, everything after its first escalation (the
+    extra escalations and the notices B4 leaves waiting as silenced). The head's state
+    is the base's minus marks and queued alerts of those projects. Nothing else moves:
+    sends, recovers, silences, status, fact count and every other tick are identical.
+    """
+    at = first_difference(base, head)
+    if at is None or len(base) != len(head):
+        return False
+    if any(base[i] != head[i] for i in range(len(base)) if i != at):
+        return False
+    b, h = base[at], head[at]
+    doubled = {project for project, count in _escalations(b).items() if count >= 2}
+    if not doubled or any(_escalations(h)[project] != 1 for project in doubled):
+        return False
+    if any(b.get(field) != h.get(field) for field in (set(b) | set(h)) - {"telegrams", "state"}):
+        return False
+    expected: list[str] = []
+    escalated: set[str] = set()
+    for text in b.get("telegrams", []):
+        owner = next((project for project in sorted(doubled) if _mentions(text, project)), None)
+        if owner is None:
+            expected.append(text)
+        elif owner not in escalated:
+            expected.append(text)
+            if ESCALATION_MARK in text:
+                escalated.add(owner)
+    if h.get("telegrams", []) != expected:
+        return False
+    bs, hs = b.get("state", {}), h.get("state", {})
+    if any(bs.get(field) != hs.get(field) for field in (set(bs) | set(hs)) - {"sent+", "queue"}):
+        return False
+    base_marks, head_marks = bs.get("sent+", {}), hs.get("sent+", {})
+    if any(base_marks.get(key) != value for key, value in head_marks.items()):
+        return False
+    if any(_key_project(key) not in doubled for key in set(base_marks) - set(head_marks)):
+        return False
+    base_queue, head_queue = bs.get("queue", []), hs.get("queue", [])
+    dropped = [key for key in base_queue if key not in head_queue]
+    if head_queue != [key for key in base_queue if key not in dropped]:
+        return False
+    return all(_key_project(key) in doubled for key in dropped)
+
+
+def recorded_golden(seed: int, scenario: str, base_commit: str | None) -> dict[str, Any] | None:
+    """The golden of this seed, when it was recorded from this scenario and this base."""
+    path = GOLDEN_DIR / f"seed-{seed:03d}.json"
+    if base_commit is None or not path.is_file():
+        return None
+    golden = json.loads(path.read_text(encoding="utf-8"))
+    if golden.get("scenario") != scenario or resolve_commit(str(golden.get("base"))) != base_commit:
+        return None
+    return golden
+
+
+def resolve_commit(rev: str) -> str | None:
+    res = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
+                         capture_output=True, text=True)
+    return res.stdout.strip() or None if res.returncode == 0 else None
 
 
 def write_golden(path: Path, seed: int, base_sha: str, scenario: str, base: list[dict[str, Any]],
@@ -168,14 +246,31 @@ def write_golden(path: Path, seed: int, base_sha: str, scenario: str, base: list
     path.write_text("{\n" + ",\n".join(parts) + "\n}\n", encoding="utf-8")
 
 
+def parse_seeds(raw: str) -> list[int]:
+    seeds: list[int] = []
+    for part in raw.split(","):
+        if "-" in part:
+            low, high = part.split("-")
+            seeds.extend(range(int(low), int(high) + 1))
+        elif part.strip():
+            seeds.append(int(part))
+    return seeds
+
+
 # -- main ----------------------------------------------------------------------------
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--base", required=True, help="commit to compare against (c46fabe for wave 1)")
+    parser.add_argument("--base", help="commit to compare against (c46fabe for wave 1)")
+    parser.add_argument("--base-tree", type=Path, help="use this checkout as the base instead of a worktree")
+    parser.add_argument("--head", type=Path, default=ROOT,
+                        help="checkout whose timbre runs as the head (default: this working tree)")
+    parser.add_argument("--strict", action="store_true",
+                        help="declare nothing: every difference counts, B4 included")
     parser.add_argument("--seeds", type=int, default=50, help="how many seeds (default 50)")
     parser.add_argument("--first-seed", type=int, default=1)
+    parser.add_argument("--seed-list", help="explicit seeds, e.g. 1-50,114,118 (overrides --seeds)")
     parser.add_argument("--include-gaps", action="store_true", help="add the B1-B3 triggers")
     parser.add_argument("--cut-migration", type=int, metavar="K")
     parser.add_argument("--no-write-first", action="store_true",
@@ -188,6 +283,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     args = parser.parse_args(argv)
 
+    if (args.base is None) == (args.base_tree is None):
+        parser.error("pass exactly one of --base and --base-tree")
+    if args.write_golden is not None and args.base is None:
+        parser.error("--write-golden records from a commit: use --base")
     if args.cut_migration is not None and args.reverse is not None:
         parser.error("--cut-migration and --reverse are separate runs")
     if args.no_write_first and args.cut_migration is None:
@@ -196,22 +295,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"--reverse variante {args.variant}: requiere PR4. Pasa --pr4 <sha del merge del PR4>; "
               "hasta que exista, esta variante no corre.")
         return EXIT_NEEDS_LATER_PR
-    if args.reverse is not None and args.variant in ("a", "b", "c") and not has_export_v1(ROOT):
+    if args.reverse is not None and args.variant in ("a", "b", "c") and not has_export_v1(args.head.resolve()):
         print(f"--reverse variante {args.variant}: requiere PR5 (`timbre state export-v1`), que esta "
               "cabeza no tiene. No se simula: la variante queda lista para cuando exista.")
         return EXIT_NEEDS_LATER_PR
 
-    seeds = list(range(args.first_seed, args.first_seed + args.seeds))
+    seeds = parse_seeds(args.seed_list) if args.seed_list else list(range(args.first_seed, args.first_seed + args.seeds))
     tmp = Path(tempfile.mkdtemp(prefix="replay-diff-"))
     trees: list[Path] = []
     try:
-        base_tree = add_worktree(args.base, tmp, "base")
-        trees.append(base_tree)
+        if args.base_tree is not None:
+            base_tree = args.base_tree.resolve()
+            base_commit = None
+        else:
+            base_tree = add_worktree(args.base, tmp, "base")
+            trees.append(base_tree)
+            base_commit = resolve_commit(args.base)
         pr4_tree = None
         if args.pr4:
             pr4_tree = add_worktree(args.pr4, tmp, "pr4")
             trees.append(pr4_tree)
-        head = ROOT
+        head = args.head.resolve()
+        full_run = args.cut_migration is None and args.reverse is None
 
         def one(seed: int) -> tuple[int, str, list[dict[str, Any]], list[dict[str, Any]], tuple[str, str]]:
             if args.cut_migration is not None:
@@ -252,12 +357,12 @@ def main(argv: list[str] | None = None) -> int:
         unexpected = 0
         for seed, scenario, ref, got, names in results:
             at = first_difference(ref, got)
-            label = None if at is None else declared_difference(ref, seed, at, args.include_gaps)
             if args.write_golden is not None:
                 args.write_golden.mkdir(parents=True, exist_ok=True)
+                label = "B4" if at is not None and b4_difference(ref, got) else None
                 if at is not None and label is None:
                     unexpected += 1
-                    print(f"semilla {seed}: DISTINTA en el tick {at} y no es una diferencia declarada; no se graba")
+                    print(f"semilla {seed}: DISTINTA en el tick {at} y B4 no la explica entera; no se graba")
                     print(describe(ref[at] if at < len(ref) else None, got[at] if at < len(got) else None, names))
                     continue
                 write_golden(args.write_golden / f"seed-{seed:03d}.json", seed, args.base_label or args.base,
@@ -267,10 +372,23 @@ def main(argv: list[str] | None = None) -> int:
             if at is None:
                 print(f"semilla {seed}: igual ({len(ref)} ticks)")
                 continue
-            # Only the cause seen at the first differing tick names a declared change: a seed
-            # labelled B4 in the goldens that now differs earlier is a new difference.
-            if label:
-                print(f"semilla {seed}: distinta en el tick {at} (diferencia esperada: {label})")
+            golden = recorded_golden(seed, scenario, base_commit) if full_run and not args.strict else None
+            if golden is not None and golden.get("expected_diff"):
+                if golden["ticks"] == ref and golden.get("head_ticks") == got:
+                    print(f"semilla {seed}: distinta en el tick {at} (diferencia esperada: "
+                          f"{golden['expected_diff']}; igual a la traza grabada, {len(got)} ticks comparados)")
+                    continue
+                unexpected += 1
+                recorded = golden.get("head_ticks") or []
+                again = first_difference(recorded, got)
+                print(f"semilla {seed}: DISTINTA de su traza grabada ({golden['expected_diff']}) en el tick {again}")
+                if again is not None:
+                    print(describe(recorded[again] if again < len(recorded) else None,
+                                   got[again] if again < len(got) else None, ("grabada", names[1])))
+                continue
+            if not args.strict and b4_difference(ref, got):
+                print(f"semilla {seed}: distinta en el tick {at} (diferencia esperada: B4; "
+                      f"los otros {len(got) - 1} ticks son idénticos)")
                 continue
             unexpected += 1
             print(f"semilla {seed}: DISTINTA en el tick {at}")

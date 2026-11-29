@@ -1,0 +1,23 @@
+{
+"seed": 114,
+"base": "c46fabe",
+"scenario": "eb11655863995a3f7f6e81124801776681d9c00654ef6b305e89716444752363",
+"ticks": [
+{"at": "2026-11-20T12:06:00Z", "hechos": 1, "sends": [["sess-1", "bc530b5bf686f4721e5841e4", "[TIMBRE] F1_worker_idle (proj-1): 1116s sin actividad. Lee el último reporte: ao session get sess-2 --transcript 20. Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y reportar al acabar (no esperes sin turno). Si llegan reportes viejos, compáralos con el estado actual."]], "state": {"sent+": {"f1:proj-1:sess-2:2026-11-20T11:47:24Z": ["sent", "bc530b5bf686f4721e5841e4"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
+{"at": "2026-11-20T12:07:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 1},
+{"at": "2026-11-22T23:07:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 2},
+{"at": "2026-11-22T23:08:00Z", "hechos": 1, "sends": [["sess-1", "35dee2a6082cbfa6309d7b2e", "[TIMBRE] F8_worker_report (proj-1): sess-2 dejó un reporte sin entregar (2026-11-22T23:07:49Z). Lee el último reporte: ao session get sess-2 --transcript 20. Compáralo con el estado actual y sigue el plan desde ahí."]], "state": {"sent+": {"f8:proj-1:sess-2:rpt-1": ["sent", "35dee2a6082cbfa6309d7b2e"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 3},
+{"at": "2026-11-22T23:09:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 4},
+{"at": "2026-11-22T23:13:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 5},
+{"at": "2026-11-22T23:15:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 6},
+{"at": "2026-11-22T23:20:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 7},
+{"at": "2026-11-23T01:47:00Z", "hechos": 3, "sends": [["sess-1", "d7f544a037b0e576b5a29af5", "[TIMBRE] F5_stalled_2h (proj-1): 2 h sin avance: revisa trabajadores y sigue el plan (sin movimiento desde 2026-11-22T23:08:40Z)"]], "state": {"sent+": {"f5:proj-1:2026-11-22T23:08:40Z:0": ["sent", null], "f5o:proj-1:2026-11-22T23:08:40Z:0": ["sent", "d7f544a037b0e576b5a29af5"]}, "streak": {"proj-1": 2}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. Revisa Agent Orchestrator en machine-replay para ver si está detenido."], "tick": 8},
+{"at": "2026-11-23T01:48:00Z", "hechos": 3, "state": {"streak": {"proj-1": 2}}, "status": "ok", "tick": 9},
+{"at": "2026-11-23T04:38:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-23T05:07:40Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-5"}}, "sent+": {"quota_enter:proj-1:turn-5": ["sent", null]}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó el saldo en DeepSeek para proj-1 (Timbre en machine-replay).\nRecarga saldo; retomo solo cuando haya. No necesitas hacer nada más."], "tick": 10},
+{"at": "2026-11-23T04:44:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-23T04:45:00Z", "hechos": 0, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
+{"at": "2026-11-23T04:46:00Z", "hechos": 1, "sends": [["sess-1", "5367bc0dcfbf03e804e255ed", "[TIMBRE] F2_ci_done (proj-1): PR #642 CI pending -> failing on sha-1"]], "state": {"sent+": {"f2b:proj-1:pr642:sha-1:failing": ["sent", "5367bc0dcfbf03e804e255ed"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 13},
+{"at": "2026-11-23T04:47:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 14},
+{"at": "2026-11-23T04:48:00Z", "hechos": 0, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 15}
+]
+}

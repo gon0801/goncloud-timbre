@@ -535,6 +535,11 @@ class _Generator:
         elif roll < 0.10:
             self.now += timedelta(minutes=self.rng.randrange(130, 200))
             self.features.add("jump_hours")
+        elif roll < 0.13:
+            # 2 to 6 days: marks must outlive this (they expire at 7), so a TTL that
+            # shrinks shows up as resends. One rng draw, like the branch it was carved from.
+            self.now += timedelta(hours=self.rng.randrange(48, 145))
+            self.features.add("jump_days")
         elif roll < 0.35:
             self.now += timedelta(minutes=self.rng.randrange(2, 7))
         else:

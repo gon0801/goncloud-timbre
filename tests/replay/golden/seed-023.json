@@ -1,7 +1,7 @@
 {
 "seed": 23,
 "base": "c46fabe",
-"scenario": "12c009b3d1f524f9ec7b47687532644390b32adcf3a37e7d25f908a98e5c1416",
+"scenario": "cdd431306591204bf6a3cb560fa7c8541a2b2e7c695b72d6a8444a47c0adbe59",
 "ticks": [
 {"at": "2026-11-20T12:56:00Z", "hechos": 1, "sends": [["sess-1", "f665e4c3bd188c43da16b077", "[TIMBRE] F6_worker_hung (proj-1): sess-4 lleva 961s sin avance (última entrada 2026-11-20T12:39:59Z; último paso: message: paso 1). Lee el estado real: ao session get sess-4 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f6:proj-1:sess-4:2026-11-20T12:39:59Z": ["sent", "f665e4c3bd188c43da16b077"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
 {"at": "2026-11-20T12:57:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 1},
@@ -18,8 +18,8 @@
 {"at": "2026-11-20T15:56:00Z", "hechos": 2, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
 {"at": "2026-11-20T15:57:00Z", "hechos": 2, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 13},
 {"at": "2026-11-20T15:58:00Z", "hechos": 1, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 14},
-{"at": "2026-11-20T16:01:00Z", "hechos": 2, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 15},
-{"at": "2026-11-20T19:20:00Z", "hechos": 1, "sends": [["sess-1", "21e6c8d9ff63c0631eae8822", "[TIMBRE] F6_worker_hung (proj-1): sess-5 lleva 11955s sin avance (última entrada 2026-11-20T16:00:45Z; último paso: message: paso 4). Lee el estado real: ao session get sess-5 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f6:proj-1:sess-5:2026-11-20T16:00:45Z": ["pending_send", "21e6c8d9ff63c0631eae8822"]}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 16},
-{"at": "2026-11-20T19:21:00Z", "dry": {"recovers": [["sess-1", "21e6c8d9ff63c0631eae8822"]]}, "dry_run": true, "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 17}
+{"at": "2026-11-25T23:58:00Z", "hechos": 0, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 15},
+{"at": "2026-11-25T23:59:00Z", "hechos": 0, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 16},
+{"at": "2026-11-26T00:00:00Z", "hechos": 0, "state": {"silence": {"proj-1": "orch_unresponsive_2_alerts"}, "streak": {"proj-1": 0}}, "status": "ok", "tick": 17}
 ]
 }

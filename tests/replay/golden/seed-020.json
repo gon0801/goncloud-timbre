@@ -1,21 +1,21 @@
 {
 "seed": 20,
 "base": "c46fabe",
-"scenario": "9eec380c7f49997432f6c767579e9f38360dda49e324e8e70e0346b52b492feb",
+"scenario": "051eefe1c6ad65d037ad538218f40adc112db9a4288ea99beb05911adf28f9fb",
 "ticks": [
 {"at": "2026-11-20T10:34:00Z", "hechos": 1, "sends": [["sess-1", "f9121a972291670f7c993640", "[TIMBRE] F6_worker_hung (proj-1): sess-3 lleva 683s sin avance (última entrada 2026-11-20T10:22:37Z; último paso: message: paso 1). Lee el estado real: ao session get sess-3 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f6:proj-1:sess-3:2026-11-20T10:22:37Z": ["sent", "f9121a972291670f7c993640"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 0},
 {"at": "2026-11-20T10:35:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 1},
 {"at": "2026-11-20T10:37:00Z", "hechos": 2, "sends": [["sess-1", "21915d18b8dfe0130d887cda", "[TIMBRE] F7_turn_cut (proj-1): AO cortó el turno de sess-2 por falta de respuesta (falló 2026-11-20T10:36:48Z). Revisa qué alcanzó a hacer: ao session get sess-2 --transcript 20. Si el trabajo quedó a medias, reanúdalo con ao send o reinícialo sin cambiar de modelo."]], "state": {"sent+": {"f7:proj-1:sess-2:turn-2": ["sent", "21915d18b8dfe0130d887cda"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 2},
 {"at": "2026-11-20T10:38:00Z", "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 3},
-{"at": "2026-11-20T10:40:00Z", "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 4},
-{"at": "2026-11-20T10:43:00Z", "dry_run": true, "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 5},
-{"at": "2026-11-20T10:44:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-20T11:13:15Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-6"}}, "sent+": {"quota_enter:proj-1:turn-6": ["sent", null]}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó el saldo en DeepSeek para proj-1 (Timbre en machine-replay).\nRecarga saldo; retomo solo cuando haya. No necesitas hacer nada más."], "tick": 6},
-{"at": "2026-11-20T10:45:00Z", "hechos": 2, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
-{"at": "2026-11-20T10:46:00Z", "hechos": 2, "sends": [["sess-1", "3ad900d80ae39e528743bf04", "[TIMBRE] F7_turn_cut (proj-1): AO cortó el turno de sess-3 por falta de respuesta (falló 2026-11-20T10:45:17Z). Revisa qué alcanzó a hacer: ao session get sess-3 --transcript 20. Si el trabajo quedó a medias, reanúdalo con ao send o reinícialo sin cambiar de modelo."]], "state": {"sent+": {"f7:proj-1:sess-3:turn-3": ["sent", "3ad900d80ae39e528743bf04"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 8},
-{"at": "2026-11-20T10:48:00Z", "hechos": 2, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 9},
-{"at": "2026-11-20T10:52:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
-{"at": "2026-11-20T10:53:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
-{"at": "2026-11-20T10:54:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
-{"at": "2026-11-20T10:55:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 13}
+{"at": "2026-11-22T12:38:00Z", "hechos": 4, "sends": [["sess-1", "610e08555f72b66bf0ebb14f", "[TIMBRE] F5_stalled_2h (proj-1): 2 h sin avance: revisa trabajadores y sigue el plan (sin movimiento desde 2026-11-20T10:36:58Z)"], ["sess-1", "5a31d7dbc10d9f79da1628bd", "[TIMBRE] F6_worker_hung (proj-1): sess-2 lleva 180062s sin avance (última entrada 2026-11-20T10:36:58Z; último paso: message: paso 2). Lee el estado real: ao session get sess-2 --transcript 60. Si ya terminó, sigue el plan; si no, reanúdalo con ao send o reinícialo con ao spawn, sin cambiar de modelo."]], "state": {"sent+": {"f5:proj-1:2026-11-20T10:36:58Z:24": ["sent", null], "f5o:proj-1:2026-11-20T10:36:58Z:24": ["sent", "610e08555f72b66bf0ebb14f"], "f6:proj-1:sess-2:2026-11-20T10:36:58Z": ["sent", "5a31d7dbc10d9f79da1628bd"]}, "streak": {"proj-1": 2}}, "status": "ok", "telegrams": ["Timbre en machine-replay, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. Revisa Agent Orchestrator en machine-replay para ver si está detenido."], "tick": 4},
+{"at": "2026-11-22T12:41:00Z", "dry_run": true, "hechos": 4, "state": {"streak": {"proj-1": 2}}, "status": "ok", "tick": 5},
+{"at": "2026-11-22T12:42:00Z", "hechos": 0, "state": {"quota": {"proj-1": {"kind": "balance", "next_check": "2026-11-22T13:11:15Z", "notice_pending": false, "probe_seq": 0, "resume_at": null, "source_turn_id": "turn-6"}}, "sent+": {"quota_enter:proj-1:turn-6": ["sent", null]}, "streak": {"proj-1": 0}}, "status": "ok", "telegrams": ["Se acabó el saldo en DeepSeek para proj-1 (Timbre en machine-replay).\nRecarga saldo; retomo solo cuando haya. No necesitas hacer nada más."], "tick": 6},
+{"at": "2026-11-22T12:43:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 7},
+{"at": "2026-11-22T12:44:00Z", "hechos": 1, "sends": [["sess-1", "3ad900d80ae39e528743bf04", "[TIMBRE] F7_turn_cut (proj-1): AO cortó el turno de sess-3 por falta de respuesta (falló 2026-11-22T12:43:17Z). Revisa qué alcanzó a hacer: ao session get sess-3 --transcript 20. Si el trabajo quedó a medias, reanúdalo con ao send o reinícialo sin cambiar de modelo."]], "state": {"sent+": {"f7:proj-1:sess-3:turn-3": ["sent", "3ad900d80ae39e528743bf04"]}, "streak": {"proj-1": 1}}, "status": "ok", "tick": 8},
+{"at": "2026-11-22T12:46:00Z", "hechos": 1, "state": {"streak": {"proj-1": 1}}, "status": "ok", "tick": 9},
+{"at": "2026-11-22T12:50:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 10},
+{"at": "2026-11-22T12:51:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 11},
+{"at": "2026-11-22T12:52:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 12},
+{"at": "2026-11-22T12:53:00Z", "hechos": 1, "state": {"streak": {"proj-1": 0}}, "status": "ok", "tick": 13}
 ]
 }
