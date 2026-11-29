@@ -459,6 +459,31 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
             DaemonOffline,
         )
 
+    def test_a_set_config_timeout_is_offline_not_contract(self) -> None:
+        # B3: the tick reads a timeout as AO being down; `rules sync` used to call the
+        # same timeout a broken contract and exit 3.
+        stderr = "command timed out after 10.0s: /bin/ao project set-config proj-slow --json"
+        runner = FakeProjectRunner(
+            project_id="proj-slow",
+            set_result=CmdResult(returncode=124, stdout="", stderr=stderr),
+        )
+        self.assertEqual(
+            sync_project_rules("proj-slow", runner=runner, ao_bin="/bin/ao"),
+            DaemonOffline(reason=stderr),
+        )
+
+        out = io.StringIO()
+        rc = main(
+            ["rules", "sync", "proj-slow", "--json"],
+            runner=runner,
+            ao_bin="/bin/ao",
+            stdout=out,
+        )
+        self.assertEqual(rc, EXIT_DAEMON_OFFLINE)
+        self.assertEqual(rc, 2)
+        self.assertEqual(json.loads(out.getvalue()), {"status": "daemon_offline", "reason": stderr})
+        self.assertIsNone(runner.orchestrator_rules)
+
 
 class TestRulesCli(unittest.TestCase):
     def test_cli_rules_show_human_and_json(self) -> None:

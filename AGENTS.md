@@ -90,6 +90,7 @@ once the mistake cannot happen.
 | A report AO never delivered is news even when no turn moved | `F8_worker_report` in `timbre/detector.py`; `tests/test_timbre.py::TestTheReportThatNeverWokeAnyone`, `tests/test_detector.py::TestTheReportTheCoordinatorNeverSaw` |
 | `gh pr list` asks for `GH_PR_LIST_LIMIT` PRs, and a response that reaches it is a repo read failure, never "the rest closed" | `GH_PR_LIST_LIMIT` in `timbre/guard.py`, the limit check in `read_foto` (`timbre/lector.py`); `tests/test_lector.py::TestTheGhPrListLimit` |
 | Reading AO's stored reports is read-only and never stops the tick | `_read_pending_reports` (`mode=ro`, errors into `Foto.reports_error`) in `timbre/lector.py`; `tests/test_lector.py::TestThePendingReportsRead` |
+| One classification of AO failures: every caller (`read_foto`, `rules check`, `rules sync`) reads AO through `AoClient`, and a timeout is TRANSIENT, so AO down, never a broken contract | `classify` and `AoClient` in `timbre/ao.py`; `tests/test_ao_client.py::TestOneClassification`, `tests/test_rules.py::TestCheckAndSyncProjectRules::test_a_set_config_timeout_is_offline_not_contract` |
 | Only `ao send` to a live orchestrator of the project | `ActionGuard` in `timbre/dispatch.py`; `tests/test_guard.py` |
 | The synced rules live in `rules/` and reach a project only through `timbre rules sync` | `timbre/rules.py`; `tests/test_rules.py` |
 | Alerts are plain Spanish with machine, project and session; telemetry times in UTC | `timbre/dispatch.py` text assertions in `tests/test_timbre.py` |
