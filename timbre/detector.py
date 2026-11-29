@@ -209,60 +209,46 @@ def _cut_turn(
     return newest
 
 
-def _owned_prs(curr_foto: Foto, project_id: str) -> set[int]:
-    """Return PR numbers owned by this project's local AO sessions or reviews."""
-    return {
-        num
-        for session in curr_foto.sessions
-        if session.project_id == project_id
-        for num in session.pr_numbers
-    } | {
-        review.pr_number
-        for review in curr_foto.reviews
-        if review.project_id == project_id
-    }
+def _open_prs(prs: Sequence[PrSnapshot], project_id: str) -> dict[int, PrSnapshot]:
+    """The project's open PRs by number."""
+    return {pr.number: pr for pr in prs if pr.project_id == project_id and pr.state.upper() == "OPEN"}
+
+
+def _owned_prs(
+    sessions: Sequence[SessionSnapshot], reviews: Sequence[ReviewSnapshot], project_id: str
+) -> frozenset[int]:
+    """PR numbers owned by the project's local AO sessions or reviews."""
+    return frozenset(
+        {num for session in sessions for num in session.pr_numbers}
+        | {review.pr_number for review in reviews if review.project_id == project_id}
+    )
 
 
 def _has_pending_work(
-    curr_foto: Foto,
-    project_id: str,
-    owned_prs: set[int] | None = None,
+    sessions: Sequence[SessionSnapshot], open_prs: Mapping[int, PrSnapshot], owned: frozenset[int]
 ) -> bool:
-    """Return True if project has an owned open PR or a live non-merged worker."""
-    resolved_owned = _owned_prs(curr_foto, project_id) if owned_prs is None else owned_prs
-    has_open_pr = any(
-        pr.project_id == project_id
-        and pr.state.upper() == "OPEN"
-        and pr.number in resolved_owned
-        for pr in curr_foto.open_prs
-    )
-    if has_open_pr:
+    """True if the project has an owned open PR or a live non-merged worker."""
+    if any(num in owned for num in open_prs):
         return True
     return any(
-        session.project_id == project_id
-        and session.role == "worker"
-        and not session.is_terminated
-        and session.status != "merged"
-        for session in curr_foto.sessions
+        session.role == "worker" and not session.is_terminated and session.status != "merged"
+        for session in sessions
     )
 
 
 def _pr_owner_workers(
-    curr_foto: Foto,
-    project_id: str,
-    pr_number: int,
+    p: _Project, reviews: Sequence[ReviewSnapshot], pr_number: int
 ) -> tuple[SessionSnapshot, ...]:
-    """Return the project's worker sessions that own this PR, by PR link or by review."""
+    """The project's worker sessions that own this PR, by PR link or by review."""
     reviewing = {
         review.session_id
-        for review in curr_foto.reviews
-        if review.project_id == project_id and review.pr_number == pr_number
+        for review in reviews
+        if review.project_id == p.id and review.pr_number == pr_number
     }
     return tuple(
         session
-        for session in curr_foto.sessions
-        if session.project_id == project_id
-        and session.role == "worker"
+        for session in p.sessions
+        if session.role == "worker"
         and (pr_number in session.pr_numbers or session.id in reviewing)
     )
 
@@ -356,19 +342,16 @@ def _projects(foto: Foto) -> list[_Project]:
             continue
         live_orchs = [s for s in all_orchs if not s.is_terminated]
         orch = max(live_orchs or all_orchs, key=lambda s: (s.updated_at, s.id))
-        owned = _owned_prs(foto, pid)
+        owned = _owned_prs(sessions, foto.reviews, pid)
+        open_prs = _open_prs(foto.open_prs, pid)
         found.append(
             _Project(
                 id=pid,
                 orch=orch,
                 sessions=sessions,
-                owned_prs=frozenset(owned),
-                open_prs={
-                    pr.number: pr
-                    for pr in foto.open_prs
-                    if pr.project_id == pid and pr.state.upper() == "OPEN"
-                },
-                has_pending_work=_has_pending_work(foto, pid, owned),
+                owned_prs=owned,
+                open_prs=open_prs,
+                has_pending_work=_has_pending_work(sessions, open_prs, owned),
                 captured_at=foto.captured_at,
             )
         )
@@ -494,7 +477,6 @@ def _f1(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
                 session_id=session.id,
             )
         )
-        flagged.add(session.id)
     return emitted
 
 
@@ -613,11 +595,7 @@ def _f2b(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
     """
     if t.prev_foto is None:
         return []
-    prev_open_prs = {
-        pr.number: pr
-        for pr in t.prev_foto.open_prs
-        if pr.project_id == p.id and pr.state.upper() == "OPEN"
-    }
+    prev_open_prs = _open_prs(t.prev_foto.open_prs, p.id)
     emitted: list[Hecho] = []
     for num, pr in p.open_prs.items():
         if num not in p.owned_prs:
@@ -629,7 +607,7 @@ def _f2b(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
             or pr.ci_state not in ("passing", "failing")
         ):
             continue
-        owners = _pr_owner_workers(t.foto, p.id, num)
+        owners = _pr_owner_workers(p, t.foto.reviews, num)
         if not all(
             _worker_settled(session, p.captured_at, t.config.worker_idle_seconds)
             for session in owners
