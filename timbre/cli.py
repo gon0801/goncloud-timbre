@@ -25,7 +25,7 @@ from timbre.dispatch import (
     make_ssh_telegram_notifier,
     run_tick,
 )
-from timbre.guard import CommandRunner, format_cmdline, run_subprocess
+from timbre.guard import CommandRunner, format_cmdline
 from timbre.lector import read_foto
 from timbre.models import (
     CliContractError,
@@ -43,11 +43,11 @@ from timbre.rules import (
     load_rules_bundle,
     sync_project_rules,
 )
+from timbre.ledger import Ledger
 from timbre.state import (
     PidLock,
     SilenceStore,
     StateCorruptionError,
-    TimbreState,
     default_state_dir,
 )
 
@@ -575,14 +575,13 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
                 removed = store.remove(args.project_id)
                 if removed:
                     state_path = state_dir / "state.json"
-                    state: TimbreState | None = None
+                    ledger: Ledger | None = None
                     if state_path.is_file():
-                        state = TimbreState.load(state_path)
-                        state.unanswered_streak[args.project_id] = 0
-                        state.last_alert_check.pop(args.project_id, None)
+                        ledger = Ledger.load(state_path)
+                        ledger.attention.reset(args.project_id)
                     store.save(silence_path)
-                    if state is not None:
-                        state.save(state_path)
+                    if ledger is not None:
+                        ledger.save(state_path)
             except StateCorruptionError as exc:
                 return _emit_state_error(exc, as_json=args.as_json, out=out)
         if args.as_json:
@@ -829,7 +828,7 @@ def _prepare_output_stream(stdout: TextIO | None) -> TextIO:
 def main(
     argv: Sequence[str] | None = None,
     *,
-    runner: CommandRunner = run_subprocess,
+    runner: CommandRunner | None = None,
     notifier: Notifier | None = None,
     ao_bin: str | None = None,
     gh_bin: str | None = None,

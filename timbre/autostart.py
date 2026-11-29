@@ -10,7 +10,7 @@ import posixpath
 import sys
 from typing import Any
 
-from timbre.guard import CommandRunner, run_guarded, run_subprocess
+from timbre.guard import CommandRunner, run_guarded
 from timbre.state import default_state_dir
 
 DEFAULT_MACOS_LABEL = "ai.goncloud.timbre"
@@ -129,7 +129,7 @@ def install_autostart(
     task_name: str = DEFAULT_WINDOWS_TASK,
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     dry_run: bool = False,
-    runner: CommandRunner = run_subprocess,
+    runner: CommandRunner | None = None,
 ) -> dict[str, Any]:
     """Install (or dry-run render) the zero-admin autostart definition."""
     target_platform = _normalize_platform(platform)
@@ -215,7 +215,7 @@ def uninstall_autostart(
     label: str = DEFAULT_MACOS_LABEL,
     task_name: str = DEFAULT_WINDOWS_TASK,
     dry_run: bool = False,
-    runner: CommandRunner = run_subprocess,
+    runner: CommandRunner | None = None,
 ) -> dict[str, Any]:
     """Uninstall (or dry-run preview) the zero-admin autostart definition."""
     target_platform = _normalize_platform(platform)

@@ -15,7 +15,8 @@ from pathlib import Path
 import unittest
 
 from timbre.dispatch import fact_client_message_id
-from timbre.state import TimbreState, load_last_foto
+from timbre.ledger import Ledger
+from timbre.state import load_last_foto
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE_FIXTURES = ROOT / "tests" / "fixtures" / "state"
@@ -83,8 +84,8 @@ class TestTheStateFixturesLoad(unittest.TestCase):
     def test_the_three_states_load_and_keep_their_marks(self) -> None:
         counts = {}
         for machine in MACHINES:
-            state = TimbreState.load(STATE_FIXTURES / machine / "state.json")
-            counts[machine] = len(state.sent_keys)
+            ledger = Ledger.load(STATE_FIXTURES / machine / "state.json")
+            counts[machine] = len(ledger.marks)
         self.assertEqual(counts, {"mac": 169, "mini": 7, "pc": 256})
 
     def test_the_three_fotos_load(self) -> None:
@@ -99,18 +100,18 @@ class TestTheStateFixturesLoad(unittest.TestCase):
     def test_every_client_message_id_is_the_hash_of_its_key(self) -> None:
         checked = 0
         for machine in MACHINES:
-            state = TimbreState.load(STATE_FIXTURES / machine / "state.json")
-            for key, entry in state.sent_keys.items():
-                if "client_message_id" not in entry:
+            ledger = Ledger.load(STATE_FIXTURES / machine / "state.json")
+            for key, mark in ledger.marks.items():
+                if mark.client_message_id is None:
                     continue
                 with self.subTest(machine=machine, key=key):
-                    self.assertEqual(entry["client_message_id"], fact_client_message_id(key))
+                    self.assertEqual(mark.client_message_id, fact_client_message_id(key))
                 checked += 1
         self.assertGreater(checked, 300)
 
     def test_the_unknown_field_of_gon_pc_survives_loading(self) -> None:
-        state = TimbreState.load(STATE_FIXTURES / "pc" / "state.json")
-        self.assertTrue(any("nota" in entry for entry in state.sent_keys.values()))
+        ledger = Ledger.load(STATE_FIXTURES / "pc" / "state.json")
+        self.assertTrue(any("nota" in mark.extra for _, mark in ledger.marks.items()))
 
 
 if __name__ == "__main__":

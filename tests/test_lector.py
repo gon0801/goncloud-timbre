@@ -32,7 +32,7 @@ from timbre.models import (
     ReadGap,
     format_utc_timestamp,
 )
-from timbre.quota import parse_quota_resume
+from timbre.quota import classify_provider_stop
 
 
 def _ok(payload: object, *, crlf: bool = False) -> CmdResult:
@@ -2075,8 +2075,8 @@ class TestTurnReading(unittest.TestCase):
                 }
             }
 
-        # The elided text is the one that made parse_quota_resume return None.
-        self.assertIsNone(parse_quota_resume(truncated, failed_at=None))
+        # The elided text is the one that hid the reset hour from the classifier.
+        self.assertIsNone(classify_provider_stop(truncated).resume_at)
 
         responses = self._base_responses(self._session())
         responses[
@@ -2095,9 +2095,9 @@ class TestTurnReading(unittest.TestCase):
         self.assertIn("reset at 2026-11-24 19:04:11", session.last_turn.error or "")
         self.assertEqual(
             format_utc_timestamp(
-                parse_quota_resume(
+                classify_provider_stop(
                     session.last_turn.error, failed_at=session.last_turn.completed_at
-                )
+                ).resume_at
             ),
             "2026-11-24T11:06:11Z",
         )

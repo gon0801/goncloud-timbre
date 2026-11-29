@@ -549,26 +549,8 @@ def execute_guarded(
         )
 
 
-def run_subprocess(
-    cmd: list[str],
-    timeout: float,
-    *,
-    scope: CommandScope = "read",
-    stdin_text: str | None = None,
-    shell: bool = False,
-) -> CmdResult:
-    """Execute a command through the centralized allowlisted guard (fail-closed to 'read')."""
-    return execute_guarded(
-        cmd,
-        timeout,
-        scope=scope,
-        stdin_text=stdin_text,
-        shell=shell,
-    )
-
-
 def run_guarded(
-    runner: CommandRunner,
+    runner: CommandRunner | None,
     cmd: list[str],
     timeout: float,
     *,
@@ -576,6 +558,6 @@ def run_guarded(
 ) -> CmdResult:
     """Validate `cmd` for `scope` BEFORE dispatching to `runner` (or `execute_guarded`)."""
     validate_command(cmd, scope=scope, shell=False)
-    if runner is run_subprocess:
+    if runner is None:
         return execute_guarded(cmd, timeout, scope=scope)
     return runner(cmd, timeout)

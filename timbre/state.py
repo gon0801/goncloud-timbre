@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import json
 import ntpath
 import os
@@ -17,10 +17,7 @@ import uuid
 from timbre.models import Foto, format_utc_timestamp, parse_utc_timestamp
 from timbre.quota import ProviderStopKind
 
-STATE_VERSION = 1
 SILENCE_VERSION = 1
-SENT_KEY_TTL_DAYS = 7
-HOURLY_WINDOW_MINUTES = 60
 DEFAULT_LOCK_STALE_SECONDS = 300.0
 
 
@@ -310,17 +307,6 @@ class PidLock:
         self.release()
 
 
-def _parse_entry_timestamp(entry: Mapping[str, Any]) -> datetime | None:
-    for key in ("updated_at", "sent_at", "created_at"):
-        raw = entry.get(key)
-        if isinstance(raw, str):
-            try:
-                return parse_utc_timestamp(raw)
-            except ValueError:
-                continue
-    return None
-
-
 @dataclass
 class QuotaWait:
     """A project held while one of its providers is stopped, whatever the kind.
@@ -335,9 +321,6 @@ class QuotaWait:
     source_turn_id: str
     resume_at: datetime | None
     next_check: datetime
-    tz_label: str
-    error_excerpt: str
-    david_notified_at: datetime | None = None
     seen_turn_ids: list[str] = field(default_factory=list)
     probe_seq: int = 0
     resume_source: tuple[datetime, str] | None = None
@@ -355,13 +338,6 @@ class QuotaWait:
                 format_utc_timestamp(self.resume_at) if self.resume_at is not None else None
             ),
             "next_check": format_utc_timestamp(self.next_check),
-            "tz_label": self.tz_label,
-            "error_excerpt": self.error_excerpt,
-            "david_notified_at": (
-                format_utc_timestamp(self.david_notified_at)
-                if self.david_notified_at is not None
-                else None
-            ),
             "seen_turn_ids": list(self.seen_turn_ids),
             "probe_seq": self.probe_seq,
             "resume_source": (
@@ -388,13 +364,6 @@ class QuotaWait:
                 resume_at = parse_utc_timestamp(resume_raw)
             except ValueError:
                 resume_at = None
-        notified_raw = data.get("david_notified_at")
-        notified_at: datetime | None = None
-        if isinstance(notified_raw, str):
-            try:
-                notified_at = parse_utc_timestamp(notified_raw)
-            except ValueError:
-                notified_at = None
         source_turn_id = str(data.get("source_turn_id", ""))
         seen_raw = data.get("seen_turn_ids")
         seen_turn_ids = (
@@ -428,9 +397,6 @@ class QuotaWait:
             source_turn_id=source_turn_id,
             resume_at=resume_at,
             next_check=next_check,
-            tz_label=str(data.get("tz_label", "")),
-            error_excerpt=str(data.get("error_excerpt", "")),
-            david_notified_at=notified_at,
             seen_turn_ids=seen_turn_ids,
             probe_seq=probe_seq,
             resume_source=resume_source,
@@ -452,197 +418,6 @@ def _stop_kind(raw: Any, resume_at: datetime | None) -> ProviderStopKind:
             if resume_at is not None
             else ProviderStopKind.UNKNOWN
         )
-
-
-@dataclass
-class TimbreState:
-    version: int = STATE_VERSION
-    sent_keys: dict[str, dict[str, Any]] = field(default_factory=dict)
-    hourly_sends: dict[str, list[str]] = field(default_factory=dict)
-    last_alert_check: dict[str, dict[str, Any]] = field(default_factory=dict)
-    unanswered_streak: dict[str, int] = field(default_factory=dict)
-    pending_david_alerts: list[dict[str, Any]] = field(default_factory=list)
-    quota_wait: dict[str, QuotaWait] = field(default_factory=dict)
-    ignored_failed_turns: dict[str, list[str]] = field(default_factory=dict)
-    notified_nonstandard: dict[str, str] = field(default_factory=dict)
-    pending_cuts: dict[str, dict[str, Any]] = field(default_factory=dict)
-    covered_idle: dict[str, str] = field(default_factory=dict)
-    # Project -> first tick it was left unread (a `PROJECT` gap). Written only when
-    # it holds something, so a state without gaps keeps its bytes; older code ignores it.
-    unreadable_since: dict[str, str] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "version": self.version,
-            "sent_keys": self.sent_keys,
-            "hourly_sends": self.hourly_sends,
-            "last_alert_check": self.last_alert_check,
-            "unanswered_streak": self.unanswered_streak,
-            "pending_david_alerts": self.pending_david_alerts,
-            "quota_wait": {pid: wait.to_dict() for pid, wait in self.quota_wait.items()},
-            "ignored_failed_turns": {
-                pid: list(ids) for pid, ids in self.ignored_failed_turns.items()
-            },
-            "notified_nonstandard": self.notified_nonstandard,
-            "pending_cuts": self.pending_cuts,
-            "covered_idle": self.covered_idle,
-        }
-        if self.unreadable_since:
-            payload["unreadable_since"] = self.unreadable_since
-        return payload
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> TimbreState:
-        if not isinstance(data, Mapping):
-            return cls()
-        sent_keys_raw = data.get("sent_keys")
-        hourly_raw = data.get("hourly_sends")
-        last_check_raw = data.get("last_alert_check")
-        streak_raw = data.get("unanswered_streak")
-        pending_raw = data.get("pending_david_alerts")
-
-        sent_keys: dict[str, dict[str, Any]] = {}
-        if isinstance(sent_keys_raw, Mapping):
-            for key, val in sent_keys_raw.items():
-                if isinstance(key, str) and isinstance(val, Mapping):
-                    sent_keys[key] = dict(val)
-
-        hourly_sends: dict[str, list[str]] = {}
-        if isinstance(hourly_raw, Mapping):
-            for pid, items in hourly_raw.items():
-                if isinstance(pid, str) and isinstance(items, list):
-                    hourly_sends[pid] = [ts for ts in items if isinstance(ts, str)]
-
-        last_alert_check: dict[str, dict[str, Any]] = {}
-        if isinstance(last_check_raw, Mapping):
-            for pid, val in last_check_raw.items():
-                if isinstance(pid, str) and isinstance(val, Mapping):
-                    last_alert_check[pid] = dict(val)
-
-        unanswered_streak: dict[str, int] = {}
-        if isinstance(streak_raw, Mapping):
-            for pid, val in streak_raw.items():
-                if isinstance(pid, str) and isinstance(val, int) and not isinstance(val, bool):
-                    unanswered_streak[pid] = val
-
-        pending_david_alerts: list[dict[str, Any]] = []
-        if isinstance(pending_raw, list):
-            for item in pending_raw:
-                if isinstance(item, Mapping):
-                    pending_david_alerts.append(dict(item))
-
-        quota_wait: dict[str, QuotaWait] = {}
-        quota_raw = data.get("quota_wait")
-        if isinstance(quota_raw, Mapping):
-            for pid, item in quota_raw.items():
-                if isinstance(pid, str) and isinstance(item, Mapping):
-                    parsed_wait = QuotaWait.from_dict(item)
-                    if parsed_wait is not None:
-                        quota_wait[pid] = parsed_wait
-
-        ignored_failed_turns: dict[str, list[str]] = {}
-        ignored_raw = data.get("ignored_failed_turns")
-        if isinstance(ignored_raw, Mapping):
-            for pid, ids in ignored_raw.items():
-                if isinstance(pid, str) and isinstance(ids, list):
-                    ignored_failed_turns[pid] = [i for i in ids if isinstance(i, str)]
-
-        notified_nonstandard: dict[str, str] = {}
-        nonstandard_raw = data.get("notified_nonstandard")
-        if isinstance(nonstandard_raw, Mapping):
-            for key, value in nonstandard_raw.items():
-                if isinstance(key, str) and isinstance(value, str):
-                    notified_nonstandard[key] = value
-
-        pending_cuts: dict[str, dict[str, Any]] = {}
-        cuts_raw = data.get("pending_cuts")
-        if isinstance(cuts_raw, Mapping):
-            for key, value in cuts_raw.items():
-                if isinstance(key, str) and isinstance(value, Mapping):
-                    pending_cuts[key] = dict(value)
-
-        covered_idle: dict[str, str] = {}
-        covered_raw = data.get("covered_idle")
-        if isinstance(covered_raw, Mapping):
-            for key, value in covered_raw.items():
-                if isinstance(key, str) and isinstance(value, str):
-                    covered_idle[key] = value
-
-        unreadable_since: dict[str, str] = {}
-        unreadable_raw = data.get("unreadable_since")
-        if isinstance(unreadable_raw, Mapping):
-            for key, value in unreadable_raw.items():
-                if isinstance(key, str) and isinstance(value, str):
-                    unreadable_since[key] = value
-
-        return cls(
-            version=STATE_VERSION,
-            sent_keys=sent_keys,
-            hourly_sends=hourly_sends,
-            last_alert_check=last_alert_check,
-            unanswered_streak=unanswered_streak,
-            pending_david_alerts=pending_david_alerts,
-            quota_wait=quota_wait,
-            ignored_failed_turns=ignored_failed_turns,
-            notified_nonstandard=notified_nonstandard,
-            pending_cuts=pending_cuts,
-            covered_idle=covered_idle,
-            unreadable_since=unreadable_since,
-        )
-
-    @classmethod
-    def load(cls, path: Path) -> TimbreState:
-        if not path.is_file():
-            return cls()
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise StateCorruptionError(path, str(exc)) from exc
-        if not isinstance(payload, Mapping):
-            raise StateCorruptionError(
-                path, f"expected JSON object, got {type(payload).__name__}"
-            )
-        return cls.from_dict(payload)
-
-    def save(self, path: Path) -> None:
-        atomic_write_json(path, self.to_dict())
-
-    def cleanup(self, now: datetime) -> None:
-        """Prune sent_keys older than 7 days and hourly_sends older than 60 minutes."""
-        now_utc = now.astimezone(timezone.utc)
-        sent_cutoff = now_utc - timedelta(days=SENT_KEY_TTL_DAYS)
-        hourly_cutoff = now_utc - timedelta(minutes=HOURLY_WINDOW_MINUTES)
-
-        kept_keys: dict[str, dict[str, Any]] = {}
-        for key, entry in self.sent_keys.items():
-            ts = _parse_entry_timestamp(entry)
-            if ts is None or ts >= sent_cutoff:
-                kept_keys[key] = entry
-        self.sent_keys = kept_keys
-
-        kept_hourly: dict[str, list[str]] = {}
-        for pid, timestamps in self.hourly_sends.items():
-            recent: list[str] = []
-            for raw_ts in timestamps:
-                try:
-                    parsed = parse_utc_timestamp(raw_ts)
-                except ValueError:
-                    continue
-                if parsed > hourly_cutoff:
-                    recent.append(raw_ts)
-            if recent:
-                kept_hourly[pid] = recent
-        self.hourly_sends = kept_hourly
-
-        kept_covered: dict[str, str] = {}
-        for session_id, raw_ts in self.covered_idle.items():
-            try:
-                covered_at = parse_utc_timestamp(raw_ts)
-            except ValueError:
-                continue
-            if covered_at >= sent_cutoff:
-                kept_covered[session_id] = raw_ts
-        self.covered_idle = kept_covered
 
 
 @dataclass

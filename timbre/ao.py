@@ -174,7 +174,7 @@ def as_stop(
     )
 
 
-def read_ao_version(runner: CommandRunner, ao_bin: str, timeout: float) -> str:
+def read_ao_version(runner: CommandRunner | None, ao_bin: str, timeout: float) -> str:
     res = run_guarded(runner, [ao_bin, "--version"], timeout, scope="read")
     if res.returncode != 0:
         return "unknown"
@@ -194,7 +194,7 @@ class AoClient:
     TRANSIENT; from the `TRANSIENT_ITEM_LIMIT`-th on, such a read answers OFFLINE.
     """
 
-    def __init__(self, runner: CommandRunner, ao_bin: str, timeout: float) -> None:
+    def __init__(self, runner: CommandRunner | None, ao_bin: str, timeout: float) -> None:
         self.runner = runner
         self.ao_bin = ao_bin
         self.timeout = timeout

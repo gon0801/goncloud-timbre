@@ -22,8 +22,8 @@ from timbre.guard import (
     build_ssh_telegram_argv as _build_ssh_telegram_argv,
     execute_guarded,
     run_guarded,
-    run_subprocess,
 )
+from timbre.ledger import Ledger, QueuedAlert, WakeCheck
 from timbre.lector import (
     read_foto,
     resolve_ao_binary,
@@ -66,7 +66,6 @@ from timbre.state import (
     QuotaWait,
     SilenceStore,
     StateCorruptionError,
-    TimbreState,
     append_jsonl,
     atomic_write_json,
     load_last_foto,
@@ -297,7 +296,7 @@ class Notice:
 
 def _alert_nonstandard_session(
     *,
-    state: TimbreState,
+    state: Ledger,
     state_path: Path,
     notifier: Notifier,
     session: SessionSnapshot,
@@ -307,7 +306,7 @@ def _alert_nonstandard_session(
     record_event: Callable[[dict[str, Any]], None],
 ) -> None:
     key = timbre_keys.nonstandard(machine, session)
-    if key in state.notified_nonstandard:
+    if state.nonstandard_notified(key):
         return
     text = _format_nonstandard_alert(session, machine)
     kind = f"{session.activity}_activity"
@@ -333,10 +332,8 @@ def _alert_nonstandard_session(
         now_dt=now_dt,
         kind=kind,
         project_id=session.project_id,
+        sticky=True,
     )
-    if res.ok:
-        state.notified_nonstandard[key] = format_utc_timestamp(now_dt)
-        state.save(state_path)
     record_event(
         {
             "ts": format_utc_timestamp(now_dt),
@@ -447,7 +444,6 @@ def format_notice_message(notice: Notice) -> str:
 
 @dataclass(frozen=True, slots=True)
 class TickConfig:
-    rate_cap_per_hour: int = 0
     max_unanswered_alerts: int = 2
     idle_seconds: int = 120
     stall_seconds: int = 600
@@ -519,13 +515,13 @@ def _find_live_orchestrator(
     return max(live, key=lambda s: (s.updated_at, s.id))
 
 
-def _has_pending_alert(state: TimbreState, fact_key: str) -> bool:
-    return any(item.get("fact_key") == fact_key for item in state.pending_david_alerts)
+def _has_pending_alert(state: Ledger, fact_key: str) -> bool:
+    return state.alerts.queued(fact_key)
 
 
 def _send_or_queue_david(
     *,
-    state: TimbreState,
+    state: Ledger,
     state_path: Path,
     notifier: Notifier,
     fact_key: str,
@@ -533,25 +529,21 @@ def _send_or_queue_david(
     now_dt: datetime,
     kind: str,
     project_id: str | None,
+    sticky: bool = False,
 ) -> NotifyResult:
     res = notifier(text)
-    ts_str = format_utc_timestamp(now_dt)
     if res.ok:
-        state.sent_keys[fact_key] = {
-            "status": "sent",
-            "updated_at": ts_str,
-            "target": "david",
-            "kind": kind,
-        }
+        state.record_david_alert(fact_key, kind=kind, at=now_dt, sticky=sticky)
     elif not _has_pending_alert(state, fact_key):
-        state.pending_david_alerts.append(
-            {
-                "fact_key": fact_key,
-                "text": text,
-                "queued_at": ts_str,
-                "kind": kind,
-                "project_id": project_id,
-            }
+        state.alerts.push(
+            QueuedAlert(
+                fact_key=fact_key,
+                text=text,
+                queued_at=now_dt,
+                kind=kind,
+                project_id=project_id,
+                sticky=sticky,
+            )
         )
     state.save(state_path)
     return res
@@ -614,33 +606,6 @@ def _ci_edge(hecho: Hecho) -> tuple[str, int] | None:
     return (hecho.project_id, hecho.pr_number)
 
 
-def _extract_failed_gh_repos(curr_foto: Foto) -> set[str]:
-    if curr_foto.failed_gh_repos:
-        return {repo.lower() for repo in curr_foto.failed_gh_repos}
-    failed: set[str] = set()
-    if not curr_foto.gh_errors:
-        return failed
-    all_repos = {
-        project.github_repo.lower()
-        for project in curr_foto.projects
-        if project.github_repo
-    }
-    for err in curr_foto.gh_errors:
-        err_lower = err.lower()
-        if "gh binary not found" in err_lower:
-            return set(all_repos)
-        matched_exact = False
-        for repo_lower in all_repos:
-            if f" for {repo_lower}:" in err_lower:
-                failed.add(repo_lower)
-                matched_exact = True
-        if not matched_exact:
-            for repo_lower in all_repos:
-                if repo_lower in err_lower:
-                    failed.add(repo_lower)
-    return failed
-
-
 def _quota_timeline(
     foto: Foto,
 ) -> dict[str, list[tuple[datetime, SessionSnapshot, TurnSnapshot]]]:
@@ -682,7 +647,7 @@ def _provider_for_model(model: Any) -> str | None:
 
 
 def _project_default_provider(
-    runner: CommandRunner,
+    runner: CommandRunner | None,
     ao_bin: str,
     project_id: str,
     role: str,
@@ -736,7 +701,7 @@ def _notify_quota_entry(
     wait: QuotaWait,
     machine: str,
     captured_at: datetime,
-    state: TimbreState,
+    state: Ledger,
     state_path: Path,
     notifier: Notifier,
     config: TickConfig,
@@ -777,8 +742,6 @@ def _notify_quota_entry(
             project_id=pid,
         )
         if res.ok:
-            wait.david_notified_at = captured_at
-            state.hourly_sends.setdefault(pid, []).append(captured_str)
             record_event(
                 {
                     "ts": captured_str,
@@ -801,7 +764,7 @@ def _notify_quota_entry(
 
 def _apply_quota_waits(
     *,
-    state: TimbreState,
+    state: Ledger,
     state_path: Path,
     curr_foto: Foto,
     captured_at: datetime,
@@ -809,7 +772,7 @@ def _apply_quota_waits(
     config: TickConfig,
     record_event: Callable[[dict[str, Any]], None],
     silence: SilenceStore,
-    runner: CommandRunner,
+    runner: CommandRunner | None,
     ao_bin: str,
 ) -> tuple[set[str], list[Hecho]]:
     """Resolve the current incident before deciding whether the project can wake."""
@@ -818,15 +781,15 @@ def _apply_quota_waits(
     captured_str = format_utc_timestamp(captured_at)
     timeline = _quota_timeline(curr_foto)
 
-    for pid in dict.fromkeys((*state.quota_wait, *timeline)):
+    for pid in dict.fromkeys((*state.quota.projects(), *timeline)):
         if config.only_projects is not None and pid not in config.only_projects:
             continue
-        wait = state.quota_wait.get(pid)
+        wait = state.quota.get(pid)
         had_wait = wait is not None
         turns = timeline.get(pid, [])
         completions = [(at, turn) for at, _, turn in turns if turn.state == "completed"]
         latest_healthy = completions[-1][0] if completions else None
-        ignored = set(state.ignored_failed_turns.get(pid, ()))
+        ignored = set(state.quota.answered_for(pid))
         failures = [
             (at, session, turn)
             for at, session, turn in turns
@@ -845,7 +808,7 @@ def _apply_quota_waits(
                     for turn_id in (*wait.seen_turn_ids, wait.source_turn_id)
                     if turn_id and turn_id not in active_ids
                 )
-                del state.quota_wait[pid]
+                state.quota.remove(pid)
                 wait = None
                 record_event(
                     {
@@ -857,7 +820,7 @@ def _apply_quota_waits(
                     }
                 )
             if ignored:
-                state.ignored_failed_turns[pid] = sorted(ignored)
+                state.quota.set_answered(pid, sorted(ignored))
 
         if wait is None:
             # Ignore stale failures at entry. For projects without a saved
@@ -909,12 +872,6 @@ def _apply_quota_waits(
                     source_turn_id=source_turn.id,
                     resume_at=stop.resume_at if kind is ProviderStopKind.QUOTA_WITH_TIME else None,
                     next_check=entry_next_check(kind, since, captured_at),
-                    tz_label=(
-                        QUOTA_TEXT_TZ_LABEL
-                        if kind is ProviderStopKind.QUOTA_WITH_TIME
-                        else NO_HOUR_LABEL
-                    ),
-                    error_excerpt=(source_turn.error or "")[:200],
                     notice_pending=True,
                     kind=kind,
                     provider=provider,
@@ -924,9 +881,8 @@ def _apply_quota_waits(
                     wait.resume_source = resume_source
                     # A first hour already spent means this tick is the first touch.
                     wait.next_check = max(wait.resume_at, captured_at)
-                state.quota_wait[pid] = wait
-                state.unanswered_streak[pid] = 0
-                state.last_alert_check.pop(pid, None)
+                state.quota.put(pid, wait)
+                state.attention.reset(pid)
 
             new_ids = [turn.id for _, _, turn in active if turn.id not in wait.seen_turn_ids]
             wait.seen_turn_ids.extend(new_ids)
@@ -946,7 +902,6 @@ def _apply_quota_waits(
                     )
                 wait.resume_at = None
                 wait.resume_source = None
-                wait.tz_label = NO_HOUR_LABEL
                 wait.next_check = entry_next_check(stop.kind, captured_at, captured_at)
                 if stop.kind is ProviderStopKind.BALANCE:
                     wait.notice_pending = True
@@ -973,7 +928,6 @@ def _apply_quota_waits(
                 adopted_hour = True
                 wait.resume_source = resume_source
                 wait.resume_at = stop.resume_at
-                wait.tz_label = QUOTA_TEXT_TZ_LABEL
                 if stop.resume_at >= captured_at or wait.probe_seq == 0:
                     wait.next_check = max(stop.resume_at, captured_at)
             if entered or new_ids or adopted_hour or kind_changed:
@@ -991,7 +945,11 @@ def _apply_quota_waits(
                             format_utc_timestamp(wait.resume_at)
                             if wait.resume_at is not None else None
                         ),
-                        "tz": wait.tz_label,
+                        "tz": (
+                            QUOTA_TEXT_TZ_LABEL
+                            if wait.resume_at is not None
+                            else NO_HOUR_LABEL
+                        ),
                     }
                 )
 
@@ -1042,7 +1000,7 @@ def _apply_quota_waits(
 
 
 def _finalize_quota_backs(
-    state: TimbreState,
+    state: Ledger,
     record_event: Callable[[dict[str, Any]], None],
     captured_str: str,
     *,
@@ -1055,11 +1013,11 @@ def _finalize_quota_backs(
     incident sent eight Telegram notices on 2026-11-24.
     """
     captured_at = parse_utc_timestamp(captured_str)
-    for pid, wait in list(state.quota_wait.items()):
+    for pid, wait in state.quota.items():
         if only_projects is not None and pid not in only_projects:
             continue
         key = _quota_probe_key(pid, wait)
-        if state.sent_keys.get(key, {}).get("status") != "sent":
+        if not state.marks.delivered(key):
             continue
         wait.probe_seq += 1
         wait.next_check = next_check_after_probe(wait.kind, captured_at, wait.resume_at)
@@ -1173,7 +1131,7 @@ def _merge_last_foto(
 
 def _retry_pending_david_alerts(
     *,
-    state: TimbreState,
+    state: Ledger,
     state_path: Path,
     notifier: Notifier,
     now_dt: datetime,
@@ -1186,13 +1144,13 @@ def _retry_pending_david_alerts(
     silenced_pids: frozenset[str] = frozenset(),
 ) -> bool:
     """Retry queued David alerts, optionally split by kind and quota-blocked project."""
-    if config.dry_run or not state.pending_david_alerts:
+    if config.dry_run or not state.alerts:
         return False
-    remaining: list[dict[str, Any]] = []
+    remaining: list[QueuedAlert] = []
     changed = False
-    for item in state.pending_david_alerts:
-        item_pid = item.get("project_id")
-        kind = item.get("kind")
+    for item in state.alerts.entries():
+        item_pid = item.project_id
+        kind = item.kind
         if (
             config.only_projects is not None
             and isinstance(item_pid, str)
@@ -1211,8 +1169,8 @@ def _retry_pending_david_alerts(
         ):
             remaining.append(item)
             continue
-        fk = str(item.get("fact_key", ""))
-        text = str(item.get("text", ""))
+        fk = item.fact_key
+        text = item.text
         if not fk or not text:
             changed = True
             continue
@@ -1242,14 +1200,9 @@ def _retry_pending_david_alerts(
             continue
         res = notifier(text)
         if res.ok:
-            state.sent_keys[fk] = {
-                "status": "sent",
-                "updated_at": format_utc_timestamp(now_dt),
-                "target": "david",
-                "kind": kind or "retry",
-            }
-            if kind in ("waiting_input_activity", "unknown_activity"):
-                state.notified_nonstandard[fk] = format_utc_timestamp(now_dt)
+            state.record_david_alert(
+                fk, kind=kind or "retry", at=now_dt, sticky=item.sticky
+            )
             changed = True
             record_event(
                 {
@@ -1271,7 +1224,7 @@ def _retry_pending_david_alerts(
                 }
             )
     if changed:
-        state.pending_david_alerts = remaining
+        state.alerts.replace(remaining)
         state.save(state_path)
     return changed
 
@@ -1311,7 +1264,7 @@ def _f1_baseline_for(
 
 
 def _f1_baselines(
-    state: TimbreState,
+    state: Ledger,
     sessions: Sequence[SessionSnapshot],
 ) -> dict[str, datetime]:
     """Measure F1 from before the F9 wake while the wake is all that moved the coordinator.
@@ -1322,22 +1275,24 @@ def _f1_baselines(
     the first one after the notice; that wake turn is pinned in the F9 record.
     """
     baselines: dict[str, datetime] = {}
+    marks = state.marks
     for session in sessions:
         if session.role != "worker":
             continue
-        entry = state.sent_keys.get(timbre_keys.f9(session.project_id, session.id), {})
-        found = entry.get("f1_baseline")
-        if entry.get("status") != "sent" or not isinstance(found, dict):
+        key = timbre_keys.f9(session.project_id, session.id)
+        mark = marks.get(key)
+        found = marks.f1_baseline(key)
+        if mark is None or mark.status != "sent" or not isinstance(found, dict):
             continue
         if found.get("idle_at") != format_utc_timestamp(session.last_activity_at):
             continue
         orch = _find_live_orchestrator(sessions, session.project_id)
-        if orch is not None and orch.id != entry.get("orch_id"):
-            entry.pop("f1_baseline", None)
-        if orch is None or orch.id != entry.get("orch_id"):
+        if orch is not None and orch.id != mark.orch_id:
+            marks.drop_f1_baseline(key)
+        if orch is None or orch.id != mark.orch_id:
             continue
         try:
-            sent_at = parse_utc_timestamp(str(entry.get("updated_at")))
+            sent_at = parse_utc_timestamp(str(mark.updated_at))
             orch_last_at = parse_utc_timestamp(str(found.get("orch_last_at")))
         except ValueError:
             continue
@@ -1354,9 +1309,9 @@ def _f1_baselines(
             }
         )
         if turns_after and "wake_turn_id" not in found:
-            found["wake_turn_id"] = turns_after[0][1]
+            marks.pin_wake_turn(key, turns_after[0][1])
         if any(turn_id != found.get("wake_turn_id") for _, turn_id in turns_after):
-            entry.pop("f1_baseline", None)
+            marks.drop_f1_baseline(key)
             continue
         baselines[session.id] = orch_last_at
     return baselines
@@ -1365,7 +1320,7 @@ def _f1_baselines(
 def _unannounced_workers(
     prev_foto: Foto | None,
     curr_foto: Foto,
-    state: TimbreState,
+    state: Ledger,
 ) -> frozenset[str]:
     """Live workers new since the previous Foto whose F9 has not gone out.
 
@@ -1381,16 +1336,15 @@ def _unannounced_workers(
         if session.role == "worker"
         and not session.is_terminated
         and session.id not in known
-        and state.sent_keys.get(timbre_keys.f9(session.project_id, session.id), {}).get("status")
-        != "sent"
+        and not state.marks.delivered(timbre_keys.f9(session.project_id, session.id))
     )
 
 
-def _is_covered_idle(state: TimbreState, hecho: Hecho) -> bool:
+def _is_covered_idle(state: Ledger, hecho: Hecho) -> bool:
     """Return True when a delivered cut already spoke for this idle spell."""
     if hecho.kind != "F1_worker_idle" or not hecho.session_id:
         return False
-    covered = state.covered_idle.get(hecho.session_id)
+    covered = state.covered_spell(hecho.session_id)
     if not covered:
         return False
     return hecho.fact_key == timbre_keys.f1(hecho.project_id, hecho.session_id, covered)
@@ -1399,7 +1353,7 @@ def _is_covered_idle(state: TimbreState, hecho: Hecho) -> bool:
 def _remember_cuts(
     hechos: Sequence[Hecho],
     *,
-    state: TimbreState,
+    state: Ledger,
     sessions: Sequence[SessionSnapshot],
     captured_at: datetime,
     config: TickConfig,
@@ -1418,18 +1372,21 @@ def _remember_cuts(
         if hecho.kind != "F7_turn_cut":
             continue
         seen_keys.add(hecho.fact_key)
-        if hecho.fact_key in state.pending_cuts:
+        if state.pending_cut(hecho.fact_key) is not None:
             continue
-        state.pending_cuts[hecho.fact_key] = {
-            "project_id": hecho.project_id,
-            "orchestrator_id": hecho.orchestrator_id,
-            "session_id": hecho.session_id,
-            "summary": hecho.summary,
-            "detected_at": format_utc_timestamp(hecho.detected_at),
-            "cut_at": format_utc_timestamp(
-                hecho.event_at if hecho.event_at is not None else hecho.detected_at
-            ),
-        }
+        state.remember_cut(
+            hecho.fact_key,
+            {
+                "project_id": hecho.project_id,
+                "orchestrator_id": hecho.orchestrator_id,
+                "session_id": hecho.session_id,
+                "summary": hecho.summary,
+                "detected_at": format_utc_timestamp(hecho.detected_at),
+                "cut_at": format_utc_timestamp(
+                    hecho.event_at if hecho.event_at is not None else hecho.detected_at
+                ),
+            },
+        )
         record_event(
             {
                 "ts": captured_str,
@@ -1441,9 +1398,9 @@ def _remember_cuts(
         )
 
     replayed: list[Hecho] = []
-    for key, entry in list(state.pending_cuts.items()):
-        if state.sent_keys.get(key, {}).get("status") == "sent":
-            del state.pending_cuts[key]
+    for key, entry in state.cuts_items():
+        if state.marks.delivered(key):
+            state.drop_cut(key)
             continue
         if key in seen_keys:
             continue
@@ -1451,16 +1408,16 @@ def _remember_cuts(
         summary = entry.get("summary")
         observed_raw = entry.get("detected_at")
         if not isinstance(pid, str) or not isinstance(summary, str):
-            del state.pending_cuts[key]
+            state.drop_cut(key)
             continue
         cut_raw = entry.get("cut_at", observed_raw)
         try:
             cut_at = parse_utc_timestamp(str(cut_raw))
         except ValueError:
-            del state.pending_cuts[key]
+            state.drop_cut(key)
             continue
         if (captured_at - cut_at).total_seconds() > config.cut_fresh_seconds:
-            del state.pending_cuts[key]
+            state.drop_cut(key)
             record_event(
                 {
                     "ts": captured_str,
@@ -1549,7 +1506,7 @@ def _gap_drift_text(gap: ReadGap, machine: str, ao_version: str) -> str:
 
 def _alert_read_gaps(
     *,
-    state: TimbreState,
+    state: Ledger,
     state_path: Path,
     notifier: Notifier,
     foto: Foto,
@@ -1576,11 +1533,10 @@ def _alert_read_gaps(
         }
         if gap.fault == "contract":
             drift_key = timbre_keys.drift(foto.machine, foto.ao_version, gap.command)
-            prior = state.sent_keys.get(drift_key)
             notified = False
             if not (
                 drift_key in announced
-                or (prior and prior.get("status") == "sent")
+                or state.marks.delivered(drift_key)
                 or _has_pending_alert(state, drift_key)
             ):
                 text = _gap_drift_text(gap, foto.machine, foto.ao_version)
@@ -1625,7 +1581,7 @@ def _unreadable_text(project_id: str, gap: ReadGap, since: datetime, machine: st
 
 def _alert_unreadable_projects(
     *,
-    state: TimbreState,
+    state: Ledger,
     state_path: Path,
     notifier: Notifier,
     foto: Foto,
@@ -1647,9 +1603,9 @@ def _alert_unreadable_projects(
         return config.only_projects is None or pid in config.only_projects
 
     if not config.dry_run:
-        for pid in list(state.unreadable_since):
+        for pid in state.unreadable_projects():
             if pid not in unread and in_scope(pid):
-                del state.unreadable_since[pid]
+                state.clear_unreadable(pid)
 
     first_gap: dict[str, ReadGap] = {}
     for gap in foto.gaps:
@@ -1660,7 +1616,7 @@ def _alert_unreadable_projects(
     for pid in sorted(unread):
         if not in_scope(pid):
             continue
-        since_raw = state.unreadable_since.get(pid)
+        since_raw = state.unreadable_at(pid)
         try:
             since = parse_utc_timestamp(since_raw) if since_raw else None
         except ValueError:
@@ -1668,12 +1624,11 @@ def _alert_unreadable_projects(
         if since is None:
             since = foto.captured_at
             if not config.dry_run:
-                state.unreadable_since[pid] = ts
+                state.note_unreadable(pid, foto.captured_at)
         if (foto.captured_at - since).total_seconds() < UNREADABLE_ALERT_SECONDS:
             continue
         key = timbre_keys.unreadable(foto.machine, pid, since)
-        prior = state.sent_keys.get(key)
-        if (prior and prior.get("status") == "sent") or _has_pending_alert(state, key):
+        if state.marks.delivered(key) or _has_pending_alert(state, key):
             continue
         if silence.is_silenced(pid):
             record_event(
@@ -1714,7 +1669,7 @@ def run_tick(
     *,
     state_dir: Path,
     machine: str | None = None,
-    runner: CommandRunner = run_subprocess,
+    runner: CommandRunner | None = None,
     notifier: Notifier | None = None,
     ao_bin: str | None = None,
     gh_bin: str | None = None,
@@ -1761,7 +1716,7 @@ def run_tick(
 
         corrupt_marker_path = state_dir / ".state_corruption_notified.json"
         try:
-            state = TimbreState.load(state_path)
+            state = Ledger.load(state_path)
             silence = SilenceStore.load(silence_path)
         except StateCorruptionError as exc:
             friendly_machine = _friendly_machine_name(resolved_machine)
@@ -1816,6 +1771,15 @@ def run_tick(
             except OSError:
                 pass
 
+        if state.source_version > 1:
+            record_event(
+                {
+                    "ts": format_utc_timestamp(now_dt),
+                    "event": "state_version_ahead",
+                    "version": state.source_version,
+                }
+            )
+
         prev_foto = load_last_foto(last_foto_path)
 
         # 1. Retry David alerts that do not depend on the current quota state.
@@ -1862,7 +1826,6 @@ def run_tick(
             # Every contract error that stops the read comes from a global command,
             # whose template is the command itself: the key is the one it always was.
             drift_key = timbre_keys.drift(resolved_machine, outcome.ao_version, outcome.command)
-            prior = state.sent_keys.get(drift_key)
             notified = False
             friendly_machine = _friendly_machine_name(resolved_machine)
             alert_text = (
@@ -1875,7 +1838,7 @@ def run_tick(
                 "No hace falta que hagas nada si pasa una sola vez; si se repite, revisa la versión "
                 f"de Agent Orchestrator en {friendly_machine}."
             )
-            if not (prior and prior.get("status") == "sent"):
+            if not state.marks.delivered(drift_key):
                 if config.dry_run:
                     record_event(
                         {
@@ -1887,7 +1850,7 @@ def run_tick(
                         }
                     )
                 elif not _has_pending_alert(state, drift_key):
-                    state.cleanup(now_dt)
+                    state.prune(now_dt)
                     res = _send_or_queue_david(
                         state=state,
                         state_path=state_path,
@@ -1925,7 +1888,7 @@ def run_tick(
         curr_foto = outcome.foto
         captured_at = curr_foto.captured_at
         captured_str = format_utc_timestamp(captured_at)
-        state.cleanup(captured_at)
+        state.prune(captured_at)
 
         _alert_read_gaps(
             state=state,
@@ -2035,7 +1998,7 @@ def run_tick(
         )
 
         # 4. Wake confirmation: only a turn that started after the notice and completed
-        for pid, rec in list(state.last_alert_check.items()):
+        for pid, rec in state.attention.checks():
             if config.only_projects is not None and pid not in config.only_projects:
                 continue
             if pid in blocked_pids:
@@ -2045,14 +2008,11 @@ def run_tick(
             orch = _find_live_orchestrator(
                 curr_foto.sessions,
                 pid,
-                preferred_id=rec.get("orch_id") if isinstance(rec.get("orch_id"), str) else None,
+                preferred_id=rec.orch_id,
             )
-            if orch is None:
+            if orch is None or rec.sent_at is None:
                 continue
-            try:
-                sent_at = parse_utc_timestamp(str(rec["sent_at"]))
-            except (KeyError, ValueError):
-                continue
+            sent_at = rec.sent_at
             turn = orch.last_turn
             if turn is None or turn.started_at < sent_at:
                 continue
@@ -2060,22 +2020,21 @@ def run_tick(
                 finished_at = turn.completed_at or orch.last_activity_at
                 wake_latency_s = int((finished_at - sent_at).total_seconds())
                 if not config.dry_run:
-                    state.unanswered_streak[pid] = 0
-                    del state.last_alert_check[pid]
+                    state.attention.confirmed(pid)
                 record_event(
                     {
                         "ts": captured_str,
                         "event": "wake_confirmed",
                         "project_id": pid,
                         "orch_id": orch.id,
-                        "fact_key": rec.get("fact_key"),
+                        "fact_key": rec.fact_key,
                         "turn_id": turn.id,
                         "wake_latency_s": wake_latency_s,
                     }
                 )
             elif turn.state == "failed":
                 if not config.dry_run:
-                    del state.last_alert_check[pid]
+                    state.attention.forget(pid)
                 record_event(
                     {
                         "ts": captured_str,
@@ -2086,7 +2045,7 @@ def run_tick(
                         ),
                         "project_id": pid,
                         "orch_id": orch.id,
-                        "fact_key": rec.get("fact_key"),
+                        "fact_key": rec.fact_key,
                         "turn_id": turn.id,
                         "detail": (turn.error or "")[:200],
                     }
@@ -2205,13 +2164,12 @@ def run_tick(
                     }
                 )
                 continue
-            prior = state.sent_keys.get(hecho.fact_key)
-            if prior and prior.get("status") == "sent":
+            prior = state.marks.get(hecho.fact_key)
+            if prior is not None and prior.status == "sent":
                 continue
-            if prior and prior.get("status") == "pending_send":
-                recovery_cids[hecho.fact_key] = str(
-                    prior.get("client_message_id")
-                    or fact_client_message_id(hecho.fact_key)
+            if prior is not None and prior.status == "pending_send":
+                recovery_cids[hecho.fact_key] = (
+                    prior.client_message_id or fact_client_message_id(hecho.fact_key)
                 )
             pending_hechos.append(hecho)
 
@@ -2340,69 +2298,6 @@ def run_tick(
                 deferred_ci_prs.update(notice_ci_prs)
                 continue
 
-            cutoff = captured_at - timedelta(minutes=60)
-            recent = [
-                raw
-                for raw in state.hourly_sends.get(pid, [])
-                if _safe_ts_after(raw, cutoff)
-            ]
-            state.hourly_sends[pid] = recent
-            if config.rate_cap_per_hour > 0 and len(recent) >= config.rate_cap_per_hour:
-                reason = f"rate_cap_{config.rate_cap_per_hour}_per_hour"
-                friendly_machine = _friendly_machine_name(curr_foto.machine)
-                esc_text = (
-                    f"Timbre en {friendly_machine}, proyecto {pid}.\n"
-                    f"Se alcanzaron {len(recent)} de {config.rate_cap_per_hour} avisos en 60 minutos. "
-                    f"Pausé los envíos y se reanudan solos cuando pase la hora. No necesitas hacer nada."
-                )
-                if config.dry_run:
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "dry_run_rate_limited",
-                            "project_id": pid,
-                            "orch_id": orch.id,
-                            "kind": kind_label,
-                            "fact_key": notice_key,
-                            "reason": reason,
-                        }
-                    )
-                    continue
-
-                window_anchor = min(recent)
-                cap_key = f"rate_cap:{pid}:{window_anchor}"
-                prior_cap = state.sent_keys.get(cap_key)
-                notified = False
-                if not (prior_cap and prior_cap.get("status") == "sent") and not _has_pending_alert(
-                    state, cap_key
-                ):
-                    notify_res = _send_or_queue_david(
-                        state=state,
-                        state_path=state_path,
-                        notifier=active_notifier,
-                        fact_key=cap_key,
-                        text=esc_text,
-                        now_dt=captured_at,
-                        kind="rate_limited",
-                        project_id=pid,
-                    )
-                    notified = notify_res.ok
-
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "rate_limited",
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "kind": kind_label,
-                        "fact_key": notice_key,
-                        "reason": reason,
-                        "notified": notified,
-                    }
-                )
-                deferred_ci_prs.update(notice_ci_prs)
-                continue
-
             keys = tuple(hecho.fact_key for hecho in notice.facts)
             keys += tuple(
                 key
@@ -2412,9 +2307,7 @@ def run_tick(
             )
             if recovery_cid is not None:
                 cid = recovery_cid
-                covered = tuple(
-                    state.sent_keys.get(keys[0], {}).get("covered") or keys
-                )
+                covered = state.marks.covered(keys[0], keys)
                 argv = guard.build_ao_send_argv(
                     resolved_ao,
                     orch.id,
@@ -2437,32 +2330,23 @@ def run_tick(
                     )
                     continue
 
-                recorded = state.sent_keys.get(keys[0], {}).get("covered_idle")
+                recorded = state.marks.covered_spell(keys[0])
                 res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
                 if res.returncode == 0:
-                    for key in covered:
-                        baseline_found = state.sent_keys.get(key, {}).get("f1_baseline")
-                        state.sent_keys[key] = {
-                            "status": "sent",
-                            "updated_at": captured_str,
-                            "client_message_id": cid,
-                            "orch_id": orch.id,
-                        }
-                        if baseline_found is not None:
-                            state.sent_keys[key]["f1_baseline"] = baseline_found
-                    if isinstance(recorded, Mapping):
-                        for session_id, spell_at in recorded.items():
-                            if isinstance(session_id, str) and isinstance(spell_at, str):
-                                state.covered_idle[session_id] = spell_at
-                    state.hourly_sends.setdefault(pid, []).append(captured_str)
-                    state.last_alert_check[pid] = {
-                        "orch_last_at": format_utc_timestamp(orch.last_activity_at),
-                        "fact_key": notice_key,
-                        "sent_at": captured_str,
-                        "orch_id": orch.id,
-                    }
-                    if pid not in streak_incremented_this_tick and notice.counts_toward_streak:
-                        state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
+                    state.marks.confirm(
+                        covered, cid=cid, orch_id=orch.id, at=captured_at
+                    )
+                    state.cover_spells(recorded)
+                    counts = (
+                        notice.counts_toward_streak
+                        and pid not in streak_incremented_this_tick
+                    )
+                    state.attention.note_sent(
+                        pid,
+                        WakeCheck(orch_id=orch.id, fact_key=notice_key, sent_at=captured_at),
+                        counts=counts,
+                    )
+                    if counts:
                         streak_incremented_this_tick.add(pid)
                     state.save(state_path)
                     record_event(
@@ -2492,20 +2376,9 @@ def run_tick(
                         "detail": detail.splitlines()[0],
                     }
                 )
-                failures = (
-                    max(
-                        int(state.sent_keys.get(key, {}).get("recover_failures", 0))
-                        for key in keys
-                    )
-                    + 1
-                )
-                for key in keys:
-                    entry = state.sent_keys.get(key)
-                    if entry is not None:
-                        entry["recover_failures"] = failures
+                failures = state.marks.bump_recover_failures(keys)
                 if _is_cid_not_found(res) or failures >= 2:
-                    for key in keys:
-                        state.sent_keys.pop(key, None)
+                    state.marks.forget(keys)
                     state.save(state_path)
                 else:
                     state.save(state_path)
@@ -2515,11 +2388,11 @@ def run_tick(
             if (
                 pid not in streak_incremented_this_tick
                 and notice.counts_toward_streak
-                and state.unanswered_streak.get(pid, 0) >= config.max_unanswered_alerts
+                and state.attention.streak(pid) >= config.max_unanswered_alerts
             ):
                 reason = "orch_unresponsive_2_alerts"
                 friendly_machine = _friendly_machine_name(curr_foto.machine)
-                streak_count = state.unanswered_streak.get(pid, 0)
+                streak_count = state.attention.streak(pid)
                 esc_text = (
                     f"Timbre en {friendly_machine}, proyecto {pid}.\n"
                     f"El coordinador no respondió después de {streak_count} avisos seguidos. "
@@ -2593,40 +2466,31 @@ def run_tick(
             # Write-ahead pending_send before invoking `ao send`
             spell = _idle_spell_for(notice, sessions_by_id)
             baseline = _f1_baseline_for(notice, sessions_by_id, orch)
-            for key in keys:
-                state.sent_keys[key] = {
-                    "status": "pending_send",
-                    "updated_at": captured_str,
-                    "client_message_id": cid,
-                    "orch_id": orch.id,
-                    "covered": list(keys),
-                    "covered_idle": spell,
-                }
-                if key in baseline:
-                    state.sent_keys[key]["f1_baseline"] = baseline[key]
+            state.marks.begin(
+                keys,
+                cid=cid,
+                orch_id=orch.id,
+                at=captured_at,
+                covered=keys,
+                covered_idle=spell,
+                baselines=baseline,
+            )
             state.save(state_path)
 
             res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
             if res.returncode == 0:
-                for key in keys:
-                    state.sent_keys[key] = {
-                        "status": "sent",
-                        "updated_at": captured_str,
-                        "client_message_id": cid,
-                        "orch_id": orch.id,
-                    }
-                    if key in baseline:
-                        state.sent_keys[key]["f1_baseline"] = baseline[key]
-                state.covered_idle.update(spell)
-                state.hourly_sends.setdefault(pid, []).append(captured_str)
-                state.last_alert_check[pid] = {
-                    "orch_last_at": format_utc_timestamp(orch.last_activity_at),
-                    "fact_key": notice_key,
-                    "sent_at": captured_str,
-                    "orch_id": orch.id,
-                }
-                if pid not in streak_incremented_this_tick and notice.counts_toward_streak:
-                    state.unanswered_streak[pid] = state.unanswered_streak.get(pid, 0) + 1
+                state.marks.confirm(keys, cid=cid, orch_id=orch.id, at=captured_at)
+                state.cover_spells(spell)
+                counts = (
+                    notice.counts_toward_streak
+                    and pid not in streak_incremented_this_tick
+                )
+                state.attention.note_sent(
+                    pid,
+                    WakeCheck(orch_id=orch.id, fact_key=notice_key, sent_at=captured_at),
+                    counts=counts,
+                )
+                if counts:
                     streak_incremented_this_tick.add(pid)
                 state.save(state_path)
                 record_event(
@@ -2668,7 +2532,7 @@ def run_tick(
                 curr_foto,
                 only_projects=config.only_projects,
                 deferred_ci_prs=deferred_ci_prs,
-                failed_gh_repos=_extract_failed_gh_repos(curr_foto),
+                failed_gh_repos={repo.lower() for repo in curr_foto.failed_gh_repos},
                 paused_project_ids=frozenset(blocked_pids),
                 unannounced_worker_ids=_unannounced_workers(prev_foto, curr_foto, state),
             )
@@ -2683,10 +2547,3 @@ def run_tick(
             ao_version=curr_foto.ao_version,
             code_commit=commit,
         )
-
-
-def _safe_ts_after(raw: str, cutoff: datetime) -> bool:
-    try:
-        return parse_utc_timestamp(raw) > cutoff
-    except ValueError:
-        return False

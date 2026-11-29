@@ -22,7 +22,7 @@ import unittest
 import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
-AGENTS_MD_ENFORCED = False
+AGENTS_MD_ENFORCED = True
 SIZE_LIMITS_ENFORCED = False
 MAX_LINES = 1000
 # Files above MAX_LINES when the list was written (2026-11-29), with their size then.

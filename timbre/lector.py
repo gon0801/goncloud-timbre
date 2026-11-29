@@ -35,7 +35,6 @@ from timbre.guard import (
     CommandRunner,
     is_valid_github_repo,
     run_guarded,
-    run_subprocess,
 )
 
 from timbre.models import (
@@ -1098,7 +1097,7 @@ def _read_transcript(
 def read_foto(
     *,
     machine: str | None = None,
-    runner: CommandRunner = run_subprocess,
+    runner: CommandRunner | None = None,
     ao_bin: str | None = None,
     gh_bin: str | None = None,
     repo_cache_path: Path | str | None = None,

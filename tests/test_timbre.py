@@ -39,17 +39,32 @@ from timbre.dispatch import (
 )
 from timbre.lector import CmdResult
 from timbre.models import Hecho, SessionSnapshot, format_utc_timestamp, parse_utc_timestamp
+from timbre.ledger import Ledger, QueuedAlert, WakeCheck
 from timbre.state import (
     PidLock,
     QuotaWait,
     SilenceStore,
-    TimbreState,
+    atomic_write_json,
     default_state_dir,
 )
 
 
 def _utc(year: int, month: int, day: int, hour: int, minute: int, second: int = 0) -> datetime:
     return datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
+
+
+def _seed_state(state_dir: Path, **fields: Any) -> None:
+    """Write a v1 `state.json` directly: the tests seed the file, not the ledger."""
+    payload: dict[str, Any] = {"version": 1}
+    for key, value in fields.items():
+        if key == "quota_wait" and isinstance(value, dict):
+            payload[key] = {
+                pid: wait.to_dict() if isinstance(wait, QuotaWait) else wait
+                for pid, wait in value.items()
+            }
+        else:
+            payload[key] = value
+    atomic_write_json(state_dir / "state.json", payload)
 
 
 def _f1_summary(session: str, idle_seconds: int) -> str:
@@ -775,8 +790,8 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             )
             self.assertEqual(third.status, "ok")
             self.assertEqual(len(later.send_calls), 1)
-            state = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(state.pending_cuts, {})
+            state = Ledger.load(state_dir / "state.json")
+            self.assertEqual(state.pending_cut_keys(), ())
 
     def _window_without_the_cut(self, latest_entry: str = "2026-11-24T01:04:30Z") -> dict[str, Any]:
         return {
@@ -840,8 +855,8 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertEqual(late.status, "ok")
             self.assertEqual(world.send_calls, [])
             self.assertIn("cut_expired", [a["event"] for a in late.actions])
-            state = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(state.pending_cuts, {})
+            state = Ledger.load(state_dir / "state.json")
+            self.assertEqual(state.pending_cut_keys(), ())
 
     def test_a_remembered_cut_goes_to_the_orchestrator_that_is_alive_now(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -957,9 +972,9 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             )
             self.assertEqual(first.status, "ok")
             self.assertEqual(len(world.send_calls), 1)
-            state = TimbreState.load(state_dir / "state.json")
+            state = Ledger.load(state_dir / "state.json")
             self.assertEqual(
-                state.covered_idle[self.session_id], "2026-11-24T01:03:06Z"
+                state.covered_spell(self.session_id), "2026-11-24T01:03:06Z"
             )
 
             # Tick 2: AO no longer shows the cut and the worker still looks idle for
@@ -1059,10 +1074,11 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
             self.assertTrue(message.startswith("[TIMBRE] F1_worker_idle"))
             # It is the same idle spell the cut displaced, now reported on its own.
-            final_state = TimbreState.load(state_dir / "state.json")
-            self.assertIn(
-                f"f1:{self.project_id}:{self.session_id}:2026-11-24T01:15:00Z",
-                final_state.sent_keys,
+            final_state = Ledger.load(state_dir / "state.json")
+            self.assertTrue(
+                final_state.marks.delivered(
+                    f"f1:{self.project_id}:{self.session_id}:2026-11-24T01:15:00Z"
+                )
             )
 
     def test_recovering_a_lost_cut_covers_the_spell_it_was_sent_with(self) -> None:
@@ -1097,11 +1113,11 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 24, 1, 4, 0),
             )
             self.assertEqual(first.status, "ok")
-            state = TimbreState.load(state_dir / "state.json")
+            state = Ledger.load(state_dir / "state.json")
             cut_key = "f7:goncloud-orbit:goncloud-orbit-35:e37336fe-66cb-46b7-b29a-c080e614b326"
-            self.assertEqual(state.sent_keys[cut_key]["status"], "pending_send")
+            self.assertEqual(state.marks.status(cut_key), "pending_send")
             self.assertEqual(
-                state.sent_keys[cut_key]["covered_idle"],
+                state.marks.covered_spell(cut_key),
                 {self.session_id: "2026-11-24T01:03:06Z"},
             )
 
@@ -1136,8 +1152,8 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 24, 1, 6, 0),
             )
             self.assertEqual(second.status, "ok")
-            recovered = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(recovered.covered_idle[self.session_id], "2026-11-24T01:03:06Z")
+            recovered = Ledger.load(state_dir / "state.json")
+            self.assertEqual(recovered.covered_spell(self.session_id), "2026-11-24T01:03:06Z")
 
             # The new spell is still free to sound.
             third = run_tick(
@@ -1189,8 +1205,8 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             )
             self.assertEqual(report.status, "ok")
             self.assertEqual(notifier.messages, [])
-            state = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(state.quota_wait, {})
+            state = Ledger.load(state_dir / "state.json")
+            self.assertTrue(state.quota.is_empty())
             self.assertEqual(world.send_calls, [])
 
 
@@ -1205,9 +1221,9 @@ class TestDispatchFlows(unittest.TestCase):
             saw_pending_on_disk: list[str] = []
 
             def inspect_wal(_cmd: list[str]) -> None:
-                on_disk = TimbreState.load(state_dir / "state.json")
+                on_disk = Ledger.load(state_dir / "state.json")
                 fk = f"f1:proj-a:w-1:{format_utc_timestamp(t_worker)}"
-                saw_pending_on_disk.append(on_disk.sent_keys.get(fk, {}).get("status", ""))
+                saw_pending_on_disk.append(on_disk.marks.status(fk) or "")
 
             world = FakeAoWorld(
                 sessions=[
@@ -1249,9 +1265,9 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertIn(expected_cid, world.send_calls[0])
             self.assertEqual(r1.actions[0]["event"], "sent")
 
-            saved = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(saved.sent_keys[expected_fk]["status"], "sent")
-            self.assertEqual(saved.unanswered_streak["proj-a"], 1)
+            saved = Ledger.load(state_dir / "state.json")
+            self.assertEqual(saved.marks.status(expected_fk), "sent")
+            self.assertEqual(saved.attention.streak("proj-a"), 1)
 
             # Repeat tick with identical state -> must NOT re-send
             t_tick2 = _utc(2026, 11, 22, 10, 6, 0)
@@ -1290,9 +1306,9 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(len(wake_events), 1)
             self.assertEqual(wake_events[0]["wake_latency_s"], 42)
 
-            saved_after = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(saved_after.unanswered_streak["proj-a"], 0)
-            self.assertNotIn("proj-a", saved_after.last_alert_check)
+            saved_after = Ledger.load(state_dir / "state.json")
+            self.assertEqual(saved_after.attention.streak("proj-a"), 0)
+            self.assertFalse(saved_after.attention.waiting("proj-a"))
 
             log_lines = [
                 json.loads(line)
@@ -1311,7 +1327,8 @@ class TestDispatchFlows(unittest.TestCase):
 
             fk = f"f1:proj-a:w-1:{format_utc_timestamp(t_worker)}"
             cid = fact_client_message_id(fk)
-            pre_state = TimbreState(
+            _seed_state(
+                state_dir,
                 sent_keys={
                     fk: {
                         "status": "pending_send",
@@ -1319,9 +1336,8 @@ class TestDispatchFlows(unittest.TestCase):
                         "client_message_id": cid,
                         "orch_id": "orch-a",
                     }
-                }
+                },
             )
-            pre_state.save(state_dir / "state.json")
 
             world = FakeAoWorld(
                 sessions=[
@@ -1361,9 +1377,9 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertNotIn("--message", call)
             self.assertEqual(report.actions[0]["event"], "recovered")
 
-            after = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(after.sent_keys[fk]["status"], "sent")
-            self.assertEqual(after.unanswered_streak["proj-a"], 1)
+            after = Ledger.load(state_dir / "state.json")
+            self.assertEqual(after.marks.status(fk), "sent")
+            self.assertEqual(after.attention.streak("proj-a"), 1)
 
             # Next tick does not call ao send again
             run_tick(
@@ -1413,10 +1429,9 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 0)
             self.assertEqual(r1.actions[0]["event"], "deferred_active")
-            s1 = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(s1.hourly_sends.get("proj-a", []), [])
-            self.assertEqual(s1.unanswered_streak.get("proj-a", 0), 0)
-            self.assertEqual(s1.sent_keys, {})
+            s1 = Ledger.load(state_dir / "state.json")
+            self.assertEqual(s1.attention.streak("proj-a"), 0)
+            self.assertEqual(len(s1.marks), 0)
 
             # Orchestrator becomes idle -> now it sends
             world.sessions[0] = _make_ao_session_json(
@@ -1436,167 +1451,6 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 1)
             self.assertEqual(r2.actions[0]["event"], "sent")
-
-    def test_rate_cap_allows_six_and_pauses_until_rolling_window_clears(self) -> None:
-        self.assertEqual(TickConfig().rate_cap_per_hour, 0)
-        cap_cfg = TickConfig(rate_cap_per_hour=6)
-        with tempfile.TemporaryDirectory() as td:
-            state_dir = Path(td)
-            base = _utc(2026, 11, 22, 10, 0, 0)
-            world = FakeAoWorld()
-            notifier = FakeNotifier()
-
-            # 6 distinct facts within 1 hour, orchestrator wakes between each so streak resets
-            for idx in range(6):
-                t_orch = base + timedelta(minutes=idx * 8)
-                t_worker = t_orch + timedelta(minutes=1)
-                t_tick = t_orch + timedelta(minutes=5)
-                world.sessions = [
-                    _make_ao_session_json(
-                        session_id="orch-a",
-                        project_id="proj-a",
-                        role="orchestrator",
-                        activity="idle",
-                        last_activity_at=t_orch,
-                    ),
-                    _make_ao_session_json(
-                        session_id="w-1",
-                        project_id="proj-a",
-                        role="worker",
-                        activity="idle",
-                        last_activity_at=t_worker,
-                    ),
-                ]
-                rep = run_tick(
-                    state_dir=state_dir,
-                    machine="mac-test",
-                    runner=world,
-                    notifier=notifier,
-                    ao_bin="ao",
-                    config=cap_cfg,
-                    now=lambda t=t_tick: t,
-                )
-                self.assertTrue(any(a["event"] == "sent" for a in rep.actions))
-
-            self.assertEqual(len(world.send_calls), 6)
-            self.assertEqual(len(notifier.messages), 0)
-
-            # 7th distinct fact within the same 60-minute window -> must NOT call ao send
-            t_orch7 = base + timedelta(minutes=48)
-            t_worker7 = t_orch7 + timedelta(minutes=1)
-            t_tick7 = t_orch7 + timedelta(minutes=5)
-            world.sessions = [
-                _make_ao_session_json(
-                    session_id="orch-a",
-                    project_id="proj-a",
-                    role="orchestrator",
-                    activity="idle",
-                    last_activity_at=t_orch7,
-                ),
-                _make_ao_session_json(
-                    session_id="w-1",
-                    project_id="proj-a",
-                    role="worker",
-                    activity="idle",
-                    last_activity_at=t_worker7,
-                ),
-            ]
-            rep7 = run_tick(
-                state_dir=state_dir,
-                machine="mac-test",
-                runner=world,
-                notifier=notifier,
-                ao_bin="ao",
-                config=cap_cfg,
-                now=lambda: t_tick7,
-            )
-            self.assertEqual(len(world.send_calls), 6)
-            self.assertEqual(len(notifier.messages), 1)
-            self.assertIn("6 de 6 avisos", notifier.messages[0])
-            self.assertTrue(
-                any(
-                    a["event"] == "rate_limited" and a["reason"] == "rate_cap_6_per_hour"
-                    for a in rep7.actions
-                )
-            )
-
-            # Must NOT permanently silence the project in silence.json
-            silence = SilenceStore.load(state_dir / "silence.json")
-            self.assertFalse(silence.is_silenced("proj-a"))
-
-            # Another tick inside the same 60-minute window stays throttled without duplicate Telegram
-            rep7_repeat = run_tick(
-                state_dir=state_dir,
-                machine="mac-test",
-                runner=world,
-                notifier=notifier,
-                ao_bin="ao",
-                config=cap_cfg,
-                now=lambda: t_tick7 + timedelta(minutes=1),
-            )
-            self.assertEqual(len(world.send_calls), 6)
-            self.assertEqual(len(notifier.messages), 1)
-            self.assertTrue(any(a["event"] == "rate_limited" for a in rep7_repeat.actions))
-
-            # Once the oldest send ages past 60m, dispatching resumes automatically
-            t_tick_recovered = base + timedelta(minutes=66)
-            rep8 = run_tick(
-                state_dir=state_dir,
-                machine="mac-test",
-                runner=world,
-                notifier=notifier,
-                ao_bin="ao",
-                config=cap_cfg,
-                now=lambda: t_tick_recovered,
-            )
-            self.assertEqual(len(world.send_calls), 7)
-            self.assertTrue(any(a["event"] == "sent" for a in rep8.actions))
-
-    def test_default_has_no_rate_cap(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            state_dir = Path(td)
-            base = _utc(2026, 11, 22, 10, 0, 0)
-            state = TimbreState(
-                hourly_sends={
-                    "proj-a": [format_utc_timestamp(base + timedelta(minutes=i)) for i in range(20)]
-                }
-            )
-            state.save(state_dir / "state.json")
-            world = FakeAoWorld()
-            notifier = FakeNotifier()
-            t_orch = base + timedelta(minutes=20)
-            t_worker = t_orch + timedelta(minutes=1)
-            t_tick = t_orch + timedelta(minutes=5)
-            world.sessions = [
-                _make_ao_session_json(
-                    session_id="orch-a",
-                    project_id="proj-a",
-                    role="orchestrator",
-                    activity="idle",
-                    last_activity_at=t_orch,
-                ),
-                _make_ao_session_json(
-                    session_id="w-21",
-                    project_id="proj-a",
-                    role="worker",
-                    activity="idle",
-                    last_activity_at=t_worker,
-                ),
-            ]
-
-            rep = run_tick(
-                state_dir=state_dir,
-                machine="mac-test",
-                runner=world,
-                notifier=notifier,
-                ao_bin="ao",
-                now=lambda: t_tick,
-            )
-
-            self.assertTrue(any(a["event"] == "sent" for a in rep.actions), rep.actions)
-            self.assertEqual(len(world.send_calls), 1)
-            self.assertEqual(len(notifier.messages), 0)
-            self.assertEqual(len(TimbreState.load(state_dir / "state.json").hourly_sends["proj-a"]), 21)
 
     def test_two_unanswered_alerts_escalates_and_silences_on_third(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1653,9 +1507,7 @@ class TestDispatchFlows(unittest.TestCase):
             state_dir = Path(td)
             t_orch = _utc(2026, 11, 22, 10, 0, 0)
             t_tick = _utc(2026, 11, 22, 10, 10, 0)
-            seeded = TimbreState()
-            seeded.unanswered_streak["proj-a"] = 2
-            seeded.save(state_dir / "state.json")
+            _seed_state(state_dir, unanswered_streak={"proj-a": 2})
             world = FakeAoWorld(
                 sessions=[
                     _make_ao_session_json(
@@ -1764,9 +1616,9 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertIn("F5_stalled_2h", world.send_calls[0][-1])
             self.assertIn("2 h sin avance", world.send_calls[0][-1])
             self.assertEqual(len(notifier.messages), 2)
-            state1 = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(len(state1.pending_david_alerts), 2)
-            kinds_queued = {item["kind"] for item in state1.pending_david_alerts}
+            state1 = Ledger.load(state_dir / "state.json")
+            self.assertEqual(len(state1.alerts), 2)
+            kinds_queued = {item.kind for item in state1.alerts.entries()}
             self.assertEqual(kinds_queued, {"F4_orch_terminated", "F5_stalled_2h"})
 
             # Tick 2: notifier recovers -> retries both pending alerts, marks sent, clears queue
@@ -1783,10 +1635,10 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(len(world.send_calls), 1)
             retry_events = [a for a in r2.actions if a["event"] == "david_retry_sent"]
             self.assertEqual(len(retry_events), 2)
-            state2 = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(state2.pending_david_alerts, [])
-            self.assertEqual(len(state2.sent_keys), 3)
-            self.assertTrue(all(v["status"] == "sent" for v in state2.sent_keys.values()))
+            state2 = Ledger.load(state_dir / "state.json")
+            self.assertEqual(len(state2.alerts), 0)
+            self.assertEqual(len(state2.marks), 3)
+            self.assertTrue(all(mark.status == "sent" for _, mark in state2.marks.items()))
 
             # Tick 3: already sent -> 0 new messages
             sent_so_far = len(notifier.messages)
@@ -1916,13 +1768,13 @@ class TestDispatchFlows(unittest.TestCase):
             silence_path = state_dir / "silence.json"
 
             # Missing files still return empty defaults
-            self.assertEqual(TimbreState.load(state_path), TimbreState())
+            self.assertEqual(Ledger.load(state_path).to_dict(), Ledger().to_dict())
             self.assertEqual(SilenceStore.load(silence_path), SilenceStore())
 
             # Truncated JSON in state.json -> StateCorruptionError
             state_path.write_text("{truncated", encoding="utf-8")
             with self.assertRaises(StateCorruptionError) as ctx_state:
-                TimbreState.load(state_path)
+                Ledger.load(state_path)
             self.assertEqual(ctx_state.exception.path, state_path)
 
             # Trailing-comma JSON in silence.json -> StateCorruptionError
@@ -2191,7 +2043,7 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual([a["event"] for a in r1.actions], ["sent", "sent", "sent"])
             self.assertEqual(notifier.messages, [])
             self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
-            self.assertEqual(TimbreState.load(state_dir / "state.json").unanswered_streak["proj-a"], 1)
+            self.assertEqual(Ledger.load(state_dir / "state.json").attention.streak("proj-a"), 1)
 
             # Tick 2: still no wake, 4th fact -> sent, streak == 2
             world.sessions[1] = _make_ao_session_json(
@@ -2210,7 +2062,7 @@ class TestDispatchFlows(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 22, 10, 6, 0),
             )
             self.assertEqual([a["event"] for a in r2.actions], ["sent"])
-            self.assertEqual(TimbreState.load(state_dir / "state.json").unanswered_streak["proj-a"], 2)
+            self.assertEqual(Ledger.load(state_dir / "state.json").attention.streak("proj-a"), 2)
 
             # Tick 3: still no wake, 5th fact -> escalated_unresponsive and silenced
             world.sessions[2] = _make_ao_session_json(
@@ -2272,9 +2124,9 @@ class TestDispatchFlows(unittest.TestCase):
             buf = io.StringIO()
             rc = main(["silence", "rm", "proj-a", "--state-dir", td], stdout=buf)
             self.assertEqual(rc, EXIT_OK)
-            state_after_rm = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(state_after_rm.unanswered_streak["proj-a"], 0)
-            self.assertNotIn("proj-a", state_after_rm.last_alert_check)
+            state_after_rm = Ledger.load(state_dir / "state.json")
+            self.assertEqual(state_after_rm.attention.streak("proj-a"), 0)
+            self.assertFalse(state_after_rm.attention.waiting("proj-a"))
 
             # Next tick with new fact dispatches ao send without re-silencing
             t_worker4 = t_orch + timedelta(minutes=4)
@@ -2329,17 +2181,17 @@ class TestDispatchFlows(unittest.TestCase):
             t_tick = _utc(2026, 11, 22, 10, 5, 0)
 
             # Seed silenced project with unanswered_streak == 2
-            TimbreState(
+            _seed_state(
+                state_dir,
                 unanswered_streak={"proj-a": 2},
                 last_alert_check={
                     "proj-a": {
-                        "orch_last_at": format_utc_timestamp(t_orch),
                         "fact_key": "f1:proj-a:w-old",
                         "sent_at": format_utc_timestamp(t_orch),
                         "orch_id": "orch-a",
                     }
                 },
-            ).save(state_dir / "state.json")
+            )
             sil = SilenceStore()
             sil.add("proj-a", "orch_unresponsive_2_alerts", t_orch)
             sil.save(state_dir / "silence.json")
@@ -2401,7 +2253,7 @@ class TestDispatchFlows(unittest.TestCase):
                 self.assertEqual(rm_payload["status"], "busy")
                 self.assertTrue(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
                 self.assertEqual(
-                    TimbreState.load(state_dir / "state.json").unanswered_streak["proj-a"], 2
+                    Ledger.load(state_dir / "state.json").attention.streak("proj-a"), 2
                 )
 
                 # silence add must also return busy without mutating silence.json
@@ -2428,9 +2280,9 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(rc_rm_ok, EXIT_OK)
             self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
-            state_after = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(state_after.unanswered_streak["proj-a"], 0)
-            self.assertNotIn("proj-a", state_after.last_alert_check)
+            state_after = Ledger.load(state_dir / "state.json")
+            self.assertEqual(state_after.attention.streak("proj-a"), 0)
+            self.assertFalse(state_after.attention.waiting("proj-a"))
 
             # Next tick dispatches without re-silencing
             rep_next = run_tick(
@@ -2444,7 +2296,7 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual([a["event"] for a in rep_next.actions], ["sent"])
             self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
 
-    def test_exited_orch_deferred_and_recover_only_respects_idle_and_rate_cap(self) -> None:
+    def test_exited_orch_deferred_and_recover_only_respects_idle(self) -> None:
         t_orch = _utc(2026, 11, 22, 10, 0, 0)
         t_worker = _utc(2026, 11, 22, 10, 2, 0)
         t_tick = _utc(2026, 11, 22, 10, 5, 0)
@@ -2487,7 +2339,8 @@ class TestDispatchFlows(unittest.TestCase):
         # 2. pending_send with active orchestrator -> deferred_active, zero sends
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            TimbreState(
+            _seed_state(
+                state_dir,
                 sent_keys={
                     fk: {
                         "status": "pending_send",
@@ -2495,8 +2348,8 @@ class TestDispatchFlows(unittest.TestCase):
                         "client_message_id": cid,
                         "orch_id": "orch-a",
                     }
-                }
-            ).save(state_dir / "state.json")
+                },
+            )
             world = FakeAoWorld(
                 sessions=[
                     _make_ao_session_json(
@@ -2525,57 +2378,6 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual([a["event"] for a in rep.actions], ["deferred_active"])
             self.assertEqual(world.send_calls, [])
-
-        # 3. pending_send with idle orchestrator and 6 sends in last 60m -> escalated_cap
-        with tempfile.TemporaryDirectory() as td:
-            state_dir = Path(td)
-            six_sends = [
-                format_utc_timestamp(t_tick - timedelta(minutes=m))
-                for m in (50, 40, 30, 20, 10, 5)
-            ]
-            TimbreState(
-                sent_keys={
-                    fk: {
-                        "status": "pending_send",
-                        "updated_at": format_utc_timestamp(t_tick - timedelta(minutes=1)),
-                        "client_message_id": cid,
-                        "orch_id": "orch-a",
-                    }
-                },
-                hourly_sends={"proj-a": six_sends},
-            ).save(state_dir / "state.json")
-            world = FakeAoWorld(
-                sessions=[
-                    _make_ao_session_json(
-                        session_id="orch-a",
-                        project_id="proj-a",
-                        role="orchestrator",
-                        activity="idle",
-                        last_activity_at=t_orch,
-                    ),
-                    _make_ao_session_json(
-                        session_id="w-1",
-                        project_id="proj-a",
-                        role="worker",
-                        activity="idle",
-                        last_activity_at=t_worker,
-                    ),
-                ]
-            )
-            notifier = FakeNotifier()
-            rep = run_tick(
-                state_dir=state_dir,
-                machine="mac-test",
-                runner=world,
-                notifier=notifier,
-                ao_bin="ao",
-                config=TickConfig(rate_cap_per_hour=6),
-                now=lambda: t_tick,
-            )
-            self.assertEqual([a["event"] for a in rep.actions], ["rate_limited"])
-            self.assertEqual(world.send_calls, [])
-            self.assertEqual(len(TimbreState.load(state_dir / "state.json").hourly_sends["proj-a"]), 6)
-            self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
 
     def test_pending_send_recovers_from_transient_pre_daemon_failure(self) -> None:
         t_orch = _utc(2026, 11, 22, 10, 0, 0)
@@ -2629,7 +2431,7 @@ class TestDispatchFlows(unittest.TestCase):
                 now=lambda: t_tick1,
             )
             self.assertEqual([a["event"] for a in r1.actions], ["send_error"])
-            self.assertEqual(TimbreState.load(state_dir / "state.json").sent_keys[fk]["status"], "pending_send")
+            self.assertEqual(Ledger.load(state_dir / "state.json").marks.status(fk), "pending_send")
 
             r2 = run_tick(
                 state_dir=state_dir,
@@ -2641,7 +2443,7 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertTrue(delivered_to_daemon)
             self.assertEqual([a["event"] for a in r2.actions], ["recover_error", "sent"])
-            self.assertEqual(TimbreState.load(state_dir / "state.json").sent_keys[fk]["status"], "sent")
+            self.assertEqual(Ledger.load(state_dir / "state.json").marks.status(fk), "sent")
             # Both recover-only and fallback normal send used the exact same deterministic cid
             self.assertIn(cid, world.send_calls[1])
             self.assertIn("--recover-only", world.send_calls[1])
@@ -2651,7 +2453,8 @@ class TestDispatchFlows(unittest.TestCase):
         # Case 2: 2 consecutive non-"not found" recover errors clear pending_send and retry normal send
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            TimbreState(
+            _seed_state(
+                state_dir,
                 sent_keys={
                     fk: {
                         "status": "pending_send",
@@ -2659,8 +2462,8 @@ class TestDispatchFlows(unittest.TestCase):
                         "client_message_id": cid,
                         "orch_id": "orch-a",
                     }
-                }
-            ).save(state_dir / "state.json")
+                },
+            )
             responses2 = [
                 CmdResult(1, "", "temporary rpc timeout"),
                 CmdResult(1, "", "temporary rpc timeout"),
@@ -2695,7 +2498,7 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual([a["event"] for a in ra.actions], ["recover_error"])
             self.assertEqual(
-                TimbreState.load(state_dir / "state.json").sent_keys[fk]["recover_failures"], 1
+                Ledger.load(state_dir / "state.json").marks.get(fk).recover_failures, 1
             )
 
             rb = run_tick(
@@ -2707,7 +2510,7 @@ class TestDispatchFlows(unittest.TestCase):
                 now=lambda: t_tick1 + timedelta(minutes=2),
             )
             self.assertEqual([a["event"] for a in rb.actions], ["recover_error", "sent"])
-            self.assertEqual(TimbreState.load(state_dir / "state.json").sent_keys[fk]["status"], "sent")
+            self.assertEqual(Ledger.load(state_dir / "state.json").marks.status(fk), "sent")
             self.assertIn(cid, world2.send_calls[-1])
             self.assertIn("--message", world2.send_calls[-1])
 
@@ -2933,23 +2736,20 @@ class TestDispatchFlows(unittest.TestCase):
             )
 
             # Seed proj-b pending David retry + last_alert_check + unanswered_streak=1
-            st = TimbreState.load(state_dir / "state.json")
-            st.pending_david_alerts.append(
-                {
-                    "fact_key": "f4:proj-b:old",
-                    "text": "[TIMBRE] pending for proj-b",
-                    "queued_at": format_utc_timestamp(t0),
-                    "kind": "F4_orch_terminated",
-                    "project_id": "proj-b",
-                }
+            st = Ledger.load(state_dir / "state.json")
+            st.alerts.push(
+                QueuedAlert(
+                    fact_key="f4:proj-b:old",
+                    text="[TIMBRE] pending for proj-b",
+                    queued_at=t0,
+                    kind="F4_orch_terminated",
+                    project_id="proj-b",
+                )
             )
-            st.unanswered_streak["proj-b"] = 1
-            st.last_alert_check["proj-b"] = {
-                "orch_last_at": format_utc_timestamp(t0),
-                "fact_key": "f1:proj-b:old",
-                "sent_at": format_utc_timestamp(t0),
-                "orch_id": "orch-b",
-            }
+            st.attention.note_sent(
+                "proj-b",
+                WakeCheck(orch_id="orch-b", fact_key="f1:proj-b:old", sent_at=t0),
+            )
             st.save(state_dir / "state.json")
 
             # Tick 2 with --only-project proj-a while orch-b wakes and proj-b CI finishes
@@ -2977,10 +2777,10 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(r2.actions, ())
             self.assertEqual(notifier_c.messages, [])
-            st_mid = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(len(st_mid.pending_david_alerts), 1)
-            self.assertEqual(st_mid.unanswered_streak["proj-b"], 1)
-            self.assertIn("proj-b", st_mid.last_alert_check)
+            st_mid = Ledger.load(state_dir / "state.json")
+            self.assertEqual(len(st_mid.alerts), 1)
+            self.assertEqual(st_mid.attention.streak("proj-b"), 1)
+            self.assertTrue(st_mid.attention.waiting("proj-b"))
 
             # Tick 3 (unfiltered): proj-b retry sends, wake_confirmed fires, and F2_ci_done dispatches
             r3 = run_tick(
@@ -3493,9 +3293,9 @@ class TestDispatchFlows(unittest.TestCase):
             )
             # The F1 notice reaches nothing the timbre could confirm: key stays pending_send
             tick(world, state_dir, t0 + timedelta(seconds=150))
-            st = TimbreState.load(state_dir / "state.json")
+            st = Ledger.load(state_dir / "state.json")
             f1_key = f"f1:proj-a:w-a:{format_utc_timestamp(t0)}"
-            self.assertEqual(st.sent_keys[f1_key]["status"], "pending_send")
+            self.assertEqual(st.marks.status(f1_key), "pending_send")
 
             # CI finishes in the next tick: the F2 must still reach the coordinator
             world.prs_by_repo[repo] = [
@@ -3515,9 +3315,9 @@ class TestDispatchFlows(unittest.TestCase):
             ]
             self.assertTrue(any("PR #10" in message for message in messages))
             f2_key = f"f2b:proj-a:pr10:{head}:passing"
-            st_after = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(st_after.sent_keys[f1_key]["status"], "sent")
-            self.assertEqual(st_after.sent_keys[f2_key]["status"], "sent")
+            st_after = Ledger.load(state_dir / "state.json")
+            self.assertEqual(st_after.marks.status(f1_key), "sent")
+            self.assertEqual(st_after.marks.status(f2_key), "sent")
 
     def test_a_grouped_notice_lost_in_flight_is_recovered_once(self) -> None:
         t0 = _utc(2026, 11, 22, 10, 0, 0)
@@ -3596,12 +3396,12 @@ class TestDispatchFlows(unittest.TestCase):
             )
             f1_key = f"f1:proj-a:w-a:{format_utc_timestamp(t0)}"
             f2_key = f"f2b:proj-a:pr10:{head}:passing"
-            st = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(st.sent_keys[f1_key]["status"], "pending_send")
-            self.assertEqual(st.sent_keys[f2_key]["status"], "pending_send")
+            st = Ledger.load(state_dir / "state.json")
+            self.assertEqual(st.marks.status(f1_key), "pending_send")
+            self.assertEqual(st.marks.status(f2_key), "pending_send")
             self.assertEqual(
-                st.sent_keys[f1_key]["client_message_id"],
-                st.sent_keys[f2_key]["client_message_id"],
+                st.marks.get(f1_key).client_message_id,
+                st.marks.get(f2_key).client_message_id,
             )
 
             # Next tick recovers that one message: no second message, one hourly slot
@@ -3617,10 +3417,9 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 1)
             self.assertIn("--recover-only", world.send_calls[0])
-            st_after = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(st_after.sent_keys[f1_key]["status"], "sent")
-            self.assertEqual(st_after.sent_keys[f2_key]["status"], "sent")
-            self.assertEqual(len(st_after.hourly_sends["proj-a"]), 1)
+            st_after = Ledger.load(state_dir / "state.json")
+            self.assertEqual(st_after.marks.status(f1_key), "sent")
+            self.assertEqual(st_after.marks.status(f2_key), "sent")
 
     def test_a_recovered_group_covers_the_facts_missing_from_that_tick(self) -> None:
         t0 = _utc(2026, 11, 22, 10, 0, 0)
@@ -3705,10 +3504,9 @@ class TestDispatchFlows(unittest.TestCase):
             tick(world, state_dir, t0 + timedelta(seconds=210))
             f1_key = f"f1:proj-a:w-a:{format_utc_timestamp(t0)}"
             f2_key = f"f2b:proj-a:pr10:{head}:passing"
-            st = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(st.sent_keys[f1_key]["status"], "sent")
-            self.assertEqual(st.sent_keys[f2_key]["status"], "sent")
-            self.assertEqual(len(st.hourly_sends["proj-a"]), 1)
+            st = Ledger.load(state_dir / "state.json")
+            self.assertEqual(st.marks.status(f1_key), "sent")
+            self.assertEqual(st.marks.status(f2_key), "sent")
 
             # The same CI result comes back: it is already covered, so nothing new is sent
             world.prs_by_repo[repo] = [
@@ -3723,9 +3521,6 @@ class TestDispatchFlows(unittest.TestCase):
             world.send_calls.clear()
             tick(world, state_dir, t0 + timedelta(seconds=270))
             self.assertEqual(world.send_calls, [])
-            self.assertEqual(
-                len(TimbreState.load(state_dir / "state.json").hourly_sends["proj-a"]), 1
-            )
 
     def test_a_crowded_notice_splits_instead_of_losing_a_fact(self) -> None:
         t0 = _utc(2026, 11, 22, 10, 0, 0)
@@ -3808,10 +3603,10 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertTrue(all(len(message) <= 400 for message in messages))
             for num in numbers:
                 self.assertTrue(any(f"PR #{num}" in message for message in messages))
-            st = TimbreState.load(state_dir / "state.json")
+            st = Ledger.load(state_dir / "state.json")
             for num in numbers:
                 self.assertEqual(
-                    st.sent_keys[f"f2b:proj-a:pr{num}:{head}:passing"]["status"], "sent"
+                    st.marks.status(f"f2b:proj-a:pr{num}:{head}:passing"), "sent"
                 )
 
     def test_a_replaced_head_that_arrives_done_sounds_on_the_new_head(self) -> None:
@@ -4033,7 +3828,7 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(len(notifier.messages), 2)
 
             # Repair state.json -> tick succeeds and clears dedupe marker
-            TimbreState().save(state_path)
+            _seed_state(state_dir)
             r4 = run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
@@ -4267,14 +4062,14 @@ class TestDispatchFlows(unittest.TestCase):
                     "versión de Agent Orchestrator en Gon-PC."
                 ],
             )
-            state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+            saved = Ledger.load(state_dir / "state.json")
             self.assertEqual(
-                state["sent_keys"][
+                saved.marks.status(
                     "cli_drift:Gon-PC:0.14.0:ao session get <session> --transcript 60 --cap 400 --json"
-                ]["status"],
+                ),
                 "sent",
             )
-            self.assertEqual(state["unreadable_since"], {"proj-a": "2026-11-23T20:30:00Z"})
+            self.assertEqual(saved.unreadable_at("proj-a"), "2026-11-23T20:30:00Z")
 
 
     def test_ci_done_waits_for_a_waiting_orchestrator_and_sounds_on_resume(self) -> None:
@@ -5062,7 +4857,7 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
         )
 
     def wait(self) -> QuotaWait:
-        return TimbreState.load(self.state_dir / "state.json").quota_wait["proj-a"]
+        return Ledger.load(self.state_dir / "state.json").quota.get("proj-a")
 
     def test_quota_closes_on_a_completed_turn_hidden_by_a_later_failure(self) -> None:
         quota = _turn("quota", "failed", self.at(9, 0), self.at(9, 2), QUOTA_ERROR_2411)
@@ -5081,7 +4876,7 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
             [a["turn_id"] for a in report.actions if a["event"] == "quota_wait_exit"],
             ["healthy"],
         )
-        self.assertEqual(TimbreState.load(self.state_dir / "state.json").quota_wait, {})
+        self.assertTrue(Ledger.load(self.state_dir / "state.json").quota.is_empty())
         self.assertTrue(any("F1_worker_idle" in " ".join(call) for call in self.world.send_calls))
         self.assertEqual(len(self.notifier.messages), 1)
 
@@ -5181,9 +4976,9 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
         self.assertEqual(self.wait().next_check, self.at(11, 37, 1))
         self.assertEqual(len(self.world.send_calls), 2)
         self.assertEqual(len(self.notifier.messages), 1)
-        saved = TimbreState.load(self.state_dir / "state.json")
+        saved = Ledger.load(self.state_dir / "state.json")
         self.assertEqual(
-            sorted(key for key in saved.sent_keys if key.startswith("qback:")),
+            sorted(key for key in saved.marks.keys() if key.startswith("qback:")),
             ["qback:proj-a:quota:0", "qback:proj-a:quota:1"],
         )
 
@@ -5203,7 +4998,7 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
         )
         report = self.tick(self.at(9, 5))
         self.assertTrue(any(a["event"] == "quota_wait_exit" for a in report.actions))
-        self.assertEqual(TimbreState.load(self.state_dir / "state.json").quota_wait, {})
+        self.assertTrue(Ledger.load(self.state_dir / "state.json").quota.is_empty())
 
         self.world.sessions.append(orch)
         self.tick(self.at(9, 18))
@@ -5219,8 +5014,8 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
         )
         self.tick(self.at(9, 2))
         self.assertEqual(len(self.notifier.messages), 1)
-        saved = TimbreState.load(self.state_dir / "state.json")
-        self.assertEqual([a["kind"] for a in saved.pending_david_alerts], ["quota_wait"])
+        saved = Ledger.load(self.state_dir / "state.json")
+        self.assertEqual([a.kind for a in saved.alerts.entries()], ["quota_wait"])
 
         self.notifier.ok = True
         self.tick(self.at(9, 17))
@@ -5233,11 +5028,12 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
         self.assertEqual(len(self.notifier.messages), 2)  # One failed attempt, one delivery.
         self.assertEqual(len(self.world.send_calls), 1)
         self.assertIn("Q_quota_back", " ".join(self.world.send_calls[0]))
-        self.assertEqual(TimbreState.load(self.state_dir / "state.json").pending_david_alerts, [])
+        self.assertFalse(Ledger.load(self.state_dir / "state.json").alerts)
 
     def test_first_readable_hour_already_expired_triggers_the_first_probe(self) -> None:
         failed_at = self.at(11, 3)
-        TimbreState(
+        _seed_state(
+            self.state_dir,
             quota_wait={
                 "proj-a": QuotaWait(
                     since=failed_at,
@@ -5245,11 +5041,9 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
                     source_turn_id="quota",
                     resume_at=None,
                     next_check=self.at(11, 18),
-                    tz_label="sin hora",
-                    error_excerpt="Usage limit reached",
                 )
-            }
-        ).save(self.state_dir / "state.json")
+            },
+        )
         self.worker(
             "worker-a",
             _turn("quota", "failed", self.at(11, 2), failed_at, QUOTA_ERROR_2411),
@@ -5328,10 +5122,10 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             )
             self.assertFalse(any(a["event"] == "wake_confirmed" for a in r2.actions))
             self.assertTrue(any(a["event"] == "wake_failed" for a in r2.actions))
-            saved = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(saved.unanswered_streak["proj-a"], 1)
-            self.assertNotIn("proj-a", saved.last_alert_check)
-            self.assertEqual(saved.quota_wait, {})
+            saved = Ledger.load(state_dir / "state.json")
+            self.assertEqual(saved.attention.streak("proj-a"), 1)
+            self.assertFalse(saved.attention.waiting("proj-a"))
+            self.assertTrue(saved.quota.is_empty())
 
     def test_quota_wait_holds_project_then_one_quota_back_notice(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -5380,8 +5174,8 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(len(notifier.messages), 1)
             self.assertIn("Se acabó la cuota", notifier.messages[0])
             self.assertIn("05:28", notifier.messages[0])
-            saved = TimbreState.load(state_dir / "state.json")
-            wait = saved.quota_wait["goncloud-orbit"]
+            saved = Ledger.load(state_dir / "state.json")
+            wait = saved.quota.get("goncloud-orbit")
             self.assertEqual(
                 wait.resume_at, _utc(2026, 11, 23, 12, 28, 24)
             )
@@ -5419,12 +5213,12 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertIn("turno fallido", message)
             self.assertIn("reanúdalos con ao send", message)
             self.assertEqual(len(notifier.messages), 1)
-            saved_after = TimbreState.load(state_dir / "state.json")
+            saved_after = Ledger.load(state_dir / "state.json")
             # Delivery is not recovery: the incident stays open until a healthy turn.
-            self.assertIn("goncloud-orbit", saved_after.quota_wait)
-            self.assertEqual(saved_after.quota_wait["goncloud-orbit"].probe_seq, 1)
+            self.assertIn("goncloud-orbit", saved_after.quota)
+            self.assertEqual(saved_after.quota.get("goncloud-orbit").probe_seq, 1)
             self.assertEqual(
-                saved_after.quota_wait["goncloud-orbit"].next_check,
+                saved_after.quota.get("goncloud-orbit").next_check,
                 _utc(2026, 11, 23, 12, 44, 1),
             )
             self.assertFalse(
@@ -5458,10 +5252,10 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             wake_events = [a for a in woke.actions if a["event"] == "wake_confirmed"]
             self.assertEqual(len(wake_events), 1)
             self.assertEqual(wake_events[0]["wake_latency_s"], 9)
-            closed = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(closed.quota_wait, {})
+            closed = Ledger.load(state_dir / "state.json")
+            self.assertTrue(closed.quota.is_empty())
             self.assertEqual(
-                closed.ignored_failed_turns["goncloud-orbit"], ["turn-quota"]
+                sorted(closed.quota.answered_for("goncloud-orbit")), ["turn-quota"]
             )
             self.assertEqual(len(notifier.messages), 1)
 
@@ -5519,9 +5313,9 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 23, 10, 22, 1),
             )
             self.assertEqual(len(notifier.messages), 1)
-            saved = TimbreState.load(state_dir / "state.json")
+            saved = Ledger.load(state_dir / "state.json")
             self.assertEqual(
-                sorted(saved.quota_wait["proj-shared"].seen_turn_ids),
+                sorted(saved.quota.get("proj-shared").seen_turn_ids),
                 ["turn-orch-quota", "turn-worker-quota"],
             )
 
@@ -5535,10 +5329,10 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 1)
             self.assertEqual(len(notifier.messages), 1)
-            after = TimbreState.load(state_dir / "state.json")
-            self.assertIn("proj-shared", after.quota_wait)
-            self.assertEqual(after.quota_wait["proj-shared"].probe_seq, 1)
-            self.assertFalse(after.ignored_failed_turns.get("proj-shared"))
+            after = Ledger.load(state_dir / "state.json")
+            self.assertIn("proj-shared", after.quota)
+            self.assertEqual(after.quota.get("proj-shared").probe_seq, 1)
+            self.assertFalse(after.quota.answered_for("proj-shared"))
 
             # Both failures are answered: the next tick must not open a second wait.
             healthy_at = _utc(2026, 11, 23, 12, 29, 10)
@@ -5567,9 +5361,9 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 1)
             self.assertEqual(len(notifier.messages), 1)
-            self.assertEqual(TimbreState.load(state_dir / "state.json").quota_wait, {})
+            self.assertTrue(Ledger.load(state_dir / "state.json").quota.is_empty())
             self.assertEqual(
-                sorted(TimbreState.load(state_dir / "state.json").ignored_failed_turns["proj-shared"]),
+                sorted(Ledger.load(state_dir / "state.json").quota.answered_for("proj-shared")),
                 ["turn-orch-quota", "turn-worker-quota"],
             )
             self.assertTrue(
@@ -5581,7 +5375,8 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 23, 10, 18, 17)
             now = _utc(2026, 11, 23, 10, 19, 1)
-            state = TimbreState(
+            _seed_state(
+                state_dir,
                 pending_david_alerts=[
                     {
                         "fact_key": "f5:proj-q:old",
@@ -5599,7 +5394,6 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                     },
                 ],
             )
-            state.save(state_dir / "state.json")
             world = FakeAoWorld(
                 projects=[{"id": "proj-q", "repo": None}],
                 sessions=[
@@ -5646,9 +5440,9 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertTrue(
                 any(a["event"] == "david_alert_dropped_quota_wait" for a in report.actions)
             )
-            saved = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(saved.pending_david_alerts, [])
-            self.assertEqual(saved.quota_wait["proj-q"].seen_turn_ids, ["turn-new"])
+            saved = Ledger.load(state_dir / "state.json")
+            self.assertEqual(len(saved.alerts), 0)
+            self.assertEqual(saved.quota.get("proj-q").seen_turn_ids, ["turn-new"])
 
     def test_only_project_filter_does_not_touch_other_projects(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -5702,13 +5496,14 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 23, 10, 19, 1),
             )
             self.assertEqual(notifier.messages, [])
-            self.assertEqual(TimbreState.load(state_dir / "state.json").quota_wait, {})
+            self.assertTrue(Ledger.load(state_dir / "state.json").quota.is_empty())
 
     def test_only_project_filter_leaves_other_waits_unfinalized(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             now = _utc(2026, 11, 23, 10, 19, 1)
-            state = TimbreState(
+            _seed_state(
+                state_dir,
                 sent_keys={
                     "qback:proj-b:turn-b": {
                         "status": "sent",
@@ -5722,13 +5517,10 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                         source_turn_id="turn-b",
                         resume_at=None,
                         next_check=_utc(2026, 11, 23, 10, 34, 0),
-                        tz_label="sin hora",
-                        error_excerpt="quota",
                         seen_turn_ids=["turn-b"],
                     )
                 },
             )
-            state.save(state_dir / "state.json")
             world = FakeAoWorld(
                 projects=[{"id": "proj-a", "repo": None}],
                 sessions=[
@@ -5750,9 +5542,9 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 config=TickConfig(only_projects=frozenset({"proj-a"})),
                 now=lambda: now,
             )
-            saved = TimbreState.load(state_dir / "state.json")
-            self.assertIn("proj-b", saved.quota_wait)
-            self.assertEqual(saved.ignored_failed_turns, {})
+            saved = Ledger.load(state_dir / "state.json")
+            self.assertIn("proj-b", saved.quota)
+            self.assertFalse(saved.quota.to_answered())
 
     def test_quota_without_reset_time_probes_every_15_minutes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -5797,9 +5589,9 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 23, 10, 19, 1),
             )
-            saved = TimbreState.load(state_dir / "state.json")
+            saved = Ledger.load(state_dir / "state.json")
             self.assertEqual(
-                saved.quota_wait["proj-q"].next_check, t_failed + timedelta(minutes=15)
+                saved.quota.get("proj-q").next_check, t_failed + timedelta(minutes=15)
             )
             self.assertEqual(world.send_calls, [])
 
@@ -5827,10 +5619,10 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertFalse(
                 any(a["event"] == "quota_wait_exit" for a in probe.actions)
             )
-            saved_probe = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(saved_probe.quota_wait["proj-q"].probe_seq, 1)
+            saved_probe = Ledger.load(state_dir / "state.json")
+            self.assertEqual(saved_probe.quota.get("proj-q").probe_seq, 1)
             self.assertEqual(
-                saved_probe.quota_wait["proj-q"].next_check,
+                saved_probe.quota.get("proj-q").next_check,
                 _utc(2026, 11, 23, 10, 49, 1),
             )
 
@@ -5876,7 +5668,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 23, 11, 5, 1),
             )
             self.assertTrue(any(a["event"] == "quota_wait_exit" for a in closed.actions))
-            self.assertEqual(TimbreState.load(state_dir / "state.json").quota_wait, {})
+            self.assertTrue(Ledger.load(state_dir / "state.json").quota.is_empty())
             self.assertEqual(len(notifier.messages), 1)
 
     def test_second_quota_failure_reads_the_new_reset_time(self) -> None:
@@ -5963,9 +5755,9 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             updates = [a for a in again.actions if a["event"] == "quota_wait_update"]
             self.assertEqual(len(updates), 1)
             self.assertEqual(updates[0]["resume_at"], "2026-11-23T13:02:00Z")
-            saved = TimbreState.load(state_dir / "state.json")
+            saved = Ledger.load(state_dir / "state.json")
             self.assertEqual(
-                saved.quota_wait["proj-q2"].resume_at, _utc(2026, 11, 23, 13, 2, 0)
+                saved.quota.get("proj-q2").resume_at, _utc(2026, 11, 23, 13, 2, 0)
             )
             # A new hour updates the wait; the incident still sends one Telegram.
             self.assertEqual(len(notifier.messages), 1)
@@ -6029,8 +5821,8 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 )
             self.assertEqual(world.send_calls, [])
             self.assertEqual(len(notifier.messages), 1)
-            saved = TimbreState.load(state_dir / "state.json")
-            self.assertIn("proj-gone", saved.quota_wait)
+            saved = Ledger.load(state_dir / "state.json")
+            self.assertIn("proj-gone", saved.quota)
 
             # The coordinator is back: one probe, then the next one is 15 min out.
             world.sessions = [
@@ -6118,7 +5910,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             )
             self.assertEqual(notifier.messages, [])
             self.assertEqual(world.send_calls, [])
-            self.assertEqual(TimbreState.load(state_dir / "state.json").quota_wait, {})
+            self.assertTrue(Ledger.load(state_dir / "state.json").quota.is_empty())
             self.assertFalse(
                 any(a["event"] == "quota_wait_enter" for a in report.actions)
             )
@@ -6187,7 +5979,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(len(enters), 1)
             self.assertEqual(enters[0]["resume_at"], "2026-11-24T11:06:11Z")
             self.assertEqual(enters[0]["turn_id"], "turn-no-hour")
-            wait = TimbreState.load(state_dir / "state.json").quota_wait["proj-two"]
+            wait = Ledger.load(state_dir / "state.json").quota.get("proj-two")
             self.assertEqual(wait.resume_at, _utc(2026, 11, 24, 11, 6, 11))
             self.assertEqual(wait.since, with_hour)
             self.assertEqual(len(notifier.messages), 1)
@@ -6275,7 +6067,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 1)
             self.assertFalse(any(a["event"] == "sent" for a in after.actions))
-            wait = TimbreState.load(state_dir / "state.json").quota_wait["proj-spent"]
+            wait = Ledger.load(state_dir / "state.json").quota.get("proj-spent")
             # Keep the deadline measured from the last probe, even if a
             # subsequent tick sees a new failure without a usable hour.
             self.assertEqual(wait.next_check, _utc(2026, 11, 24, 11, 22, 1))
@@ -6350,7 +6142,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             enters = [a for a in report.actions if a["event"] == "quota_wait_enter"]
             self.assertEqual(len(enters), 1)
             self.assertEqual(enters[0]["turn_id"], "turn-new2")
-            wait = TimbreState.load(state_dir / "state.json").quota_wait["proj-split"]
+            wait = Ledger.load(state_dir / "state.json").quota.get("proj-split")
             self.assertEqual(wait.since, _utc(2026, 11, 24, 9, 2, 0))
             self.assertIsNone(wait.resume_at)
             self.assertEqual(len(notifier.messages), 1)
@@ -6359,7 +6151,8 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 24, 8, 58, 7)
-            state = TimbreState(
+            _seed_state(
+                state_dir,
                 quota_wait={
                     "proj-old": QuotaWait(
                         since=failed_at,
@@ -6367,13 +6160,10 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                         source_turn_id="turn-old3",
                         resume_at=None,
                         next_check=_utc(2026, 11, 24, 9, 13, 7),
-                        tz_label="sin hora",
-                        error_excerpt="Usage limit reached",
                         seen_turn_ids=["turn-old3"],
                     )
-                }
+                },
             )
-            state.save(state_dir / "state.json")
             world = FakeAoWorld(
                 projects=[{"id": "proj-old", "repo": None}],
                 sessions=[
@@ -6415,7 +6205,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             )
             self.assertEqual(world.send_calls, [])
             self.assertTrue(any(a["event"] == "quota_wait_update" for a in report.actions))
-            wait = TimbreState.load(state_dir / "state.json").quota_wait["proj-old"]
+            wait = Ledger.load(state_dir / "state.json").quota.get("proj-old")
             self.assertEqual(wait.resume_at, _utc(2026, 11, 24, 11, 6, 11))
             self.assertEqual(wait.next_check, _utc(2026, 11, 24, 11, 6, 11))
             self.assertEqual(len(notifier.messages), 0)
@@ -6565,8 +6355,8 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
         self.assertIn("04:06", notices[0])
         self.assertIn("Vancouver", notices[0])
 
-        state_after = TimbreState.load(state_dir / "state.json")
-        self.assertEqual(state_after.quota_wait, {})
+        state_after = Ledger.load(state_dir / "state.json")
+        self.assertTrue(state_after.quota.is_empty())
 
     def test_replay_of_the_real_night_2311_1015z_to_1450z(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -6732,10 +6522,10 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             # No David alert precedes the single quota notice.
             self.assertTrue(notifier.messages[0].startswith("Se acabó la cuota en goncloud-orbit"))
             self.assertIn("Se acabó la cuota", notifier.messages[0])
-            final_state = TimbreState.load(state_dir / "state.json")
-            self.assertEqual(final_state.quota_wait, {})
+            final_state = Ledger.load(state_dir / "state.json")
+            self.assertTrue(final_state.quota.is_empty())
             self.assertEqual(
-                sorted(final_state.ignored_failed_turns["goncloud-orbit"]),
+                sorted(final_state.quota.answered_for("goncloud-orbit")),
                 ["turn-32-quota", "turn-34-quota"],
             )
 
@@ -6890,8 +6680,8 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         )
         self.assertTrue(any("sin cambiar de modelo" in text for _, text in sends))
 
-        state_after = TimbreState.load(state_dir / "state.json")
-        self.assertEqual(state_after.quota_wait, {})
+        state_after = Ledger.load(state_dir / "state.json")
+        self.assertTrue(state_after.quota.is_empty())
         notified = [e for e in events if e.get("event") == "notified_david"]
         self.assertEqual(len(notified), 1)
         self.assertEqual(notified[0]["kind"], "quota_wait")
@@ -6960,7 +6750,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
             self.assertNotIn("Se acabó el saldo en DeepSeek para concentrador", notice)
             self.assertIn("Recarga saldo; retomo solo cuando haya", notice)
             self.assertNotIn("Vancouver", notice)
-            wait = TimbreState.load(state_dir / "state.json").quota_wait["concentrador"]
+            wait = Ledger.load(state_dir / "state.json").quota.get("concentrador")
             self.assertIsNone(wait.provider)
             self.assertEqual(wait.default_provider, "DeepSeek")
 
@@ -7111,7 +6901,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
             self.assertIn("No sé cuándo vuelve; pruebo cada 15 min.", text)
             self.assertNotIn("Retomo solo a las", text)
             self.assertNotIn("Vancouver", text)
-            wait = TimbreState.load(state_dir / "state.json").quota_wait["proj-unknown"]
+            wait = Ledger.load(state_dir / "state.json").quota.get("proj-unknown")
             self.assertEqual(wait.kind.value, "unknown")
             self.assertEqual(wait.next_check, _utc(2026, 11, 24, 10, 25, 37))
 
@@ -7277,7 +7067,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
             self.assertEqual(len(notifier.messages), 2, notifier.messages)
             self.assertIn("Recarga saldo", notifier.messages[1])
             self.assertNotIn("04:06", notifier.messages[1])
-            wait = TimbreState.load(state_dir / "state.json").quota_wait["proj-mix"]
+            wait = Ledger.load(state_dir / "state.json").quota.get("proj-mix")
             self.assertEqual(wait.kind.value, "balance")
             self.assertIsNone(wait.resume_at)
             self.assertEqual(wait.next_check, _utc(2026, 11, 24, 9, 35, 1))
@@ -7321,24 +7111,31 @@ class TestStateAndCli(unittest.TestCase):
             self.assertEqual(rc, EXIT_OK)
             self.assertIn(f"commit={report.code_commit or '-'}", buf.getvalue())
 
-    def test_state_cleanup_and_default_state_dir(self) -> None:
+    def test_state_prune_and_default_state_dir(self) -> None:
         now = _utc(2026, 11, 22, 12, 0, 0)
-        state = TimbreState(
-            sent_keys={
-                "old": {"status": "sent", "updated_at": format_utc_timestamp(now - timedelta(days=8))},
-                "fresh": {"status": "sent", "updated_at": format_utc_timestamp(now - timedelta(days=1))},
-            },
-            hourly_sends={
-                "proj-a": [
-                    format_utc_timestamp(now - timedelta(minutes=61)),
-                    format_utc_timestamp(now - timedelta(minutes=10)),
-                ]
-            },
-        )
-        state.cleanup(now)
-        self.assertNotIn("old", state.sent_keys)
-        self.assertIn("fresh", state.sent_keys)
-        self.assertEqual(len(state.hourly_sends["proj-a"]), 1)
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            _seed_state(
+                state_dir,
+                sent_keys={
+                    "old": {
+                        "status": "sent",
+                        "updated_at": format_utc_timestamp(now - timedelta(days=8)),
+                    },
+                    "fresh": {
+                        "status": "sent",
+                        "updated_at": format_utc_timestamp(now - timedelta(days=1)),
+                    },
+                    "undated": {"status": "sent"},
+                },
+                covered_idle={"sess-old": format_utc_timestamp(now - timedelta(days=8))},
+            )
+            ledger = Ledger.load(state_dir / "state.json")
+            ledger.prune(now)
+            self.assertNotIn("old", ledger.marks)
+            self.assertIn("fresh", ledger.marks)
+            self.assertIn("undated", ledger.marks)
+            self.assertIsNone(ledger.covered_spell("sess-old"))
 
         mac_dir = default_state_dir(platform="darwin", home=Path("/Users/demo"))
         self.assertEqual(mac_dir, Path("/Users/demo/.local/state/timbre"))
