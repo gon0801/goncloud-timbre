@@ -17,9 +17,21 @@ import sys
 from typing import Any
 from urllib.parse import quote
 
+from timbre.ao import (
+    PROJECT_GET_CMD,
+    PROJECT_LS_CMD,
+    REVIEW_LS_CMD,
+    SESSION_LS_CMD,
+    STATUS_CMD,
+    AoClient,
+    AoError,
+    AoFault,
+    cmd_detail,
+    parse_json,
+)
 from timbre.guard import (
     GH_PR_LIST_LIMIT,
-    CmdResult,
+    CmdResult,  # noqa: F401  (re-exported: callers and tests import it from here)
     CommandRunner,
     is_valid_github_repo,
     run_guarded,
@@ -75,8 +87,9 @@ _NO_TRANSCRIPT_MARKERS: tuple[str, ...] = (
     "no durable transcript",
     "terminal ui",
 )
+# A session read that fails with these stops the tick even when it says "no transcript".
+_STOP_FAULTS: frozenset[AoFault] = frozenset({AoFault.OFFLINE, AoFault.TRANSIENT})
 
-_SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b")
 _GITHUB_SSH_RE = re.compile(
     r"^(?:ssh://)?git@github\.com[:/](?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
     re.IGNORECASE,
@@ -93,17 +106,6 @@ _PENDING_STATUSES: frozenset[str] = frozenset(
     {"pending", "in_progress", "queued", "expected", "waiting", "requested"}
 )
 _PASSING_CONCLUSIONS: frozenset[str] = frozenset({"success", "neutral", "skipped"})
-
-_DAEMON_OFFLINE_PATTERNS: tuple[str, ...] = (
-    "connection refused",
-    "daemon is not running",
-    "daemon not running",
-    "no such file or directory",
-    "connectex",
-    "cannot connect",
-    "not reachable",
-    "unreachable",
-)
 
 
 def resolve_ao_binary(
@@ -265,41 +267,6 @@ def reduce_ci_rollup(rollup: list[dict[str, Any]] | None) -> CiState:
     if has_unknown:
         return "unknown"
     return "none"
-
-
-def _is_daemon_unreachable(result: CmdResult) -> bool:
-    # 124 = command timeout; 3221225786 / -1073741510 = Windows STATUS_CONTROL_C_EXIT (transient interrupt)
-    if result.returncode in (124, 3221225786, -1073741510):
-        return True
-    combined = f"{result.stderr}\n{result.stdout}".lower()
-    return any(marker in combined for marker in _DAEMON_OFFLINE_PATTERNS)
-
-
-def _format_cmd_error(result: CmdResult) -> str:
-    detail = result.stderr.strip() or result.stdout.strip()
-    if detail:
-        return detail.splitlines()[0]
-    return f"exit code {result.returncode}"
-
-
-def _parse_json(raw: str) -> tuple[Any, str | None]:
-    try:
-        return json.loads(raw.lstrip("\ufeff")), None
-    except json.JSONDecodeError as exc:
-        return None, f"malformed JSON: {exc}"
-
-
-def _read_ao_version(ao_bin: str, runner: CommandRunner, timeout: float) -> str:
-    res = run_guarded(runner, [ao_bin, "--version"], timeout, scope="read")
-    if res.returncode != 0:
-        return "unknown"
-    text = (res.stdout or res.stderr).strip()
-    if not text:
-        return "unknown"
-    match = _SEMVER_RE.search(text)
-    if match:
-        return match.group(1)
-    return text.splitlines()[0].strip()
 
 
 def _load_repo_cache(path: Path) -> dict[str, tuple[str | None, datetime]]:
@@ -1002,13 +969,35 @@ def _quota_error_lost_its_middle(parsed: ParsedTurns) -> bool:
     return False
 
 
-def _read_transcript(
-    resolved_ao: str,
-    session: SessionSnapshot,
+def read_project(
+    client: AoClient,
+    project_id: str,
     *,
-    runner: CommandRunner,
-    ao_timeout: float,
-    ao_version: str,
+    attribute: bool = True,
+) -> dict[str, Any] | DaemonOffline | CliContractError:
+    """`ao project get <project> --json`: the `project` object, checked for an `id`.
+
+    `attribute` names the project on a contract error, as the tick's alert does.
+    """
+    ids = {"project_id": project_id} if attribute else {}
+    payload = client.read(PROJECT_GET_CMD, [project_id], item_scoped=True, want_object=True)
+    if isinstance(payload, AoError):
+        return client.stop(payload, **ids)
+    project_obj = payload.get("project")
+    if not isinstance(project_obj, dict):
+        return client.contract(
+            PROJECT_GET_CMD, [project_id], "missing or invalid required field 'project'", **ids
+        )
+    if not isinstance(project_obj.get("id"), str) or not project_obj["id"]:
+        return client.contract(
+            PROJECT_GET_CMD, [project_id], "project object missing string 'id'", **ids
+        )
+    return project_obj
+
+
+def _read_transcript(
+    client: AoClient,
+    session: SessionSnapshot,
 ) -> TranscriptRead | None | DaemonOffline | CliContractError:
     """Read the newest transcript window: turns plus the newest entry that dates it.
 
@@ -1019,52 +1008,24 @@ def _read_transcript(
     windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
     progress: ProgressSnapshot | None = None
     progress_readable = True
-
-    def contract(detail: str) -> CliContractError:
-        return CliContractError(
-            ao_version=ao_version,
-            command=turn_cmd,
-            detail=detail,
-            project_id=session.project_id,
-            session_id=session.id,
-        )
+    ids = {"project_id": session.project_id, "session_id": session.id}
 
     for window in windows:
-        turn_cmd = (
-            f"ao session get {session.id} --transcript {window} "
-            f"--cap {TURN_TRANSCRIPT_CAP} --json"
+        template = (
+            f"ao session get <session> --transcript {window} --cap {TURN_TRANSCRIPT_CAP} --json"
         )
-        turn_res = run_guarded(
-            runner,
-            [
-                resolved_ao,
-                "session",
-                "get",
-                session.id,
-                "--transcript",
-                str(window),
-                "--cap",
-                str(TURN_TRANSCRIPT_CAP),
-                "--json",
-            ],
-            ao_timeout,
-            scope="read",
-        )
-        if turn_res.returncode != 0:
-            if _is_daemon_unreachable(turn_res):
-                return DaemonOffline(reason=_format_cmd_error(turn_res))
-            combined = f"{turn_res.stderr}\n{turn_res.stdout}".lower()
-            if any(marker in combined for marker in _NO_TRANSCRIPT_MARKERS):
+        turn_payload = client.read(template, [session.id], item_scoped=True, want_object=True)
+        if isinstance(turn_payload, AoError):
+            if turn_payload.fault not in _STOP_FAULTS and turn_payload.mentions(
+                _NO_TRANSCRIPT_MARKERS
+            ):
                 return None
-            return contract(_format_cmd_error(turn_res))
-        turn_payload, json_err = _parse_json(turn_res.stdout)
-        if json_err is not None:
-            return contract(json_err)
-        if not isinstance(turn_payload, dict):
-            return contract("session get payload is not a JSON object")
+            return client.stop(turn_payload, **ids)
         transcript = turn_payload.get("transcript")
         if not isinstance(transcript, dict):
-            return contract("session get payload is missing the 'transcript' object")
+            return client.contract(
+                template, [session.id], "session get payload is missing the 'transcript' object", **ids
+            )
         parsed_progress, entries_readable = _parse_progress(turn_payload)
         if not entries_readable:
             progress_readable = False
@@ -1074,37 +1035,26 @@ def _read_transcript(
             continue
         parsed_turns = _parse_turns(turn_payload)
         if isinstance(parsed_turns, str):
-            return contract(parsed_turns)
+            return client.contract(template, [session.id], parsed_turns, **ids)
         if _quota_error_lost_its_middle(parsed_turns):
             # The cap elided the one field the quota wait needs. Re-read the same
             # window with no cap: only the number changes, the read stays the same.
-            full_res = run_guarded(
-                runner,
-                [
-                    resolved_ao,
-                    "session",
-                    "get",
-                    session.id,
-                    "--transcript",
-                    str(window),
-                    "--cap",
-                    str(TURN_TRANSCRIPT_FULL_CAP),
-                    "--json",
-                ],
-                ao_timeout,
-                scope="read",
+            full_payload = client.read(
+                f"ao session get <session> --transcript {window} "
+                f"--cap {TURN_TRANSCRIPT_FULL_CAP} --json",
+                [session.id],
+                item_scoped=True,
+                want_object=True,
             )
-            if full_res.returncode == 0:
-                full_payload, full_err = _parse_json(full_res.stdout)
-                if full_err is None and isinstance(full_payload, dict):
-                    full_turns = _parse_turns(full_payload)
-                    if not isinstance(full_turns, str):
-                        full_progress, full_readable = _parse_progress(full_payload)
-                        parsed_turns = full_turns
-                        turn_payload = full_payload
-                        if full_readable and full_progress is not None:
-                            progress = full_progress
-                            progress_readable = True
+            if not isinstance(full_payload, AoError):
+                full_turns = _parse_turns(full_payload)
+                if not isinstance(full_turns, str):
+                    full_progress, full_readable = _parse_progress(full_payload)
+                    parsed_turns = full_turns
+                    turn_payload = full_payload
+                    if full_readable and full_progress is not None:
+                        progress = full_progress
+                        progress_readable = True
         return TranscriptRead(
             last_turn=parsed_turns.last_finished,
             open_turn=parsed_turns.running,
@@ -1143,85 +1093,31 @@ def read_foto(
         timezone.utc
     )
     machine_name = machine if machine is not None else socket.gethostname()
-
-    ao_version_cache: str | None = None
-
-    def get_ao_version() -> str:
-        nonlocal ao_version_cache
-        if ao_version_cache is None:
-            ao_version_cache = _read_ao_version(resolved_ao, runner, ao_timeout)
-        return ao_version_cache
+    client = AoClient(runner, resolved_ao, ao_timeout)
 
     # 1. Check AO daemon health via `ao status --json`
-    status_cmd = "ao status --json"
-    status_res = run_guarded(runner, [resolved_ao, "status", "--json"], ao_timeout, scope="read")
-    if status_res.returncode != 0:
-        if _is_daemon_unreachable(status_res) or status_res.returncode in (124, 126, 127):
-            return DaemonOffline(reason=_format_cmd_error(status_res))
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=status_cmd,
-            detail=_format_cmd_error(status_res),
-        )
-
-    status_payload, json_err = _parse_json(status_res.stdout)
-
-    if json_err is not None or not isinstance(status_payload, dict):
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=status_cmd,
-            detail=json_err or "status payload is not a JSON object",
-        )
-
+    status_payload = client.read(STATUS_CMD, want_object=True)
+    if isinstance(status_payload, AoError):
+        return client.stop(status_payload)
     daemon_state = status_payload.get("state")
     if not isinstance(daemon_state, str) or not daemon_state:
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=status_cmd,
-            detail="missing or invalid required field 'state'",
-        )
+        return client.contract(STATUS_CMD, (), "missing or invalid required field 'state'")
     if daemon_state != "ready":
         return DaemonOffline(reason=f"daemon state is {daemon_state!r}")
 
-    ao_version = get_ao_version()
+    ao_version = client.version
 
     # 2. List AO projects and resolve each project's GitHub repo (with optional atomic cache)
-    proj_ls_cmd = "ao project ls --json"
-    proj_ls_res = run_guarded(
-        runner, [resolved_ao, "project", "ls", "--json"], ao_timeout, scope="read"
-    )
-    if proj_ls_res.returncode != 0:
-        if _is_daemon_unreachable(proj_ls_res):
-            return DaemonOffline(reason=_format_cmd_error(proj_ls_res))
-        return CliContractError(
-            ao_version=ao_version,
-            command=proj_ls_cmd,
-            detail=_format_cmd_error(proj_ls_res),
-        )
-
-    proj_ls_payload, json_err = _parse_json(proj_ls_res.stdout)
-    if json_err is not None or not isinstance(proj_ls_payload, dict):
-        return CliContractError(
-            ao_version=ao_version,
-            command=proj_ls_cmd,
-            detail=json_err or "project ls payload is not a JSON object",
-        )
-
+    proj_ls_payload = client.read(PROJECT_LS_CMD, want_object=True)
+    if isinstance(proj_ls_payload, AoError):
+        return client.stop(proj_ls_payload)
     if "projects" not in proj_ls_payload:
-        return CliContractError(
-            ao_version=ao_version,
-            command=proj_ls_cmd,
-            detail="missing required field 'projects'",
-        )
+        return client.contract(PROJECT_LS_CMD, (), "missing required field 'projects'")
     raw_projects = proj_ls_payload["projects"]
     if raw_projects is None:
         raw_projects = []
     elif not isinstance(raw_projects, list):
-        return CliContractError(
-            ao_version=ao_version,
-            command=proj_ls_cmd,
-            detail="invalid required field 'projects'",
-        )
+        return client.contract(PROJECT_LS_CMD, (), "invalid required field 'projects'")
 
     cache_path = Path(repo_cache_path) if repo_cache_path is not None else None
     cache_entries: dict[str, tuple[str | None, datetime]] = (
@@ -1232,17 +1128,11 @@ def read_foto(
     projects: list[ProjectInfo] = []
     for item in raw_projects:
         if not isinstance(item, dict):
-            return CliContractError(
-                ao_version=ao_version,
-                command=proj_ls_cmd,
-                detail="project item is not an object",
-            )
+            return client.contract(PROJECT_LS_CMD, (), "project item is not an object")
         project_id = item.get("id")
         if not isinstance(project_id, str) or not project_id.strip() or project_id.startswith("-"):
-            return CliContractError(
-                ao_version=ao_version,
-                command=proj_ls_cmd,
-                detail=f"project item has invalid 'id': {project_id!r}",
+            return client.contract(
+                PROJECT_LS_CMD, (), f"project item has invalid 'id': {project_id!r}"
             )
 
         cached = cache_entries.get(project_id)
@@ -1253,52 +1143,13 @@ def read_foto(
                 projects.append(ProjectInfo(id=project_id, github_repo=cached_repo))
                 continue
 
-        proj_get_cmd = f"ao project get {project_id} --json"
-        proj_get_res = run_guarded(
-            runner,
-            [resolved_ao, "project", "get", project_id, "--json"],
-            ao_timeout,
-            scope="read",
-        )
-        if proj_get_res.returncode != 0:
-            if _is_daemon_unreachable(proj_get_res):
-                return DaemonOffline(reason=_format_cmd_error(proj_get_res))
-            return CliContractError(
-                ao_version=ao_version,
-                command=proj_get_cmd,
-                detail=_format_cmd_error(proj_get_res),
-                project_id=project_id,
-            )
-
-        proj_get_payload, json_err = _parse_json(proj_get_res.stdout)
-        if json_err is not None or not isinstance(proj_get_payload, dict):
-            return CliContractError(
-                ao_version=ao_version,
-                command=proj_get_cmd,
-                detail=json_err or "project get payload is not a JSON object",
-                project_id=project_id,
-            )
-        project_obj = proj_get_payload.get("project")
+        project_obj = read_project(client, project_id)
         if not isinstance(project_obj, dict):
-            return CliContractError(
-                ao_version=ao_version,
-                command=proj_get_cmd,
-                detail="missing or invalid required field 'project'",
-                project_id=project_id,
-            )
-        if not isinstance(project_obj.get("id"), str) or not project_obj["id"]:
-            return CliContractError(
-                ao_version=ao_version,
-                command=proj_get_cmd,
-                detail="project object missing string 'id'",
-                project_id=project_id,
-            )
+            return project_obj
         repo_raw = project_obj.get("repo")
         if repo_raw is not None and not isinstance(repo_raw, str):
-            return CliContractError(
-                ao_version=ao_version,
-                command=proj_get_cmd,
-                detail="project object 'repo' must be string or null",
+            return client.contract(
+                PROJECT_GET_CMD, [project_id], "project object 'repo' must be string or null",
                 project_id=project_id,
             )
 
@@ -1312,45 +1163,16 @@ def read_foto(
         _save_repo_cache(cache_path, cache_entries)
 
     # 3. List all sessions including terminated
-    sess_ls_cmd = "ao session ls -a --include-terminated --json"
-    sess_ls_res = run_guarded(
-        runner,
-        [resolved_ao, "session", "ls", "-a", "--include-terminated", "--json"],
-        ao_timeout,
-        scope="read",
-    )
-    if sess_ls_res.returncode != 0:
-        if _is_daemon_unreachable(sess_ls_res):
-            return DaemonOffline(reason=_format_cmd_error(sess_ls_res))
-        return CliContractError(
-            ao_version=ao_version,
-            command=sess_ls_cmd,
-            detail=_format_cmd_error(sess_ls_res),
-        )
-
-    sess_payload, json_err = _parse_json(sess_ls_res.stdout)
-    if json_err is not None or not isinstance(sess_payload, dict):
-        return CliContractError(
-            ao_version=ao_version,
-            command=sess_ls_cmd,
-            detail=json_err or "session ls payload is not a JSON object",
-        )
-
+    sess_payload = client.read(SESSION_LS_CMD, want_object=True)
+    if isinstance(sess_payload, AoError):
+        return client.stop(sess_payload)
     if "data" not in sess_payload:
-        return CliContractError(
-            ao_version=ao_version,
-            command=sess_ls_cmd,
-            detail="missing required field 'data'",
-        )
+        return client.contract(SESSION_LS_CMD, (), "missing required field 'data'")
     raw_sessions = sess_payload["data"]
     if raw_sessions is None:
         raw_sessions = []
     elif not isinstance(raw_sessions, list):
-        return CliContractError(
-            ao_version=ao_version,
-            command=sess_ls_cmd,
-            detail="invalid required field 'data'",
-        )
+        return client.contract(SESSION_LS_CMD, (), "invalid required field 'data'")
 
     sessions: list[SessionSnapshot] = []
 
@@ -1364,10 +1186,10 @@ def read_foto(
         if isinstance(parsed, str):
             raw_pid = item.get("projectId") if isinstance(item, dict) else None
             raw_sid = item.get("id") if isinstance(item, dict) else None
-            return CliContractError(
-                ao_version=ao_version,
-                command=sess_ls_cmd,
-                detail=parsed,
+            return client.contract(
+                SESSION_LS_CMD,
+                (),
+                parsed,
                 project_id=_known_identifier(raw_pid),
                 session_id=_known_identifier(raw_sid),
             )
@@ -1383,13 +1205,7 @@ def read_foto(
         if session.is_terminated:
             enriched_sessions.append(session)
             continue
-        transcript_read = _read_transcript(
-            resolved_ao,
-            session,
-            runner=runner,
-            ao_timeout=ao_timeout,
-            ao_version=ao_version,
-        )
+        transcript_read = _read_transcript(client, session)
         if isinstance(transcript_read, (DaemonOffline, CliContractError)):
             return transcript_read
         if transcript_read is None:
@@ -1421,41 +1237,13 @@ def read_foto(
     for session in sessions:
         if session.role != "worker" or session.is_terminated:
             continue
-        review_cmd = f"ao review ls {session.id} --json"
-        review_res = run_guarded(
-            runner,
-            [resolved_ao, "review", "ls", session.id, "--json"],
-            ao_timeout,
-            scope="read",
-        )
-        if review_res.returncode != 0:
-            if _is_daemon_unreachable(review_res):
-                return DaemonOffline(reason=_format_cmd_error(review_res))
-            return CliContractError(
-                ao_version=ao_version,
-                command=review_cmd,
-                detail=_format_cmd_error(review_res),
-                project_id=session.project_id,
-                session_id=session.id,
-            )
-        review_payload, json_err = _parse_json(review_res.stdout)
-        if json_err is not None:
-            return CliContractError(
-                ao_version=ao_version,
-                command=review_cmd,
-                detail=json_err,
-                project_id=session.project_id,
-                session_id=session.id,
-            )
+        ids = {"project_id": session.project_id, "session_id": session.id}
+        review_payload = client.read(REVIEW_LS_CMD, [session.id], item_scoped=True)
+        if isinstance(review_payload, AoError):
+            return client.stop(review_payload, **ids)
         parsed_reviews = _parse_review_list(review_payload, session)
         if isinstance(parsed_reviews, str):
-            return CliContractError(
-                ao_version=ao_version,
-                command=review_cmd,
-                detail=parsed_reviews,
-                project_id=session.project_id,
-                session_id=session.id,
-            )
+            return client.contract(REVIEW_LS_CMD, [session.id], parsed_reviews, **ids)
         reviews.extend(parsed_reviews)
 
     # 7. Query open PRs from GitHub for registered projects with a GitHub repo (deduplicated).
@@ -1528,12 +1316,10 @@ def read_foto(
                     scope="read",
                 )
                 if gh_res.returncode != 0:
-                    gh_errors.append(
-                        f"gh pr list failed for {repo}: {_format_cmd_error(gh_res)}"
-                    )
+                    gh_errors.append(f"gh pr list failed for {repo}: {cmd_detail(gh_res)}")
                     failed_gh_repos.add(repo_key)
                     continue
-                gh_payload, json_err = _parse_json(gh_res.stdout)
+                gh_payload, json_err = parse_json(gh_res.stdout)
                 if json_err is not None:
                     gh_errors.append(f"gh pr list invalid JSON for {repo}: {json_err}")
                     failed_gh_repos.add(repo_key)

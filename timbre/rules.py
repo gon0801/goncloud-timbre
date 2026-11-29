@@ -2,25 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
+from timbre.ao import PROJECT_GET_CMD, SESSION_LS_CMD, STATUS_CMD, AoClient, AoError, cmd_detail
 from timbre.dispatch import AO_SEND_TIMEOUT_SECONDS, ActionGuard, fact_client_message_id
 from timbre.guard import (
-    CmdResult,
     CommandRunner,
     LockViolationError,
-    run_guarded,
     run_subprocess,
     validate_command,
 )
 from timbre.lector import (
     DEFAULT_AO_TIMEOUT,
     parse_session_item,
+    read_project,
     resolve_ao_binary,
 )
 from timbre.models import CliContractError, DaemonOffline, SessionSnapshot
@@ -28,18 +27,6 @@ from timbre.state import atomic_write_json, atomic_write_text, default_state_dir
 
 BLOCK_BEGIN = "<!-- TIMBRE-RULES:BEGIN -->"
 BLOCK_END = "<!-- TIMBRE-RULES:END -->"
-
-_DAEMON_OFFLINE_PATTERNS: tuple[str, ...] = (
-    "connection refused",
-    "daemon is not running",
-    "daemon not running",
-    "no such file or directory",
-    "connectex",
-    "cannot connect",
-    "not reachable",
-    "unreachable",
-)
-
 
 @dataclass(frozen=True, slots=True)
 class RulesBundle:
@@ -181,149 +168,50 @@ def _short_hash(text: str) -> str:
     return hashlib.sha256(_normalize_newlines(text).strip().encode("utf-8")).hexdigest()[:12]
 
 
-def _is_daemon_unreachable(result: CmdResult) -> bool:
-    combined = f"{result.stderr}\n{result.stdout}".lower()
-    return any(marker in combined for marker in _DAEMON_OFFLINE_PATTERNS)
-
-
-def _format_cmd_error(result: CmdResult) -> str:
-    detail = result.stderr.strip() or result.stdout.strip()
-    if detail:
-        return detail.splitlines()[0]
-    return f"exit code {result.returncode}"
-
-
-def _parse_json(raw: str) -> tuple[Any, str | None]:
-    try:
-        return json.loads(raw.lstrip("\ufeff")), None
-    except json.JSONDecodeError as exc:
-        return None, f"malformed JSON: {exc}"
-
-
-def _read_ao_version(ao_bin: str, runner: CommandRunner, timeout: float) -> str:
-    res = run_guarded(runner, [ao_bin, "--version"], timeout, scope="read")
-    if res.returncode != 0:
-        return "unknown"
-    text = (res.stdout or res.stderr).strip()
-    if not text:
-        return "unknown"
-    for token in text.split():
-        parts = token.split(".")
-        if len(parts) == 3 and all(p.isdigit() for p in parts[:2]):
-            return token
-    return text.splitlines()[0].strip()
-
-
 def _fetch_project_rules(
     project_id: str,
     *,
     runner: CommandRunner,
     ao_bin: str | None,
     ao_timeout: float,
-) -> tuple[str, Callable[[], str], str, str] | DaemonOffline | CliContractError:
+) -> tuple[AoClient, str, str] | DaemonOffline | CliContractError:
+    """Read the project's live rules: the client used, coordinator rules, worker rules."""
     resolved_ao = ao_bin if ao_bin is not None else resolve_ao_binary()
     if not resolved_ao:
         return DaemonOffline(reason="ao binary not found")
+    client = AoClient(runner, resolved_ao, ao_timeout)
 
-    ao_version_cache: str | None = None
-
-    def get_ao_version() -> str:
-        nonlocal ao_version_cache
-        if ao_version_cache is None:
-            ao_version_cache = _read_ao_version(resolved_ao, runner, ao_timeout)
-        return ao_version_cache
-
-    status_cmd = "ao status --json"
-    status_res = run_guarded(runner, [resolved_ao, "status", "--json"], ao_timeout, scope="read")
-    if status_res.returncode != 0:
-        if _is_daemon_unreachable(status_res) or status_res.returncode in (124, 126, 127):
-            return DaemonOffline(reason=_format_cmd_error(status_res))
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=status_cmd,
-            detail=_format_cmd_error(status_res),
-        )
-
-    status_payload, json_err = _parse_json(status_res.stdout)
-    if json_err is not None or not isinstance(status_payload, dict):
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=status_cmd,
-            detail=json_err or "status payload is not a JSON object",
-        )
-
+    status_payload = client.read(STATUS_CMD, want_object=True)
+    if isinstance(status_payload, AoError):
+        return client.stop(status_payload)
     daemon_state = status_payload.get("state")
     if not isinstance(daemon_state, str) or not daemon_state:
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=status_cmd,
-            detail="missing or invalid required field 'state'",
-        )
+        return client.contract(STATUS_CMD, (), "missing or invalid required field 'state'")
     if daemon_state != "ready":
         return DaemonOffline(reason=f"daemon state is {daemon_state!r}")
 
-    proj_get_cmd = f"ao project get {project_id} --json"
-    proj_get_res = run_guarded(
-        runner, [resolved_ao, "project", "get", project_id, "--json"], ao_timeout, scope="read"
-    )
-    if proj_get_res.returncode != 0:
-        if _is_daemon_unreachable(proj_get_res):
-            return DaemonOffline(reason=_format_cmd_error(proj_get_res))
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=proj_get_cmd,
-            detail=_format_cmd_error(proj_get_res),
-        )
-
-    proj_payload, json_err = _parse_json(proj_get_res.stdout)
-    if json_err is not None or not isinstance(proj_payload, dict):
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=proj_get_cmd,
-            detail=json_err or "project get payload is not a JSON object",
-        )
-
-    project_obj = proj_payload.get("project")
+    project_obj = read_project(client, project_id, attribute=False)
     if not isinstance(project_obj, dict):
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=proj_get_cmd,
-            detail="missing or invalid required field 'project'",
-        )
-    if not isinstance(project_obj.get("id"), str) or not project_obj["id"]:
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=proj_get_cmd,
-            detail="project object missing string 'id'",
-        )
+        return project_obj
+
+    def contract(detail: str) -> CliContractError:
+        return client.contract(PROJECT_GET_CMD, [project_id], detail)
 
     config_obj = project_obj.get("config")
     if config_obj is None:
         config_obj = {}
     elif not isinstance(config_obj, dict):
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=proj_get_cmd,
-            detail="project object 'config' must be an object or null",
-        )
+        return contract("project object 'config' must be an object or null")
 
     raw_orch = config_obj.get("orchestratorRules")
     if raw_orch is not None and not isinstance(raw_orch, str):
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=proj_get_cmd,
-            detail="project config 'orchestratorRules' must be a string or null",
-        )
+        return contract("project config 'orchestratorRules' must be a string or null")
 
     raw_agent = config_obj.get("agentRules")
     if raw_agent is not None and not isinstance(raw_agent, str):
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=proj_get_cmd,
-            detail="project config 'agentRules' must be a string or null",
-        )
+        return contract("project config 'agentRules' must be a string or null")
 
-    return resolved_ao, get_ao_version, raw_orch or "", raw_agent or ""
+    return client, raw_orch or "", raw_agent or ""
 
 
 def check_project_rules(
@@ -346,7 +234,7 @@ def check_project_rules(
     if isinstance(fetched, (DaemonOffline, CliContractError)):
         return fetched
 
-    _resolved_ao, _get_ao_version, current_orch, current_agent = fetched
+    _client, current_orch, current_agent = fetched
     expected_orch = merge_managed_block(
         current_orch,
         bundle.orchestrator_rules,
@@ -397,9 +285,7 @@ def _notify_live_coordinators(
     orchestrator_rules: str,
     *,
     state_dir: Path | None,
-    runner: CommandRunner,
-    ao_bin: str,
-    ao_timeout: float,
+    client: AoClient,
 ) -> tuple[str | None, tuple[str, ...], tuple[str, ...]]:
     """Hand the new coordinator rules to every live coordinator of the project.
 
@@ -407,18 +293,12 @@ def _notify_live_coordinators(
     already running only learns about new ones from a message pointing at them.
     Returns the rules file written, the sessions told, and what went wrong.
     """
-    ls_res = run_guarded(
-        runner,
-        [ao_bin, "session", "ls", "-a", "--include-terminated", "--json"],
-        ao_timeout,
-        scope="read",
-    )
-    if ls_res.returncode != 0:
-        return None, (), (f"ao session ls: {_format_cmd_error(ls_res)}",)
-    payload, json_err = _parse_json(ls_res.stdout)
+    payload = client.read(SESSION_LS_CMD)
+    if isinstance(payload, AoError):
+        return None, (), (f"ao session ls: {payload.detail}",)
     raw_sessions = payload.get("data") if isinstance(payload, dict) else None
-    if json_err is not None or not isinstance(raw_sessions, list):
-        return None, (), (f"ao session ls: {json_err or 'missing list field data'}",)
+    if not isinstance(raw_sessions, list):
+        return None, (), ("ao session ls: missing list field data",)
 
     coordinators: list[SessionSnapshot] = []
     errors: list[str] = []
@@ -459,7 +339,7 @@ def _notify_live_coordinators(
     for session in coordinators:
         try:
             argv = guard.build_ao_send_argv(
-                ao_bin,
+                client.ao_bin,
                 session.id,
                 message,
                 client_message_id=fact_client_message_id(
@@ -469,11 +349,11 @@ def _notify_live_coordinators(
         except LockViolationError as exc:
             errors.append(f"{session.id}: {exc}")
             continue
-        res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
+        res = client.send(argv, timeout=AO_SEND_TIMEOUT_SECONDS)
         if res.returncode == 0:
             notified.append(session.id)
         else:
-            errors.append(f"{session.id}: {_format_cmd_error(res)}")
+            errors.append(f"{session.id}: {cmd_detail(res)}")
     return str(path), tuple(notified), tuple(errors)
 
 
@@ -504,7 +384,7 @@ def sync_project_rules(
     if isinstance(fetched, (DaemonOffline, CliContractError)):
         return fetched
 
-    resolved_ao, get_ao_version, current_orch, current_agent = fetched
+    client, current_orch, current_agent = fetched
     expected_orch = merge_managed_block(
         current_orch,
         bundle.orchestrator_rules,
@@ -526,9 +406,7 @@ def sync_project_rules(
             project_id,
             bundle.orchestrator_rules,
             state_dir=state_dir,
-            runner=runner,
-            ao_bin=resolved_ao,
-            ao_timeout=ao_timeout,
+            client=client,
         )
         return replace(
             result,
@@ -549,7 +427,7 @@ def sync_project_rules(
             )
         )
 
-    argv: list[str] = [resolved_ao, "project", "set-config", project_id]
+    argv: list[str] = [client.ao_bin, "project", "set-config", project_id]
     if orch_needed:
         argv.extend(["--orchestrator-rules", expected_orch])
     if agent_needed:
@@ -568,24 +446,9 @@ def sync_project_rules(
             argv=tuple(argv),
         )
 
-    set_cmd = f"ao project set-config {project_id} --json"
-    set_res = run_guarded(runner, argv, ao_timeout, scope="rules_sync")
-    if set_res.returncode != 0:
-        if _is_daemon_unreachable(set_res):
-            return DaemonOffline(reason=_format_cmd_error(set_res))
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=set_cmd,
-            detail=_format_cmd_error(set_res),
-        )
-
-    set_payload, json_err = _parse_json(set_res.stdout)
-    if json_err is not None or not isinstance(set_payload, dict):
-        return CliContractError(
-            ao_version=get_ao_version(),
-            command=set_cmd,
-            detail=json_err or "project set-config payload is not a JSON object",
-        )
+    set_payload = client.set_config(argv)
+    if isinstance(set_payload, AoError):
+        return client.stop(set_payload)
 
     return notify(
         RulesSyncResult(

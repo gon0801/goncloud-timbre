@@ -28,7 +28,7 @@ MAX_LINES = 1000
 # Files above MAX_LINES when the list was written (2026-11-29), with their size then.
 SIZE_EXCEPTIONS: dict[str, int] = {
     "timbre/dispatch.py": 2444,
-    "timbre/lector.py": 1579,
+    "timbre/lector.py": 1365,
     "tests/test_timbre.py": 7983,
     "tests/test_lector.py": 3178,
     "tests/test_detector.py": 1971,
