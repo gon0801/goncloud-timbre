@@ -1647,6 +1647,61 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertTrue(silence.is_silenced("proj-a"))
             self.assertEqual(silence.entries["proj-a"]["reason"], "orch_unresponsive_2_alerts")
 
+    def test_one_escalation_per_project_per_tick(self) -> None:
+        """B4: two notices of an already-unanswered project in one tick escalate once, not twice."""
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            t_orch = _utc(2026, 11, 22, 10, 0, 0)
+            t_tick = _utc(2026, 11, 22, 10, 10, 0)
+            seeded = TimbreState()
+            seeded.unanswered_streak["proj-a"] = 2
+            seeded.save(state_dir / "state.json")
+            world = FakeAoWorld(
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_orch + timedelta(minutes=1),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-2",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=t_orch + timedelta(minutes=2),
+                    ),
+                ]
+            )
+            notifier = FakeNotifier()
+
+            rep = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t_tick,
+            )
+
+            events = [action["event"] for action in rep.actions]
+            self.assertEqual(rep.status, "ok")
+            self.assertEqual(events.count("escalated_unresponsive"), 1)
+            self.assertEqual(events.count("suppressed_silenced"), 1)
+            self.assertEqual(len(notifier.messages), 1)
+            self.assertIn("2 avisos seguidos", notifier.messages[0])
+            self.assertEqual(world.send_calls, [])
+            silence = SilenceStore.load(state_dir / "silence.json")
+            self.assertEqual(silence.entries["proj-a"]["reason"], "orch_unresponsive_2_alerts")
+
     def test_f4_and_f5_notify_david_directly_and_retry_pending_alerts(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
