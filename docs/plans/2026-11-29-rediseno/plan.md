@@ -1462,3 +1462,28 @@ y `p7` (la reversión de emergencia ya no duplica) se volvieron a correr y dan s
 7. **Ida y vuelta en la red** (`--reverse` variante d). El PR4 siempre escribe `version: 1`.
 8. **Un repo con 200 o más PR** queda con hueco `PRS` sin aviso: a seguimiento en el issue #21.
 9. **El canario con pocas marcas:** el ensayo en sombra de Gon-PC es obligatorio antes de la ola 2.
+
+## 17. Ronda 3 de Fable: APROBADO CON NOTAS
+
+Veredicto final: APROBADO CON NOTAS, sin P0 ni P1. Publicado íntegro en el PR #20. Según la política de rondas,
+las notas P2 se anotan y el plan se integra. Cada nota se aplica en el PR que toca su parte; quien implemente ese PR
+la trata como parte de su encargo.
+
+1. **PR5.** En la regla 1 de §4.3, `cli_contract_error` **sí** guarda cuando avisa o encola la deriva, y ese guardado
+   sigue el orden fijo. El ejemplo correcto de tick que no guarda es `busy`, `daemon_offline` o `state_error`. Lo
+   protege `test_cli_contract_error_fail_closed_and_deduped_telegram`.
+2. **PR5.** Mover la foto, en el paso (c) o en la regla 3, solo lo hace un tick real, nunca un dry-run. Es de mejor
+   esfuerzo: si falla (en Windows, por un archivo abierto), queda un evento y se reintenta en la carga siguiente, sin
+   tumbar el tick. Con v2 ya escrito, la foto sobrante es inocua.
+3. **PR5.** `remigrated_v1` mira `respaldos/last_foto.v1.*`, que solo existe tras una migración completa, y no
+   `respaldos/state.v1.*`. Así un corte entre (a) y (b) no da un falso aviso.
+4. **PR11.** Un `state.json` con `version: 1` se trata como arranque en frío con el aviso `remigrated_v1`, nunca como
+   `state_error`: borrar el archivo sería reenviar todo lo vigente. Antes del `pull` de la ola 4 se comprueba que las
+   tres máquinas están en `version: 2`.
+5. **PR0 y despliegue.** Para comparar los PR de las olas 2 y 3, la base de la red es el último merge de la ola 1, que
+   debe dar una traza idéntica sin máscaras. `c46fabe` queda como base solo para la ola 1.
+6. **PR5.** La prueba de P1-3 gana el caso del primer guardado que falla: con `atomic_write_json` fallando, la foto
+   sigue en su sitio.
+7. **Runbooks (§4.4 y §8).** Un solo patrón: `pgrep -f "[t]imbre tick"`. Con `sh -c`, el patrón sin corchetes
+   encuentra al propio shell que lo ejecuta.
+8. **PR8.** En el esqueleto, `Outcome` lleva `deferrals` (lo que usa `ci_kept_by`) en lugar de `kept_ci`.
