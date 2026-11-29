@@ -2103,8 +2103,7 @@ class TestTheCoordinatorReadsSpanish(unittest.TestCase):
                  "PR #20 aprobado sobre 20cafeff con CI en verde. Intégralo con "
                  f"gh pr merge 20 --merge --match-head-commit {_sha(20)}."),
                 ("F2_pr_approved", f"f2a:proj-es:pr21:{_sha(21)}",
-                 "PR #21 aprobado sobre 21cafeff y no tiene CI. Si tus reglas lo permiten, "
-                 f"intégralo con gh pr merge 21 --merge --match-head-commit {_sha(21)}."),
+                 "PR #21 aprobado sobre 21cafeff y no tiene CI. Sigue tus reglas para un PR sin CI."),
                 ("F3_review_cancelled", "f3a:proj-es:pr30:run-30",
                  f"La revisión run-30 del PR #30 se canceló. {rerun}"),
                 ("F3_review_cancelled", "f3a:proj-es:pr31:run-31",
@@ -2135,7 +2134,8 @@ class TestTheCoordinatorReadsSpanish(unittest.TestCase):
                 notice = f"[TIMBRE] {hecho.kind} ({hecho.project_id}): {hecho.summary}"
                 self.assertLessEqual(len(notice), 400)
                 self.assertTrue(
-                    notice.endswith(("--rerun o con otro revisor.", "fffff.", "con éxito", "con fallo")),
+                    notice.endswith(("--rerun o con otro revisor.", "fffff.", "un PR sin CI.", "con éxito",
+                                     "con fallo")),
                     notice,
                 )
 

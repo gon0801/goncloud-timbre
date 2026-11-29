@@ -53,9 +53,13 @@ _REVIEW_ACTION = "Lanza otra con ao review trigger {worker} --rerun o con otro r
 
 # F2a carries `passing` or `none`, F2b `passing` or `failing`, F3a `cancelled` or
 # `failed`, F3b `running` or `pending`: the detector never emits any other.
-_APPROVED_CI = {
-    "passing": "con CI en verde. Intégralo",
-    "none": "y no tiene CI. Si tus reglas lo permiten, intégralo",
+# Without CI the coordinator's rules decide; the notice pushes towards no merge.
+_APPROVED = {
+    "passing": (
+        "PR #{pr} aprobado sobre {short} con CI en verde. "
+        "Intégralo con gh pr merge {pr} --merge --match-head-commit {sha}."
+    ),
+    "none": "PR #{pr} aprobado sobre {short} y no tiene CI. Sigue tus reglas para un PR sin CI.",
 }
 # Each phrase is as long as the English one it replaced: an F2b shares its notice
 # with the worker's F1, and the length decides where that notice splits and so the
@@ -563,8 +567,7 @@ def _review_fact(p: _Project, t: _Tick, review: ReviewSnapshot, pr: PrSnapshot) 
             "F2_pr_approved",
             p,
             keys.f2a(p.id, pr.number, pr.head_sha),
-            f"PR #{pr.number} aprobado sobre {pr.head_sha[:8]} {_APPROVED_CI[pr.ci_state]} "
-            f"con gh pr merge {pr.number} --merge --match-head-commit {pr.head_sha}.",
+            _APPROVED[pr.ci_state].format(pr=pr.number, short=pr.head_sha[:8], sha=pr.head_sha),
             pr_number=pr.number,
         )
     if review.status in ("cancelled", "failed"):
