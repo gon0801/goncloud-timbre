@@ -11,7 +11,7 @@ python -m timbre tick --state-dir <dir> --dry-run --json       # one tick, no se
 python -m timbre detect --foto <foto.json> --prev-foto <prev.json> --json
 python -m timbre rules check <project-id> --json
 python -m timbre rules sync <project-id> --dry-run --json
-python3 tools/replay_diff.py --base <sha> --seeds 50            # base vs working tree, tick by tick
+python3 tools/replay_diff.py --base <sha> --seeds 500           # base vs working tree, tick by tick; <sha> = the commit the change starts from (0ff120c for the rest of wave 1), never c46fabe
 python3 tools/dup_sends.py <state_dir>/events.jsonl --since <ts> # a fact delivered twice
 python3 -I tools/redact_state.py <state_dir> <out_dir> machine-<name>
 ```

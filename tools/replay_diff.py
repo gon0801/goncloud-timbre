@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """Compare Timbre's outward behaviour between a base commit and the working tree.
 
-    python3 tools/replay_diff.py --base c46fabe --seeds 50
-    python3 tools/replay_diff.py --base c46fabe --seeds 50 --cut-migration 5
-    python3 tools/replay_diff.py --base c46fabe --seeds 50 --cut-migration 5 --no-write-first
-    python3 tools/replay_diff.py --base c46fabe --seeds 50 --reverse 6 --variant emergency
+    python3 tools/replay_diff.py --base 0ff120c --seeds 500
+    python3 tools/replay_diff.py --base 0ff120c --seeds 500 --cut-migration 5
+    python3 tools/replay_diff.py --base 0ff120c --seeds 500 --cut-migration 5 --no-write-first
+    python3 tools/replay_diff.py --base 0ff120c --seeds 500 --reverse 6 --variant emergency
     python3 tools/replay_diff.py --base c46fabe --seeds 50 --write-golden tests/replay/golden
+
+Which base. A refactor is compared against the commit it changes, with no declared
+differences at all. For the rest of wave 1 that is `0ff120c` (main with B4 and B7);
+for waves 2 and 3, the last merge of wave 1 (plan §17 note 5). `c46fabe`, which has
+neither fix, is only the origin of the recorded golden traces: against it B4 shows as
+a declared difference, and 7 of 500 seeds stay undeclared because B4 changes a later
+prune or queue (seed 25 is one), so it is not a clean base for a refactor.
 
 The base is checked out in a temporary `git worktree`. Every scenario runs in two
 `python -I` subprocesses, one per tree, both with the head's double, generator and
@@ -262,7 +269,7 @@ def parse_seeds(raw: str) -> list[int]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--base", help="commit to compare against (c46fabe for wave 1)")
+    parser.add_argument("--base", help="commit to compare against: the commit the change starts from (0ff120c for the rest of wave 1; c46fabe only for --write-golden)")
     parser.add_argument("--base-tree", type=Path, help="use this checkout as the base instead of a worktree")
     parser.add_argument("--head", type=Path, default=ROOT,
                         help="checkout whose timbre runs as the head (default: this working tree)")
@@ -285,6 +292,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if (args.base is None) == (args.base_tree is None):
         parser.error("pass exactly one of --base and --base-tree")
+    if args.base_tree is not None and args.base_tree.resolve() == args.head.resolve():
+        parser.error("--base-tree is the head itself: the comparison would always match")
     if args.write_golden is not None and args.base is None:
         parser.error("--write-golden records from a commit: use --base")
     if args.cut_migration is not None and args.reverse is not None:
