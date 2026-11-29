@@ -85,6 +85,7 @@ once the mistake cannot happen.
 | A quota hour is read from the whole error, never a truncated one | `TURN_TRANSCRIPT_CAP`, `TURN_TRANSCRIPT_FULL_CAP`, `_quota_error_lost_its_middle` in `timbre/lector.py`; `test_a_truncated_quota_error_is_read_again_without_cap` |
 | F6 never claims silence it could not see | `progress_covers_turn` in `timbre/lector.py` and `unknown_progress` in `timbre/detector.py`; `tests/test_timbre.py::TestTheFalseSilenceOf20261124` |
 | A report AO never delivered is news even when no turn moved | `F8_worker_report` in `timbre/detector.py`; `tests/test_timbre.py::TestTheReportThatNeverWokeAnyone`, `tests/test_detector.py::TestTheReportTheCoordinatorNeverSaw` |
+| `gh pr list` asks for `GH_PR_LIST_LIMIT` PRs, and a response that reaches it is a repo read failure, never "the rest closed" | `GH_PR_LIST_LIMIT` in `timbre/guard.py`, the limit check in `read_foto` (`timbre/lector.py`); `tests/test_lector.py::TestTheGhPrListLimit` |
 | Reading AO's stored reports is read-only and never stops the tick | `_read_pending_reports` (`mode=ro`, errors into `Foto.reports_error`) in `timbre/lector.py`; `tests/test_lector.py::TestThePendingReportsRead` |
 | Only `ao send` to a live orchestrator of the project | `ActionGuard` in `timbre/dispatch.py`; `tests/test_guard.py` |
 | The synced rules live in `rules/` and reach a project only through `timbre rules sync` | `timbre/rules.py`; `tests/test_rules.py` |

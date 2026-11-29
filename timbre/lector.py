@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 from timbre.guard import (
+    GH_PR_LIST_LIMIT,
     CmdResult,
     CommandRunner,
     is_valid_github_repo,
@@ -1518,6 +1519,8 @@ def read_foto(
                         repo,
                         "--state",
                         "open",
+                        "--limit",
+                        str(GH_PR_LIST_LIMIT),
                         "--json",
                         "number,state,headRefOid,updatedAt,statusCheckRollup",
                     ],
@@ -1533,6 +1536,15 @@ def read_foto(
                 gh_payload, json_err = _parse_json(gh_res.stdout)
                 if json_err is not None:
                     gh_errors.append(f"gh pr list invalid JSON for {repo}: {json_err}")
+                    failed_gh_repos.add(repo_key)
+                    continue
+                if isinstance(gh_payload, list) and len(gh_payload) >= GH_PR_LIST_LIMIT:
+                    # A full page may hide open PRs: reading it as complete would make the
+                    # missing ones look closed. Keep the repo's previous PRs instead (B7).
+                    gh_errors.append(
+                        f"gh pr list returned the limit of {GH_PR_LIST_LIMIT} PRs for {repo}; "
+                        "treated as unread"
+                    )
                     failed_gh_repos.add(repo_key)
                     continue
                 parsed_prs = _parse_gh_prs(

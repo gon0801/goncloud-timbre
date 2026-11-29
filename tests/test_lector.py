@@ -416,6 +416,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/goncloud-openclaw",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): _ok(
@@ -619,6 +621,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/goncloud-openclaw",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): CmdResult(returncode=124, stdout="", stderr="command timed out after 15s"),
@@ -710,6 +714,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/repo-a",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): _ok([]),
@@ -775,6 +781,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/repo-b",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 )
@@ -854,6 +862,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/goncloud-Orbit",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): _ok(
@@ -1004,6 +1014,8 @@ class TestReadFoto(unittest.TestCase):
                         "gon0801/good-repo",
                         "--state",
                         "open",
+                        "--limit",
+                        "200",
                         "--json",
                         "number,state,headRefOid,updatedAt,statusCheckRollup",
                     ): _ok([]),
@@ -1101,6 +1113,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/goncloud-orbit",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): _ok(
@@ -1196,6 +1210,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/goncloud-Orbit",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): _ok(
@@ -1309,6 +1325,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/goncloud-Orbit",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): _ok(
@@ -1402,6 +1420,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/goncloud-Orbit",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): _ok(
@@ -1508,6 +1528,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/goncloud-Orbit",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): _ok(
@@ -1602,6 +1624,8 @@ class TestReadFoto(unittest.TestCase):
                 "gon0801/goncloud-Orbit",
                 "--state",
                 "open",
+                "--limit",
+                "200",
                 "--json",
                 "number,state,headRefOid,updatedAt,statusCheckRollup",
             ): _ok(
@@ -1725,6 +1749,8 @@ class TestReadFoto(unittest.TestCase):
                     "gon0801/goncloud-flex",
                     "--state",
                     "open",
+                    "--limit",
+                    "200",
                     "--json",
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 ): _ok(
@@ -2994,6 +3020,8 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
                 "org/repo",
                 "--state",
                 "open",
+                "--limit",
+                "200",
                 "--json",
                 "number,state,headRefOid,updatedAt,statusCheckRollup",
             ): _ok(
@@ -3089,3 +3117,62 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheGhPrListLimit(unittest.TestCase):
+    """B7: `gh pr list` returns at most 30 PRs unless told otherwise. Timbre asks for 200
+    and never reads a full page as "these are all the open PRs"."""
+
+    _GH_ARGS = (
+        "/bin/gh",
+        "pr",
+        "list",
+        "--repo",
+        "org/repo",
+        "--state",
+        "open",
+        "--limit",
+        "200",
+        "--json",
+        "number,state,headRefOid,updatedAt,statusCheckRollup",
+    )
+
+    @staticmethod
+    def _pr(number: int) -> dict[str, object]:
+        return {
+            "number": number,
+            "headRefOid": f"{number:040x}",
+            "state": "OPEN",
+            "statusCheckRollup": [],
+            "updatedAt": "2026-11-29T10:02:00Z",
+        }
+
+    def _read(self, pr_count: int):
+        from datetime import datetime, timezone
+
+        responses = TestReviewStatusAndEnumResilience()._responses(review_status="completed")
+        for key in [k for k in responses if k[:3] == ("/bin/gh", "pr", "list")]:
+            del responses[key]
+        responses[self._GH_ARGS] = _ok([self._pr(n) for n in range(1, pr_count + 1)])
+        now = datetime(2026, 11, 29, 10, 4, 0, tzinfo=timezone.utc)
+        outcome = read_foto(
+            runner=FakeRunner(responses), ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: now
+        )
+        self.assertIsInstance(outcome, FotoOk)
+        assert isinstance(outcome, FotoOk)
+        return outcome.foto
+
+    def test_a_repo_at_the_gh_limit_is_a_gap_not_closed_prs(self) -> None:
+        foto = self._read(200)
+        self.assertEqual(foto.failed_gh_repos, ("org/repo",))
+        self.assertEqual(foto.open_prs, ())
+        self.assertEqual(
+            foto.gh_errors,
+            ("gh pr list returned the limit of 200 PRs for org/repo; treated as unread",),
+        )
+
+    def test_a_repo_under_the_limit_reads_every_pr(self) -> None:
+        foto = self._read(199)
+        self.assertEqual(foto.failed_gh_repos, ())
+        self.assertEqual(len(foto.open_prs), 199)
+        self.assertEqual(foto.gh_errors, ())
