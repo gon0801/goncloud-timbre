@@ -1438,7 +1438,7 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(r2.actions[0]["event"], "sent")
 
     def test_rate_cap_allows_six_and_pauses_until_rolling_window_clears(self) -> None:
-        self.assertEqual(TickConfig().rate_cap_per_hour, 20)
+        self.assertEqual(TickConfig().rate_cap_per_hour, 0)
         cap_cfg = TickConfig(rate_cap_per_hour=6)
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
@@ -1551,6 +1551,52 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 7)
             self.assertTrue(any(a["event"] == "sent" for a in rep8.actions))
+
+    def test_default_has_no_rate_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            base = _utc(2026, 11, 22, 10, 0, 0)
+            state = TimbreState(
+                hourly_sends={
+                    "proj-a": [format_utc_timestamp(base + timedelta(minutes=i)) for i in range(20)]
+                }
+            )
+            state.save(state_dir / "state.json")
+            world = FakeAoWorld()
+            notifier = FakeNotifier()
+            t_orch = base + timedelta(minutes=20)
+            t_worker = t_orch + timedelta(minutes=1)
+            t_tick = t_orch + timedelta(minutes=5)
+            world.sessions = [
+                _make_ao_session_json(
+                    session_id="orch-a",
+                    project_id="proj-a",
+                    role="orchestrator",
+                    activity="idle",
+                    last_activity_at=t_orch,
+                ),
+                _make_ao_session_json(
+                    session_id="w-21",
+                    project_id="proj-a",
+                    role="worker",
+                    activity="idle",
+                    last_activity_at=t_worker,
+                ),
+            ]
+
+            rep = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t_tick,
+            )
+
+            self.assertTrue(any(a["event"] == "sent" for a in rep.actions), rep.actions)
+            self.assertEqual(len(world.send_calls), 1)
+            self.assertEqual(len(notifier.messages), 0)
+            self.assertEqual(len(TimbreState.load(state_dir / "state.json").hourly_sends["proj-a"]), 21)
 
     def test_two_unanswered_alerts_escalates_and_silences_on_third(self) -> None:
         with tempfile.TemporaryDirectory() as td:
