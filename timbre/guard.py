@@ -27,6 +27,9 @@ MESSAGE_PREFIX = "[TIMBRE] "
 MAX_MESSAGE_LEN = 400
 
 _GH_PR_JSON_FIELDS = "number,state,headRefOid,updatedAt,statusCheckRollup"
+# `gh pr list` stops at 30 PRs unless told otherwise. A response that reaches this limit may
+# be incomplete, so the reader treats it as unread instead of as "these are all the open PRs".
+GH_PR_LIST_LIMIT = 200
 _ALLOWED_RULES_SYNC_FLAGS: frozenset[str] = frozenset(
     {"--orchestrator-rules", "--agent-rules"}
 )
@@ -306,10 +309,11 @@ def _validate_read(bin_name: str, args: list[str]) -> None:
 
     if bin_name == "gh":
         if (
-            len(args) == 8
+            len(args) == 10
             and args[:3] == ["pr", "list", "--repo"]
             and is_valid_github_repo(args[3])
-            and args[4:] == ["--state", "open", "--json", _GH_PR_JSON_FIELDS]
+            and args[4:]
+            == ["--state", "open", "--limit", str(GH_PR_LIST_LIMIT), "--json", _GH_PR_JSON_FIELDS]
         ):
             return
         raise LockViolationError(f"forbidden gh command in 'read' scope: {args!r}")
