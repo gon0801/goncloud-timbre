@@ -75,7 +75,9 @@ def _test_index(root: Path) -> tuple[dict[str, set[str]], set[str]]:
 def missing_citations(md_text: str, root: Path = ROOT) -> list[str]:
     """Citations of the rules table that point at nothing in `root`."""
     classes, test_names = _test_index(root)
-    code = "\n".join(p.read_text(encoding="utf-8") for p in sorted((root / "timbre").glob("*.py")))
+    sources = [*sorted((root / "timbre").glob("*.py")), *sorted((root / "tools").glob("*.py")),
+               *sorted((root / "tests").rglob("*.py"))]
+    code = "\n".join(p.read_text(encoding="utf-8") for p in sources)
     missing: list[str] = []
     for cell in _rules_table_cells(md_text):
         for token in _CELL_TOKEN.findall(cell):
@@ -93,8 +95,8 @@ def missing_citations(md_text: str, root: Path = ROOT) -> list[str]:
                         missing.append(token)
                 elif parts[0] not in classes or (len(parts) > 1 and parts[1] not in classes[parts[0]]):
                     missing.append(token)
-            elif token.endswith((".py", ".md")):
-                if not (root / token).is_file():
+            elif token.endswith((".py", ".md", "/")):
+                if not (root / token).exists():
                     missing.append(token)
             elif token.lstrip("._").startswith(("test_", "Test")):
                 if token.lstrip("._") not in test_names:
@@ -131,18 +133,19 @@ class TestAgentsMdCitations(unittest.TestCase):
             sys.stderr.write(message + "\n")
 
     def test_the_checker_flags_what_does_not_exist(self) -> None:
+        ghost = "no_such_" + "function_anywhere"  # built, so this file does not define the word
         table = "\n".join([
             "## Rules and what enforces them",
             "| Rule | Enforced by |",
             "| --- | --- |",
             "| one | `fact_client_message_id` in `timbre/dispatch.py`; `tests/test_guard.py` |",
-            "| two | `no_such_function_anywhere` in `timbre/nowhere.py`; "
+            f"| two | `{ghost}` in `timbre/nowhere.py`; "
             "`tests/test_timbre.py::TestNoSuchClass`, `TestDispatchFlows::test_no_such_test`, "
             "`test_no_such_test_either`, `rules/worker.md`, `mode=ro`, `ao send` |",
         ])
         self.assertEqual(
             missing_citations(table),
-            ["no_such_function_anywhere", "timbre/nowhere.py", "tests/test_timbre.py::TestNoSuchClass",
+            [ghost, "timbre/nowhere.py", "tests/test_timbre.py::TestNoSuchClass",
              "TestDispatchFlows::test_no_such_test", "test_no_such_test_either"],
         )
 
