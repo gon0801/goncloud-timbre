@@ -447,7 +447,7 @@ def format_notice_message(notice: Notice) -> str:
 
 @dataclass(frozen=True, slots=True)
 class TickConfig:
-    rate_cap_per_hour: int = 20
+    rate_cap_per_hour: int = 0
     max_unanswered_alerts: int = 2
     idle_seconds: int = 120
     stall_seconds: int = 600
@@ -1983,7 +1983,7 @@ def run_tick(
                 if _safe_ts_after(raw, cutoff)
             ]
             state.hourly_sends[pid] = recent
-            if len(recent) >= config.rate_cap_per_hour:
+            if config.rate_cap_per_hour > 0 and len(recent) >= config.rate_cap_per_hour:
                 reason = f"rate_cap_{config.rate_cap_per_hour}_per_hour"
                 friendly_machine = _friendly_machine_name(curr_foto.machine)
                 esc_text = (
