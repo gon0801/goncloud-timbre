@@ -3353,6 +3353,93 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertIn("ao session get goncloud-orbit-34 --transcript 20", message)
             self.assertIn("PR #746", message)
 
+    def test_f1_with_three_ci_done_keeps_its_keys_and_cids_under_the_cap(self) -> None:
+        """The longest grouped notice: F1 and three F2b of one worker, production ids.
+
+        It splits by the 400-character cap, every message fits whole, and the keys and
+        client_message_ids are the ones the English texts produced (PR-ES): this test
+        passes unchanged on the commit before the Spanish summaries.
+        """
+        t0 = _utc(2026, 11, 23, 19, 36, 16)
+        repo = "gon0801/goncloud-timbre"
+        heads = {746: "d9281fe0a1b2c3d4", 747: "e1f2a3b4c5d6e7f8", 748: "0a1b2c3d4e5f6a7b"}
+        outcome = {746: "SUCCESS", 747: "FAILURE", 748: "SUCCESS"}
+
+        def worker(activity: str) -> dict[str, Any]:
+            return _make_ao_session_json(
+                session_id="goncloud-orbit-34",
+                project_id="goncloud-orbit",
+                role="worker",
+                status="pr_open",
+                activity=activity,
+                last_activity_at=t0,
+                pr_numbers=sorted(heads),
+            )
+
+        def tick(world: FakeAoWorld, state_dir: Path, at: datetime) -> TickReport:
+            return run_tick(
+                state_dir=state_dir,
+                machine="Gon-PC",
+                runner=world,
+                notifier=FakeNotifier(),
+                ao_bin="ao",
+                gh_bin="gh",
+                now=lambda: at,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            world = FakeAoWorld(
+                projects=[{"id": "goncloud-orbit", "repo": f"git@github.com:{repo}.git"}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="goncloud-orbit-32",
+                        project_id="goncloud-orbit",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t0 - timedelta(minutes=1),
+                    ),
+                    worker("active"),
+                ],
+                prs_by_repo={
+                    repo: [
+                        _pr_payload(n, head, status="IN_PROGRESS", conclusion="", updated_at=t0)
+                        for n, head in heads.items()
+                    ]
+                },
+            )
+            tick(world, state_dir, t0)
+
+            world.sessions[1] = worker("idle")
+            done_at = t0 + timedelta(seconds=1000)
+            world.prs_by_repo[repo] = [
+                _pr_payload(n, head, status="COMPLETED", conclusion=outcome[n], updated_at=done_at)
+                for n, head in heads.items()
+            ]
+            report = tick(world, state_dir, done_at)
+
+            f1 = f"f1:goncloud-orbit:goncloud-orbit-34:{format_utc_timestamp(t0)}"
+            f2b = {
+                n: f"f2b:goncloud-orbit:pr{n}:{head}:{'failing' if n == 747 else 'passing'}"
+                for n, head in heads.items()
+            }
+            notice_keys = [f"{f1}|{f2b[746]}", f"{f2b[747]}|{f2b[748]}"]
+            self.assertEqual(
+                [(a["kind"], a["fact_key"], a["event"]) for a in report.actions],
+                [
+                    ("F1_worker_idle+F2_ci_done", notice_keys[0], "sent"),
+                    ("F2_ci_done", notice_keys[1], "sent"),
+                ],
+            )
+            self.assertEqual(
+                [call[call.index("--client-message-id") + 1] for call in world.send_calls],
+                [fact_client_message_id(key) for key in notice_keys],
+            )
+            for call in world.send_calls:
+                message = call[call.index("--message") + 1]
+                self.assertLessEqual(len(message), 400)
+                self.assertFalse(message.endswith("..."))
+
     def test_recovering_a_pending_notice_does_not_mark_a_newer_fact_sent(self) -> None:
         t0 = _utc(2026, 11, 22, 10, 0, 0)
         head = "abcdef1234567890"

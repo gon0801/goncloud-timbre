@@ -49,6 +49,21 @@ _F8_ACTION = (
     "Compáralo con el estado actual y sigue el plan desde ahí."
 )
 
+_REVIEW_ACTION = "Lanza otra con ao review trigger {worker} --rerun o con otro revisor."
+
+# F2a carries `passing` or `none`, F2b `passing` or `failing`, F3a `cancelled` or
+# `failed`, F3b `running` or `pending`: the detector never emits any other.
+_APPROVED_CI = {
+    "passing": "con CI en verde. Intégralo",
+    "none": "y no tiene CI. Si tus reglas lo permiten, intégralo",
+}
+# Each phrase is as long as the English one it replaced: an F2b shares its notice
+# with the worker's F1, and the length decides where that notice splits and so the
+# client_message_id it goes out under.
+_CI_DONE = {"passing": "con éxito", "failing": "con fallo"}
+_REVIEW_ENDED = {"cancelled": "se canceló", "failed": "falló"}
+_REVIEW_WAITING = {"running": "en curso", "pending": "pendiente"}
+
 _F9_ACTION = (
     "Trabajador nuevo; lee su encargo: ao session get {session} --transcript 40. "
     "Si lo lanzaste tú y ya cumple la Compuerta de plan, no hagas nada; si no, "
@@ -548,7 +563,8 @@ def _review_fact(p: _Project, t: _Tick, review: ReviewSnapshot, pr: PrSnapshot) 
             "F2_pr_approved",
             p,
             keys.f2a(p.id, pr.number, pr.head_sha),
-            f"PR #{pr.number} approved on {pr.head_sha[:8]} with CI {pr.ci_state}",
+            f"PR #{pr.number} aprobado sobre {pr.head_sha[:8]} {_APPROVED_CI[pr.ci_state]} "
+            f"con gh pr merge {pr.number} --merge --match-head-commit {pr.head_sha}.",
             pr_number=pr.number,
         )
     if review.status in ("cancelled", "failed"):
@@ -556,7 +572,8 @@ def _review_fact(p: _Project, t: _Tick, review: ReviewSnapshot, pr: PrSnapshot) 
             "F3_review_cancelled",
             p,
             keys.f3a(p.id, pr.number, review.run_id),
-            f"PR #{pr.number} review {review.run_id} {review.status}",
+            f"La revisión {review.run_id} del PR #{pr.number} {_REVIEW_ENDED[review.status]}. "
+            + _REVIEW_ACTION.format(worker=review.session_id),
             pr_number=pr.number,
         )
     if review.status not in ("running", "pending"):
@@ -568,7 +585,9 @@ def _review_fact(p: _Project, t: _Tick, review: ReviewSnapshot, pr: PrSnapshot) 
         "F3_review_stalled",
         p,
         keys.f3b(p.id, pr.number, review.run_id),
-        f"PR #{pr.number} review {review.run_id} {review.status} for {int(stalled_seconds)}s",
+        f"La revisión {review.run_id} del PR #{pr.number} lleva {int(stalled_seconds)}s "
+        f"{_REVIEW_WAITING[review.status]} sin veredicto. "
+        + _REVIEW_ACTION.format(worker=review.session_id),
         pr_number=pr.number,
     )
 
@@ -619,7 +638,7 @@ def _f2b(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
                 "F2_ci_done",
                 p,
                 keys.f2b(p.id, num, pr.head_sha, pr.ci_state),
-                f"PR #{num} CI pending -> {pr.ci_state} on {pr.head_sha[:8]}",
+                f"PR #{num} en {pr.head_sha[:8]}: CI terminó {_CI_DONE[pr.ci_state]}",
                 session_id=owners[0].id if len(owners) == 1 else None,
                 pr_number=num,
             )
