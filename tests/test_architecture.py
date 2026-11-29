@@ -25,11 +25,9 @@ KEY_PREFIXES = (
     "rate_cap:", "rules:",
 )
 # Keys still built in place, on purpose:
-# - `rate_cap:` belongs to the dead hourly cap (`rate_cap_per_hour=0`); the PR4 deletes
-#   it whole, so moving it to `keys.py` first would only be deleted twice.
 # - `rules:` keys the one-off rules-sync notice of `rules.py`, outside the detected
 #   facts and their state; it has no episode the tick dedupes.
-KEY_EXCEPTIONS = frozenset({("dispatch.py", "rate_cap:"), ("rules.py", "rules:")})
+KEY_EXCEPTIONS = frozenset({("rules.py", "rules:")})
 
 
 def inline_keys(root: Path = PACKAGE) -> list[str]:
@@ -132,7 +130,12 @@ class TestEveryKeyComesFromKeys(unittest.TestCase):
             )
             (pkg / "rules.py").write_text('e = f"rules:{pid}:{sid}"\n', encoding="utf-8")
             self.assertEqual(
-                inline_keys(pkg), ["timbre/dispatch.py:1:quota_enter:", "timbre/dispatch.py:3:f5o:"]
+                inline_keys(pkg),
+                [
+                    "timbre/dispatch.py:1:quota_enter:",
+                    "timbre/dispatch.py:2:rate_cap:",
+                    "timbre/dispatch.py:3:f5o:",
+                ],
             )
 
 
@@ -156,6 +159,71 @@ class TestOneSourcePerKind(unittest.TestCase):
             self.assertEqual(
                 kind_policy_copies(pkg),
                 ["timbre/dispatch.py:1", "timbre/dispatch.py:2", "timbre/dispatch.py:3"],
+            )
+
+
+_PERSISTENT_MAPS = frozenset({
+    "sent_keys",
+    "pending_david_alerts",
+    "last_alert_check",
+    "unanswered_streak",
+    "quota_wait",
+    "covered_idle",
+    "pending_cuts",
+    "notified_nonstandard",
+    "hourly_sends",
+    "ignored_failed_turns",
+    "unreadable_since",
+    "cuts",
+})
+LEDGER_MODULE = "ledger.py"
+
+
+def persistent_map_touches(root: Path = PACKAGE) -> list[str]:
+    """Every use of a persistent map outside `ledger.py`, as `file:line:name`."""
+    found: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name == LEDGER_MODULE:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            name = None
+            if isinstance(node, ast.Attribute) and node.attr in _PERSISTENT_MAPS:
+                name = node.attr
+            elif isinstance(node, ast.Name) and node.id in _PERSISTENT_MAPS:
+                name = node.id
+            if name is not None:
+                found.append(f"timbre/{path.name}:{node.lineno}:{name}")
+    return sorted(found, key=lambda item: (item.split(":")[0], int(item.split(":")[1])))
+
+
+class TestOnlyTheLedgerTouchesPersistentMaps(unittest.TestCase):
+    def test_only_the_ledger_touches_persistent_maps(self) -> None:
+        self.assertEqual(
+            persistent_map_touches(), [], "read and write state through timbre/ledger.py"
+        )
+
+    def test_the_lint_catches_a_map_outside_the_ledger(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "ledger.py").write_text('x = {"sent_keys": {}}\n', encoding="utf-8")
+            (pkg / "dispatch.py").write_text(
+                'a = state.sent_keys["f1"]\n'
+                'b = state.quota_wait.get(pid)\n'
+                'c = state.notified_nonstandard\n'
+                'ok = state.marks.delivered("f1")\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                persistent_map_touches(pkg),
+                [
+                    "timbre/dispatch.py:1:sent_keys",
+                    "timbre/dispatch.py:2:quota_wait",
+                    "timbre/dispatch.py:3:notified_nonstandard",
+                ],
             )
 
 

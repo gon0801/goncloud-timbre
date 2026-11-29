@@ -259,6 +259,60 @@ class TestReplayDiffGuards(unittest.TestCase):
         self.assertEqual(replay_diff.first_difference([{"a": 1}, {"b": 1}], [{"a": 1}, {"b": 2}]), 1)
         self.assertEqual(replay_diff.first_difference([{"a": 1}], [{"a": 1}, {"b": 2}]), 1)
 
+    def test_the_state_comparison_drops_only_the_declared_dead_fields(self) -> None:
+        base = {
+            "version": 1,
+            "sent_keys": {},
+            "hourly_sends": {"proj-1": ["2026-11-29T10:00:00Z"]},
+            "quota_wait": {
+                "proj-1": {
+                    "since": "2026-11-29T10:00:00Z",
+                    "tz_label": "sin hora",
+                    "error_excerpt": "Usage limit reached",
+                    "david_notified_at": None,
+                }
+            },
+            "last_alert_check": {
+                "proj-1": {
+                    "orch_last_at": "2026-11-29T10:00:00Z",
+                    "fact_key": "f1:proj-1:sess-1:2026-11-29T09:00:00Z",
+                }
+            },
+        }
+        head = {
+            "version": 1,
+            "sent_keys": {},
+            "quota_wait": {"proj-1": {"since": "2026-11-29T10:00:00Z"}},
+            "last_alert_check": {
+                "proj-1": {"fact_key": "f1:proj-1:sess-1:2026-11-29T09:00:00Z"}
+            },
+        }
+        raw_base, raw_head = json.dumps(base), json.dumps(head)
+        self.assertIsNone(replay_diff.state_json_mismatch(raw_base, raw_head))
+
+        # A head that still writes a declared dead field fails on its own.
+        head["hourly_sends"] = {}
+        self.assertIn("hourly_sends", replay_diff.state_json_mismatch(
+            raw_base, json.dumps(head)
+        ) or "")
+
+        # Any real difference, or a missing file, is never equality.
+        head.pop("hourly_sends")
+        head["sent_keys"] = {"f1:proj-1:sess-1:x": {"status": "sent"}}
+        self.assertIsNotNone(replay_diff.state_json_mismatch(raw_base, json.dumps(head)))
+        self.assertIsNotNone(replay_diff.state_json_mismatch(raw_base, ""))
+        self.assertIsNotNone(replay_diff.state_json_mismatch("", raw_base))
+
+    def test_run_full_can_return_the_real_state_json(self) -> None:
+        result = replay_diff.run_full(ROOT, 1, include_gaps=False, state_json=True)
+        state_json = result["state_json"]
+        self.assertIsInstance(state_json, str)
+        self.assertTrue(state_json.strip(), "state.json came back empty")
+        payload = json.loads(state_json)
+        self.assertIn("sent_keys", payload)
+        self.assertNotIn("hourly_sends", payload)
+        self.assertEqual(replay_diff.head_dead_fields(state_json), [])
+
 
 GOLDEN_DIR = TESTS_DIR / "replay" / "golden"
 

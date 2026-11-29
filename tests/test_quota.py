@@ -15,7 +15,6 @@ from timbre.quota import (
     format_vancouver_hhmm,
     is_quota_error,
     next_check_after_probe,
-    parse_quota_resume,
     probe_interval,
     probe_summary,
     supersedes,
@@ -65,24 +64,24 @@ class TestQuotaParsing(unittest.TestCase):
     def test_reset_text_is_utc_plus_8_plus_two_minutes(self) -> None:
         # 20:26:24 UTC+8 = 12:26:24Z; the order asks for a 2 minute grace.
         self.assertEqual(
-            parse_quota_resume(REAL_2311, failed_at=_utc("2026-11-23T10:18:17Z")),
+            classify_provider_stop(REAL_2311, failed_at=_utc("2026-11-23T10:18:17Z")).resume_at,
             _utc("2026-11-23T12:28:24Z"),
         )
         self.assertEqual(
-            parse_quota_resume(REAL_1811, failed_at=_utc("2026-11-18T09:29:23Z")),
+            classify_provider_stop(REAL_1811, failed_at=_utc("2026-11-18T09:29:23Z")).resume_at,
             _utc("2026-11-18T13:58:24Z"),
         )
         self.assertEqual(QUOTA_GRACE.total_seconds(), 120)
 
     def test_missing_or_stale_reset_text_probes_instead(self) -> None:
-        self.assertIsNone(parse_quota_resume("Usage limit reached", failed_at=None))
-        self.assertIsNone(parse_quota_resume(None, failed_at=None))
+        self.assertIsNone(classify_provider_stop("Usage limit reached").resume_at)
+        self.assertIsNone(classify_provider_stop(None))
         # A reset before the failure cannot be the return we are waiting for.
         self.assertIsNone(
-            parse_quota_resume(
-                "your limit will reset at 2026-11-23 01:00:00",
+            classify_provider_stop(
+                "Usage limit reached; your limit will reset at 2026-11-23 01:00:00",
                 failed_at=_utc("2026-11-23T10:18:17Z"),
-            )
+            ).resume_at
         )
 
     def test_vancouver_is_utc_minus_7_after_the_permanent_change(self) -> None:

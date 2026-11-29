@@ -121,13 +121,6 @@ def _parse_resume(error: str, *, failed_at: datetime | None) -> datetime | None:
     return resume
 
 
-def parse_quota_resume(error: str | None, *, failed_at: datetime | None) -> datetime | None:
-    """Return the instant a quota error says it returns, or None."""
-    if not isinstance(error, str):
-        return None
-    return _parse_resume(error, failed_at=failed_at)
-
-
 def _provider_name(lowered_error: str) -> str | None:
     for marker, name in _PROVIDER_NAMES:
         if marker in lowered_error:

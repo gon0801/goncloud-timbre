@@ -13,7 +13,6 @@ from timbre.dispatch import AO_SEND_TIMEOUT_SECONDS, ActionGuard, fact_client_me
 from timbre.guard import (
     CommandRunner,
     LockViolationError,
-    run_subprocess,
     validate_command,
 )
 from timbre.lector import (
@@ -171,7 +170,7 @@ def _short_hash(text: str) -> str:
 def _fetch_project_rules(
     project_id: str,
     *,
-    runner: CommandRunner,
+    runner: CommandRunner | None,
     ao_bin: str | None,
     ao_timeout: float,
 ) -> tuple[AoClient, str, str] | DaemonOffline | CliContractError:
@@ -219,7 +218,7 @@ def check_project_rules(
     *,
     rules_dir: Path | None = None,
     replace_all: bool = False,
-    runner: CommandRunner = run_subprocess,
+    runner: CommandRunner | None = None,
     ao_bin: str | None = None,
     ao_timeout: float = DEFAULT_AO_TIMEOUT,
 ) -> RulesCheckResult | DaemonOffline | CliContractError:
@@ -365,7 +364,7 @@ def sync_project_rules(
     dry_run: bool = False,
     notify_live: bool = False,
     state_dir: Path | None = None,
-    runner: CommandRunner = run_subprocess,
+    runner: CommandRunner | None = None,
     ao_bin: str | None = None,
     ao_timeout: float = DEFAULT_AO_TIMEOUT,
 ) -> RulesSyncResult | DaemonOffline | CliContractError:

@@ -40,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--offline-at", type=int, help="force AO down on this tick")
     parser.add_argument("--export-after", action="store_true",
                         help="run `timbre state export-v1` after the last tick (PR5)")
+    parser.add_argument("--state-json", action="store_true",
+                        help="include the raw state.json left by the last tick")
     args = parser.parse_args(argv)
 
     _bootstrap(Path(args.tree).resolve())
@@ -49,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     seeds = [int(s) for s in args.seeds.split(",") if s.strip()]
     if args.work and len(seeds) != 1:
         raise SystemExit("--work takes exactly one seed")
+
+    def read_state(workspace: Workspace) -> str:
+        state_path = workspace.state_dir / "state.json"
+        return state_path.read_text(encoding="utf-8") if state_path.is_file() else ""
+
     for seed in seeds:
         scenario = generate(seed, include_gaps=args.include_gaps)
         if args.offline_at is not None:
@@ -59,14 +66,20 @@ def main(argv: list[str] | None = None) -> int:
             start = int(raw_start or 0)
             stop = int(raw_stop) if raw_stop else stop
         if args.work:
-            ticks = run_segment(scenario, Workspace(Path(args.work)), start, stop,
+            workspace = Workspace(Path(args.work))
+            ticks = run_segment(scenario, workspace, start, stop,
                                 export_after=args.export_after)
+            state_json = read_state(workspace)
         else:
             with tempfile.TemporaryDirectory() as tmp:
-                ticks = run_segment(scenario, Workspace(Path(tmp)), start, stop,
+                workspace = Workspace(Path(tmp))
+                ticks = run_segment(scenario, workspace, start, stop,
                                     export_after=args.export_after)
-        sys.stdout.write(json.dumps({"seed": seed, "scenario": scenario.sha256(), "ticks": ticks},
-                                    sort_keys=True, ensure_ascii=False) + "\n")
+                state_json = read_state(workspace)
+        result: dict[str, object] = {"seed": seed, "scenario": scenario.sha256(), "ticks": ticks}
+        if args.state_json:
+            result["state_json"] = state_json
+        sys.stdout.write(json.dumps(result, sort_keys=True, ensure_ascii=False) + "\n")
     return 0
 
 

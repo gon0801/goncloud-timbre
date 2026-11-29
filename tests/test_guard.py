@@ -22,7 +22,6 @@ from timbre.guard import (
     remote_telegram_command,
     resolve_ssh_binary,
     run_guarded,
-    run_subprocess,
     validate_command,
 )
 import timbre.lector as lector_mod
@@ -361,27 +360,6 @@ class TestGuardRejections(unittest.TestCase):
                 with self.assertRaises(LockViolationError):
                     validate_command([*base_cmd[:-1], bad_tr], scope="autostart")
 
-    def test_run_subprocess_defaults_to_read_scope_fail_closed(self) -> None:
-        with mock.patch("timbre.guard.subprocess.run") as mock_subproc:
-            with self.assertRaises(LockViolationError):
-                run_subprocess(
-                    [
-                        "ao",
-                        "send",
-                        "--session",
-                        "s1",
-                        "--steer",
-                        "--client-message-id",
-                        "cid-1",
-                        "--recover-only",
-                    ],
-                    10.0,
-                )
-            with self.assertRaises(LockViolationError):
-                run_subprocess(["ao", "status", "--json"], 10.0, shell=True)
-            mock_subproc.assert_not_called()
-
-
 class TestGuardAllowlistAndExecution(unittest.TestCase):
     """Valid commands pass validation across POSIX and Windows binary paths and scopes."""
 
@@ -505,7 +483,7 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
 
         self.assertEqual(seen_scopes, set(VALID_COMMAND_SCOPES))
 
-    def test_run_guarded_with_run_subprocess_dispatches_non_read_scope(self) -> None:
+    def test_run_guarded_with_a_real_runner_dispatches_non_read_scope(self) -> None:
         send_argv = [
             "ao",
             "send",
@@ -518,7 +496,7 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
         ]
         completed = subprocess.CompletedProcess(send_argv, 0, stdout="ok\n", stderr="")
         with mock.patch("timbre.guard.subprocess.run", return_value=completed) as mock_subproc:
-            res = run_guarded(run_subprocess, send_argv, 15.0, scope="send")
+            res = run_guarded(None, send_argv, 15.0, scope="send")
 
         self.assertEqual(res, CmdResult(0, "ok\n", ""))
         mock_subproc.assert_called_once()
@@ -550,7 +528,6 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
 
     def test_backward_compatible_reexports(self) -> None:
         self.assertIs(lector_mod.CmdResult, CmdResult)
-        self.assertIs(lector_mod.run_subprocess, run_subprocess)
         self.assertIs(dispatch_mod.LockViolationError, LockViolationError)
         self.assertIs(dispatch_mod._build_ssh_telegram_argv, build_ssh_telegram_argv)
         self.assertIs(timbre.validate_command, validate_command)
