@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "sent_keys": {
+    "f2b:proj-1:pr738:sha-1:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:39:47.984833Z",
+      "client_message_id": "88fa6fae588e95792b8d91a3",
+      "orch_id": "sess-53"
+    },
+    "f2b:proj-1:pr738:sha-2:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:44:54.245407Z",
+      "client_message_id": "546e73eca78455a8a929223b",
+      "orch_id": "sess-53"
+    },
+    "f2b:proj-1:pr738:sha-3:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:49:58.922951Z",
+      "client_message_id": "0da273d807726aa183a12cdc",
+      "orch_id": "sess-53"
+    },
+    "f2b:proj-1:pr738:sha-4:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:53:02.355750Z",
+      "client_message_id": "eaf60b2e9ef63227fad9798b",
+      "orch_id": "sess-53"
+    },
+    "f2b:proj-1:pr739:sha-5:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T01:06:13.596078Z",
+      "client_message_id": "22d32cf027ac10c0ac2248f1",
+      "orch_id": "sess-53"
+    },
+    "f2b:proj-1:pr738:sha-6:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T01:11:18.751454Z",
+      "client_message_id": "7fcbbb2ceee31f34aeffb8ef",
+      "orch_id": "sess-53"
+    },
+    "escalate_cap:proj-1:2026-11-23T01:14:21.806011Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T01:14:21.806011Z",
+      "target": "david",
+      "kind": "escalated_cap"
+    }
+  },
+  "hourly_sends": {},
+  "last_alert_check": {},
+  "unanswered_streak": {
+    "proj-1": 0
+  },
+  "pending_david_alerts": [],
+  "quota_wait": {},
+  "ignored_failed_turns": {},
+  "notified_nonstandard": {},
+  "pending_cuts": {},
+  "covered_idle": {}
+}

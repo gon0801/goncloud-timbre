@@ -1,0 +1,1583 @@
+{
+  "version": 1,
+  "sent_keys": {
+    "f1:proj-3:sess-92:2026-11-22T21:13:02.960420Z": {
+      "status": "sent",
+      "updated_at": "2026-11-22T23:53:02.024513Z",
+      "client_message_id": "15dec6d18fe3bcc4f8dcf50c",
+      "orch_id": "sess-88"
+    },
+    "f2b:proj-2:pr738:sha-1:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:40:01.420328Z",
+      "client_message_id": "c0c9518e15322bdf6a75fd1e",
+      "orch_id": "sess-38"
+    },
+    "f2b:proj-3:pr738:sha-1:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:40:01.420328Z",
+      "client_message_id": "51106fab3910a4ad153c16c4",
+      "orch_id": "sess-88"
+    },
+    "f2b:proj-3:pr738:sha-2:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:45:01.444880Z",
+      "client_message_id": "dd20fadec5efd9602e0e28a1",
+      "orch_id": "sess-88"
+    },
+    "f2b:proj-3:pr738:sha-3:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:49:01.482514Z",
+      "client_message_id": "a12b01691c66b8b3716d441a",
+      "orch_id": "sess-88"
+    },
+    "f2b:proj-3:pr738:sha-4:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:53:01.598096Z",
+      "client_message_id": "2e2ad83a8378773035304a6c",
+      "orch_id": "sess-88"
+    },
+    "cli_drift:machine-pc:0.15.3:ao project ls --json": {
+      "status": "sent",
+      "updated_at": "2026-11-23T00:58:01.531757Z",
+      "target": "david",
+      "kind": "cli_contract_error"
+    },
+    "f2a:proj-3:pr738:sha-4": {
+      "status": "sent",
+      "updated_at": "2026-11-23T01:02:01.573148Z",
+      "client_message_id": "0aa2c3c9b3ebf225ae4bad72",
+      "orch_id": "sess-88"
+    },
+    "f2b:proj-2:pr739:sha-5:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T01:06:01.609661Z",
+      "client_message_id": "b1803b295712d66bc063dba7",
+      "orch_id": "sess-38"
+    },
+    "f2b:proj-3:pr739:sha-5:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T01:06:01.609661Z",
+      "client_message_id": "5ed6f23aeb5fda7762f7e4cf",
+      "orch_id": "sess-88"
+    },
+    "cli_drift:machine-pc:0.15.3:ao session ls -a --include-terminated --json": {
+      "status": "sent",
+      "updated_at": "2026-11-23T01:08:01.617425Z",
+      "target": "david",
+      "kind": "cli_contract_error"
+    },
+    "f2b:proj-3:pr741:sha-6:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T02:05:02.094961Z",
+      "client_message_id": "e91e74f6cadf1cf5e7a06267",
+      "orch_id": "sess-88"
+    },
+    "f2b:proj-3:pr742:sha-7:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T02:07:01.108970Z",
+      "client_message_id": "84531ae867cead1d84f15dc6",
+      "orch_id": "sess-88"
+    },
+    "f2b:proj-3:pr742:sha-8:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T02:09:01.141595Z",
+      "client_message_id": "16c2bce430a057fe89c964b3",
+      "orch_id": "sess-88"
+    },
+    "f2b:proj-3:pr741:sha-9:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T02:22:01.262445Z",
+      "client_message_id": "d5fa6b4e551beb4ec40e7386",
+      "orch_id": "sess-88"
+    },
+    "f2a:proj-3:pr741:sha-9": {
+      "status": "sent",
+      "updated_at": "2026-11-23T02:26:01.303134Z",
+      "client_message_id": "c665821f9a210abf085bbf11",
+      "orch_id": "sess-88"
+    },
+    "f2b:proj-3:pr743:sha-10:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T02:47:01.505737Z",
+      "client_message_id": "a6353e00e44f66e5e94376d3",
+      "orch_id": "sess-88"
+    },
+    "escalate_cap:proj-3:2026-11-23T02:47:01.505737Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T02:47:01.505737Z",
+      "target": "david",
+      "kind": "escalated_cap"
+    },
+    "f1:proj-3:sess-93:2026-11-23T02:47:55.502347Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T03:38:01.896014Z",
+      "client_message_id": "1ecf8ce8897311b00b54b875",
+      "orch_id": "sess-88"
+    },
+    "f1:proj-2:sess-40:2026-11-23T06:24:55.278830Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T06:27:01.321284Z",
+      "client_message_id": "ff32c1908a17848dd33905dd",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr745:sha-11:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T06:29:01.314479Z",
+      "client_message_id": "e1a98c623f05f8eb030f4dc1",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr745:sha-12:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T06:49:01.506950Z",
+      "client_message_id": "71d71f822f2a0b39a28642e0",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr745:sha-13:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T07:00:01.586589Z",
+      "client_message_id": "8c2a2de8bf49404b51681b5d",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr745:sha-14:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T07:06:01.640215Z",
+      "client_message_id": "67f7ed69d53094ccaf435224",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr745:sha-15:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T07:37:01.887803Z",
+      "client_message_id": "09dd62d471a6712fb2061d5d",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr745:sha-16:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T07:50:01.988580Z",
+      "client_message_id": "d1371476791f1f56825333c2",
+      "orch_id": "sess-39"
+    },
+    "f2a:proj-2:pr745:sha-16": {
+      "status": "sent",
+      "updated_at": "2026-11-23T07:52:01.996566Z",
+      "client_message_id": "7029027550d4f91aebabb7c5",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T10:10:23.447900Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T10:13:02.132661Z",
+      "client_message_id": "d17dbd5c04101722d3afb629",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T10:18:17.243431Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T10:21:01.194928Z",
+      "client_message_id": "cddfe6255d3ec24cace6118c",
+      "orch_id": "sess-39"
+    },
+    "f5:proj-2:2026-11-23T10:21:06.759680Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T12:22:01.123835Z",
+      "target": "david",
+      "kind": "F5_stalled_2h"
+    },
+    "f1:proj-2:sess-41:2026-11-23T15:14:34.565958Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T15:17:01.456451Z",
+      "client_message_id": "a15c73488de9dc6df171d6d5",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-17:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T15:55:01.766126Z",
+      "client_message_id": "ef324b58c62320a213a82fd9",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T16:29:21.514243Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T16:32:02.075649Z",
+      "client_message_id": "d0b03961e8777c0e9f7154a0",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-18:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T17:07:01.347564Z",
+      "client_message_id": "0866316a19617af4537d00e0",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-19:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T17:10:01.371685Z",
+      "client_message_id": "167b420ecdca455c5313c3d4",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T17:14:21.038922Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T17:17:01.425370Z",
+      "client_message_id": "e4f56ba4c8a643c2af0556d8",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T18:12:11.520471Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T18:15:01.913994Z",
+      "client_message_id": "827e127b3e1aa71da13107db",
+      "orch_id": "sess-39"
+    },
+    "cli_drift:machine-pc:0.15.3:ao session get sess-41 --transcript 20 --cap 200 --json": {
+      "status": "sent",
+      "updated_at": "2026-11-23T18:19:01.920309Z",
+      "target": "david",
+      "kind": "cli_contract_error"
+    },
+    "f1:proj-2:sess-41:2026-11-23T19:36:16.601954Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T19:39:01.552432Z",
+      "client_message_id": "bbe64da77e93d605b33027a1",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-20:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T20:12:01.754254Z",
+      "client_message_id": "d8468dc75b0f11cf83b53e13",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T20:21:53.294311Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T20:24:01.861377Z",
+      "client_message_id": "2b47e36bb0b99c8e8aa57fc8",
+      "orch_id": "sess-39"
+    },
+    "cli_drift:machine-pc:0.15.3:ao session get sess-39 --transcript 20 --cap 200 --json": {
+      "status": "sent",
+      "updated_at": "2026-11-23T20:57:02.071218Z",
+      "target": "david",
+      "kind": "cli_contract_error"
+    },
+    "f1:proj-7:sess-94:2026-11-23T21:01:31.992771Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T21:06:01.245799Z",
+      "client_message_id": "eb8f01cde74c847e1a3da6d4",
+      "orch_id": "sess-90"
+    },
+    "f1:proj-7:sess-94:2026-11-23T21:14:00.565711Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T21:16:01.186519Z",
+      "client_message_id": "8843061b9f2277a51f7fb3c7",
+      "orch_id": "sess-90"
+    },
+    "f1:proj-2:sess-41:2026-11-23T21:29:40.457616Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T21:32:01.310247Z",
+      "client_message_id": "07a6f140328a9d0722922a15",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T22:06:22.008024Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T22:09:01.577840Z",
+      "client_message_id": "dda72f7456a85962d326353b",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T22:26:56.141967Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T22:29:01.717600Z",
+      "client_message_id": "56e8c3d55a4f83753f34b2e8",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-21:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T22:29:01.717600Z",
+      "client_message_id": "af397419a336fd1a7dd0c497",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T23:23:00.207096Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T23:25:01.185537Z",
+      "client_message_id": "c0742d96cd4b705432b20835",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-22:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-23T23:25:01.185537Z",
+      "client_message_id": "f63b4b0b5a1b79f76f13cfb4",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T23:52:51.144088Z": {
+      "status": "sent",
+      "updated_at": "2026-11-23T23:55:01.411393Z",
+      "client_message_id": "ee3989f60e29662b9424bde6",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-41:2026-11-23T23:58:07.686395Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T00:01:01.456552Z",
+      "client_message_id": "df13b39ae8aa2a8339294db0",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-23:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-24T00:01:01.456552Z",
+      "client_message_id": "1f3ef5a179bce91ca9589bd0",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-42:2026-11-24T01:17:31.627306Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T01:20:01.565674Z",
+      "client_message_id": "0d2c84dfdf880f655970ba05",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-42:2026-11-24T02:05:19.159423Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T02:07:27.609070Z",
+      "client_message_id": "9eb9c1d688aeb114d78c9a68",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-24:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-24T02:07:27.609070Z",
+      "client_message_id": "ba9936b4a1743b30dd2e3cdf",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-3:sess-95:2026-11-24T03:02:12.536762Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T03:05:01.446577Z",
+      "client_message_id": "6032f5d669bf466df65a4cd7",
+      "orch_id": "sess-88"
+    },
+    "f1:proj-3:sess-93:2026-11-24T03:02:17.594063Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T03:05:01.446577Z",
+      "client_message_id": "f1ae38446c5c66a6c4589c7d",
+      "orch_id": "sess-88"
+    },
+    "f1:proj-2:sess-42:2026-11-24T03:40:23.309972Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T03:43:01.721226Z",
+      "client_message_id": "58e2d86d7fe1ced4e3d83c32",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-42:2026-11-24T04:26:32.053983Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T04:29:02.094225Z",
+      "client_message_id": "fc9eef955dd931e979e87ad6",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-25:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-24T04:29:02.094225Z",
+      "client_message_id": "804569efa0ad1a20990b28ae",
+      "orch_id": "sess-39"
+    },
+    "f2a:proj-3:pr747:sha-26": {
+      "status": "sent",
+      "updated_at": "2026-11-24T05:09:01.383316Z",
+      "client_message_id": "232a28a00ff7b3181562d8dc",
+      "orch_id": "sess-88"
+    },
+    "f1:proj-2:sess-42:2026-11-24T05:10:45.247667Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T05:13:01.420844Z",
+      "client_message_id": "bc79fd8a8749e81d0c99779d",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-27:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-24T05:13:01.420844Z",
+      "client_message_id": "96e3bf32512ecae11e213d9a",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-3:sess-96:2026-11-24T05:10:12.055943Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T05:13:01.420844Z",
+      "client_message_id": "16bfa5110723f3103f475d56",
+      "orch_id": "sess-88"
+    },
+    "f1:proj-2:sess-42:2026-11-24T06:00:51.808188Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T06:03:01.843905Z",
+      "client_message_id": "c36a2535fc29919e7bec189c",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-42:2026-11-24T06:43:47.400121Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T06:46:01.153460Z",
+      "client_message_id": "160c22a7bacfc129d073c190",
+      "orch_id": "sess-39"
+    },
+    "f2b:proj-2:pr746:sha-28:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-24T06:46:01.153460Z",
+      "client_message_id": "410a979304a13ef03843de72",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-42:2026-11-24T07:08:22.009484Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T07:11:01.363535Z",
+      "client_message_id": "ccb5bdbf933eab167f521d09",
+      "orch_id": "sess-39"
+    },
+    "cli_drift:machine-pc:0.15.3:ao review ls sess-42 --json": {
+      "status": "sent",
+      "updated_at": "2026-11-24T08:44:01.151871Z",
+      "target": "david",
+      "kind": "cli_contract_error"
+    },
+    "quota_enter:proj-2:turn-1": {
+      "status": "sent",
+      "updated_at": "2026-11-24T08:59:01.243978Z",
+      "target": "david",
+      "kind": "quota_wait"
+    },
+    "qback:proj-2:turn-1": {
+      "status": "sent",
+      "updated_at": "2026-11-24T09:14:01.362220Z",
+      "client_message_id": "4fd3dc06cdef03411915df87",
+      "orch_id": "sess-39"
+    },
+    "quota_enter:proj-2:turn-2": {
+      "status": "sent",
+      "updated_at": "2026-11-24T09:15:01.367710Z",
+      "target": "david",
+      "kind": "quota_wait"
+    },
+    "qback:proj-2:turn-2": {
+      "status": "sent",
+      "updated_at": "2026-11-24T09:30:01.482316Z",
+      "client_message_id": "82dc988046cf86aec892bf3c",
+      "orch_id": "sess-39"
+    },
+    "quota_enter:proj-2:turn-3": {
+      "status": "sent",
+      "updated_at": "2026-11-24T09:31:01.484889Z",
+      "target": "david",
+      "kind": "quota_wait"
+    },
+    "qback:proj-2:turn-3": {
+      "status": "sent",
+      "updated_at": "2026-11-24T09:46:01.597215Z",
+      "client_message_id": "9275b5755db7368244a7fe6e",
+      "orch_id": "sess-39"
+    },
+    "quota_enter:proj-2:turn-4": {
+      "status": "sent",
+      "updated_at": "2026-11-24T09:47:01.605568Z",
+      "target": "david",
+      "kind": "quota_wait"
+    },
+    "qback:proj-2:turn-4": {
+      "status": "sent",
+      "updated_at": "2026-11-24T10:02:01.730259Z",
+      "client_message_id": "5e373c094122bc7e6476a482",
+      "orch_id": "sess-39"
+    },
+    "quota_enter:proj-2:turn-5": {
+      "status": "sent",
+      "updated_at": "2026-11-24T10:03:01.734255Z",
+      "target": "david",
+      "kind": "quota_wait"
+    },
+    "qback:proj-2:turn-5": {
+      "status": "sent",
+      "updated_at": "2026-11-24T10:18:01.845630Z",
+      "client_message_id": "bc9a95a2523f2799d98e13f2",
+      "orch_id": "sess-39"
+    },
+    "quota_enter:proj-2:turn-6": {
+      "status": "sent",
+      "updated_at": "2026-11-24T10:19:01.861492Z",
+      "target": "david",
+      "kind": "quota_wait"
+    },
+    "qback:proj-2:turn-6": {
+      "status": "sent",
+      "updated_at": "2026-11-24T10:34:01.978547Z",
+      "client_message_id": "e3268b75ce35feb659a6017b",
+      "orch_id": "sess-39"
+    },
+    "quota_enter:proj-2:turn-7": {
+      "status": "sent",
+      "updated_at": "2026-11-24T10:35:01.983247Z",
+      "target": "david",
+      "kind": "quota_wait"
+    },
+    "qback:proj-2:turn-7": {
+      "status": "sent",
+      "updated_at": "2026-11-24T10:50:02.114263Z",
+      "client_message_id": "2b16015b4ce0a9b4c450af73",
+      "orch_id": "sess-39"
+    },
+    "quota_enter:proj-2:turn-8": {
+      "status": "sent",
+      "updated_at": "2026-11-24T10:51:02.120786Z",
+      "target": "david",
+      "kind": "quota_wait"
+    },
+    "qback:proj-2:turn-8": {
+      "status": "sent",
+      "updated_at": "2026-11-24T11:06:01.259275Z",
+      "client_message_id": "68305697f78cb1691f3ea36c",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-42:2026-11-24T11:11:55.075120Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T11:14:01.326705Z",
+      "client_message_id": "a98515de9d865e4241870f0e",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-43:2026-11-24T12:58:28.344269Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T13:01:02.063007Z",
+      "client_message_id": "dfd605bca6a9ffecd5747ac1",
+      "orch_id": "sess-39"
+    },
+    "f6:proj-2:sess-43:2026-11-24T13:38:05Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T13:49:01.449938Z",
+      "client_message_id": "4d7ea3263bf4ac3c78bf01f4",
+      "orch_id": "sess-39"
+    },
+    "f6:proj-2:sess-43:2026-11-24T13:01:55Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T14:23:01.710093Z",
+      "client_message_id": "c83dd0e8c476e03f8d1b63c8",
+      "orch_id": "sess-39"
+    },
+    "f1:proj-2:sess-47:2026-11-24T17:14:45.362816Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T17:17:02.095034Z",
+      "client_message_id": "4585fac9a565968708449be0",
+      "orch_id": "sess-46"
+    },
+    "quota_enter:proj-1:turn-9": {
+      "status": "sent",
+      "updated_at": "2026-11-24T17:46:01.320156Z",
+      "target": "david",
+      "kind": "quota_wait"
+    },
+    "f1:proj-2:sess-47:2026-11-24T18:36:30.093417Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T18:39:01.746010Z",
+      "client_message_id": "9d954f952c6be39d4aa26fd1",
+      "orch_id": "sess-46"
+    },
+    "f1:proj-2:sess-47:2026-11-24T19:01:27.524604Z": {
+      "status": "sent",
+      "updated_at": "2026-11-24T19:04:01.946919Z",
+      "client_message_id": "1553ef8e678a5fe59cd6cbc9",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr755:sha-29:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-24T19:04:01.946919Z",
+      "client_message_id": "0d9bc00dab3be852e27100f9",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-47:rpt-1": {
+      "status": "sent",
+      "updated_at": "2026-11-24T19:09:01.993970Z",
+      "client_message_id": "2e746fd7eab3a13142f2c3dc",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-47:rpt-2": {
+      "status": "sent",
+      "updated_at": "2026-11-24T19:22:02.106665Z",
+      "client_message_id": "65e6c396d78684c91fcd53d6",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-47:rpt-3": {
+      "status": "sent",
+      "updated_at": "2026-11-24T19:25:01.145618Z",
+      "client_message_id": "04703b3437ca4efc9bff0112",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-47:rpt-4": {
+      "status": "sent",
+      "updated_at": "2026-11-24T19:34:01.225106Z",
+      "client_message_id": "e0afe5e83f52e93e895f9cbe",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-1:sess-97:rpt-5": {
+      "status": "sent",
+      "updated_at": "2026-11-24T19:39:01.269469Z",
+      "client_message_id": "82de3fe4d1a11719b5af740f",
+      "orch_id": "sess-34"
+    },
+    "cli_drift:machine-pc:unknown:ao status --json": {
+      "status": "sent",
+      "updated_at": "2026-11-24T20:54:44.980594Z",
+      "target": "david",
+      "kind": "cli_contract_error",
+      "nota": "<redactado>"
+    },
+    "f8:proj-2:sess-48:rpt-6": {
+      "status": "sent",
+      "updated_at": "2026-11-24T21:23:22.010904Z",
+      "client_message_id": "b9761bb249018020799a8e13",
+      "orch_id": "sess-46"
+    },
+    "cli_drift:machine-pc:0.15.3:ao review ls sess-93 --json": {
+      "status": "sent",
+      "updated_at": "2026-11-24T21:45:01.646891Z",
+      "target": "david",
+      "kind": "cli_contract_error"
+    },
+    "cli_drift:machine-pc:unknown:ao session ls -a --include-terminated --json": {
+      "status": "sent",
+      "updated_at": "2026-11-24T21:45:01.646891Z",
+      "target": "david",
+      "kind": "cli_contract_error"
+    },
+    "f8:proj-2:sess-48:rpt-7": {
+      "status": "sent",
+      "updated_at": "2026-11-24T22:02:01.488954Z",
+      "client_message_id": "16c72a1ce32eebfee708a186",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-48:rpt-8": {
+      "status": "sent",
+      "updated_at": "2026-11-24T22:03:01.511796Z",
+      "client_message_id": "c98ab29ec07e6bd22c158e30",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-48:rpt-9": {
+      "status": "sent",
+      "updated_at": "2026-11-24T22:35:01.810762Z",
+      "client_message_id": "243eef6e13a82c9ea9891165",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr759:sha-30": {
+      "status": "sent",
+      "updated_at": "2026-11-24T22:36:01.812972Z",
+      "client_message_id": "8a13318943e1bf663a4fb0dd",
+      "orch_id": "sess-46"
+    },
+    "f5:proj-3:2026-11-24T20:37:38.798829Z:0": {
+      "status": "sent",
+      "updated_at": "2026-11-24T22:38:01.822995Z",
+      "target": "david",
+      "kind": "F5_stalled_2h"
+    },
+    "f8:proj-2:sess-48:rpt-10": {
+      "status": "sent",
+      "updated_at": "2026-11-24T22:46:01.906742Z",
+      "client_message_id": "4fa82977f02e1d7e06fe2f76",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr760:sha-31": {
+      "status": "sent",
+      "updated_at": "2026-11-24T22:47:01.901978Z",
+      "client_message_id": "13c554f5d14f5d3fca43e84c",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-1:sess-98:rpt-11": {
+      "status": "sent",
+      "updated_at": "2026-11-24T23:14:02.108268Z",
+      "client_message_id": "388278e11c3402eb84666a71",
+      "orch_id": "sess-36"
+    },
+    "f8:proj-1:sess-99:rpt-12": {
+      "status": "sent",
+      "updated_at": "2026-11-24T23:14:02.108268Z",
+      "client_message_id": "72e5e24a13f1552603bbb2a8",
+      "orch_id": "sess-36"
+    },
+    "f8:proj-2:sess-49:rpt-13": {
+      "status": "sent",
+      "updated_at": "2026-11-24T23:23:01.176725Z",
+      "client_message_id": "ce23a8c23ea0403a5c769c94",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-49:rpt-14": {
+      "status": "sent",
+      "updated_at": "2026-11-24T23:26:01.209826Z",
+      "client_message_id": "007226c0a32632618170c66e",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-49:rpt-15": {
+      "status": "sent",
+      "updated_at": "2026-11-24T23:50:01.383606Z",
+      "client_message_id": "2969b59e8700a4b73727bcc3",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-49:rpt-16": {
+      "status": "sent",
+      "updated_at": "2026-11-24T23:52:01.412792Z",
+      "client_message_id": "b835a9d1282021d785e187f6",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr761:sha-32:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-24T23:54:01.426127Z",
+      "client_message_id": "87801b98050f7ccac6b2cc9d",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-49:rpt-17": {
+      "status": "sent",
+      "updated_at": "2026-11-25T00:16:01.635473Z",
+      "client_message_id": "e4b327ef4519598f924d0065",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr761:sha-33": {
+      "status": "sent",
+      "updated_at": "2026-11-25T00:17:01.639214Z",
+      "client_message_id": "25ed696ba090d959f4e63cb2",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-49:rpt-18": {
+      "status": "sent",
+      "updated_at": "2026-11-25T00:29:01.730787Z",
+      "client_message_id": "9f1aa7eed695da1ea4c2e1b8",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr762:sha-34": {
+      "status": "sent",
+      "updated_at": "2026-11-25T00:30:01.726125Z",
+      "client_message_id": "e356da33f53c46c6b390063d",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-50:rpt-19": {
+      "status": "sent",
+      "updated_at": "2026-11-25T01:37:01.218597Z",
+      "client_message_id": "ba7c3b151453ef5f7ac1d90c",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-50:rpt-20": {
+      "status": "sent",
+      "updated_at": "2026-11-25T02:28:01.708440Z",
+      "client_message_id": "8354034a9f5282ba563aed08",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-50:rpt-21": {
+      "status": "sent",
+      "updated_at": "2026-11-25T02:44:01.819852Z",
+      "client_message_id": "0822d7b07458b844171980ec",
+      "orch_id": "sess-46"
+    },
+    "f3a:proj-2:pr763:run-1": {
+      "status": "sent",
+      "updated_at": "2026-11-25T02:45:01.830004Z",
+      "client_message_id": "cf661d9b37a164bac89d8311",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr763:sha-35:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-25T02:46:01.859951Z",
+      "client_message_id": "bbf0b9e9b49263c771281629",
+      "orch_id": "sess-46"
+    },
+    "f3a:proj-2:pr763:run-2": {
+      "status": "sent",
+      "updated_at": "2026-11-25T02:46:01.859951Z",
+      "client_message_id": "ba4bf5ec61ce4a9d89b44954",
+      "orch_id": "sess-46"
+    },
+    "f3a:proj-2:pr763:run-3": {
+      "status": "sent",
+      "updated_at": "2026-11-25T02:47:01.855905Z",
+      "client_message_id": "1ae67428c3b36d6f1514562a",
+      "orch_id": "sess-46"
+    },
+    "f3a:proj-2:pr763:run-4": {
+      "status": "sent",
+      "updated_at": "2026-11-25T02:48:01.859243Z",
+      "client_message_id": "db8a0b7beed71118f1341d62",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr763:sha-35": {
+      "status": "sent",
+      "updated_at": "2026-11-25T02:57:01.923217Z",
+      "client_message_id": "058c4c4efaf3787222d61c90",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-50:rpt-22": {
+      "status": "sent",
+      "updated_at": "2026-11-25T03:10:02.049491Z",
+      "client_message_id": "1fedd460093899a10b17fc8a",
+      "orch_id": "sess-46"
+    },
+    "f3a:proj-2:pr764:run-5": {
+      "status": "sent",
+      "updated_at": "2026-11-25T03:11:02.057661Z",
+      "client_message_id": "65495d85056edcfad67bfe5d",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-50:rpt-23": {
+      "status": "sent",
+      "updated_at": "2026-11-25T03:11:02.057661Z",
+      "client_message_id": "e66300f79f19551fe02d0599",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr764:sha-36:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-25T03:13:02.068638Z",
+      "client_message_id": "752738ce8139986176722d1e",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr764:sha-36": {
+      "status": "sent",
+      "updated_at": "2026-11-25T03:14:02.091187Z",
+      "client_message_id": "175b6e650795335fe3f6aa0e",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-51:rpt-24": {
+      "status": "sent",
+      "updated_at": "2026-11-25T03:56:01.445054Z",
+      "client_message_id": "8b7bf4e3a67ddce6610181b7",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-51:rpt-25": {
+      "status": "sent",
+      "updated_at": "2026-11-25T04:06:01.509441Z",
+      "client_message_id": "7f1fac0b57ef4b26a6f73f52",
+      "orch_id": "sess-46"
+    },
+    "f1:proj-2:sess-51:2026-11-25T04:06:16.886470Z": {
+      "status": "sent",
+      "updated_at": "2026-11-25T04:09:01.539310Z",
+      "client_message_id": "cd3d6fa341bab44cb874ac24",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr765:sha-37:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-25T04:09:01.539310Z",
+      "client_message_id": "dd75a0da3dd889590ebf634e",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr765:sha-37": {
+      "status": "sent",
+      "updated_at": "2026-11-25T04:13:01.575371Z",
+      "client_message_id": "48861e149156c4de1b4f788a",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-51:rpt-26": {
+      "status": "sent",
+      "updated_at": "2026-11-25T04:26:01.641695Z",
+      "client_message_id": "ccb4bfca2f40fe25d0c7953e",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr766:sha-38": {
+      "status": "sent",
+      "updated_at": "2026-11-25T04:28:01.654430Z",
+      "client_message_id": "b2c6946ceec075f149eda601",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-52:rpt-27": {
+      "status": "sent",
+      "updated_at": "2026-11-25T05:45:01.310999Z",
+      "client_message_id": "4373e5c17b56263a1a576fd1",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-52:rpt-28": {
+      "status": "sent",
+      "updated_at": "2026-11-25T05:47:01.323132Z",
+      "client_message_id": "79516d75842909ad7909a027",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-52:rpt-29": {
+      "status": "sent",
+      "updated_at": "2026-11-25T05:55:01.360182Z",
+      "client_message_id": "827aa21befb5eb0bbd95cb34",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr767:sha-39": {
+      "status": "sent",
+      "updated_at": "2026-11-25T06:03:01.429022Z",
+      "client_message_id": "42422e8c41e9ef2954b402fa",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-52:rpt-30": {
+      "status": "sent",
+      "updated_at": "2026-11-25T06:27:01.536353Z",
+      "client_message_id": "9c4b7eb3c01051ad118b0576",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-52:rpt-31": {
+      "status": "sent",
+      "updated_at": "2026-11-25T06:34:01.587451Z",
+      "client_message_id": "d86474add83f5d2c225613c5",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr768:sha-40": {
+      "status": "sent",
+      "updated_at": "2026-11-25T06:37:01.626486Z",
+      "client_message_id": "8d9bcab47e85b0062fe321f7",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-53:rpt-32": {
+      "status": "sent",
+      "updated_at": "2026-11-25T07:25:01.990897Z",
+      "client_message_id": "3755a6d96f459ef74a3196a9",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-53:rpt-33": {
+      "status": "sent",
+      "updated_at": "2026-11-25T07:41:02.134367Z",
+      "client_message_id": "b80f558975981d3f47fd4d83",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr769:sha-41:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-25T07:44:01.132188Z",
+      "client_message_id": "c24d8275cf18c3ffcfdc57cc",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr769:sha-41": {
+      "status": "sent",
+      "updated_at": "2026-11-25T07:46:01.156426Z",
+      "client_message_id": "d6b6062eadf10d7918ea94f2",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-53:rpt-34": {
+      "status": "sent",
+      "updated_at": "2026-11-25T08:29:01.491926Z",
+      "client_message_id": "e96b0de642ff464325e6ed2c",
+      "orch_id": "sess-46"
+    },
+    "f3a:proj-2:pr770:run-6": {
+      "status": "sent",
+      "updated_at": "2026-11-25T08:31:01.503976Z",
+      "client_message_id": "2505965617ce942a45218800",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr770:sha-42": {
+      "status": "sent",
+      "updated_at": "2026-11-25T08:34:01.552198Z",
+      "client_message_id": "24f0bf74a17c1915d49881f9",
+      "orch_id": "sess-46"
+    },
+    "f5:proj-2:2026-11-25T08:35:53.674019Z:0": {
+      "status": "sent",
+      "updated_at": "2026-11-25T10:36:01.576758Z",
+      "target": "david",
+      "kind": "F5_stalled_2h"
+    },
+    "f5o:proj-2:2026-11-25T08:35:53.674019Z:0": {
+      "status": "sent",
+      "updated_at": "2026-11-25T10:36:01.576758Z",
+      "client_message_id": "70b1c9a3e31b9f852a13ce00",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-54:rpt-35": {
+      "status": "sent",
+      "updated_at": "2026-11-25T11:22:01.959872Z",
+      "client_message_id": "6c83882bd7ff4146d46a93c3",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-54:rpt-36": {
+      "status": "sent",
+      "updated_at": "2026-11-25T11:45:01.138530Z",
+      "client_message_id": "bf7e52a2abb449bb3ff5b0b8",
+      "orch_id": "sess-46"
+    },
+    "f1:proj-2:sess-54:2026-11-25T11:46:11.390422Z": {
+      "status": "sent",
+      "updated_at": "2026-11-25T11:49:01.183965Z",
+      "client_message_id": "e3f300fc4c26b9af692f58e3",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-54:rpt-37": {
+      "status": "sent",
+      "updated_at": "2026-11-25T12:09:01.338833Z",
+      "client_message_id": "40109a2587dacf94cd6f8f47",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr771:sha-43": {
+      "status": "sent",
+      "updated_at": "2026-11-25T12:10:01.350525Z",
+      "client_message_id": "f3e706e01bde11898f06eefe",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-54:rpt-38": {
+      "status": "sent",
+      "updated_at": "2026-11-25T12:27:01.516659Z",
+      "client_message_id": "f2961b02695d7b973d2d31a3",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr772:sha-44": {
+      "status": "sent",
+      "updated_at": "2026-11-25T12:29:01.519536Z",
+      "client_message_id": "e3018edfcdd1f2df5ecdabe0",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-55:rpt-39": {
+      "status": "sent",
+      "updated_at": "2026-11-25T13:03:01.785830Z",
+      "client_message_id": "f6fad1ea8b55e75d46291be0",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-55:rpt-40": {
+      "status": "sent",
+      "updated_at": "2026-11-25T13:06:01.808339Z",
+      "client_message_id": "08c9fbb4f0bd6bdeeaffb854",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-55:rpt-41": {
+      "status": "sent",
+      "updated_at": "2026-11-25T13:20:01.953056Z",
+      "client_message_id": "fad72d531f469923422304d2",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-55:rpt-42": {
+      "status": "sent",
+      "updated_at": "2026-11-25T13:27:01.975108Z",
+      "client_message_id": "cb3201a8ec52fb60b4928afe",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr773:sha-45": {
+      "status": "sent",
+      "updated_at": "2026-11-25T13:30:02.000310Z",
+      "client_message_id": "33ca148f29b56983de18fd6a",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-56:rpt-43": {
+      "status": "sent",
+      "updated_at": "2026-11-25T14:09:01.316085Z",
+      "client_message_id": "b684b1f22ae5bc2c0ceb2556",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-100:rpt-44": {
+      "status": "sent",
+      "updated_at": "2026-11-25T14:20:01.400592Z",
+      "client_message_id": "df2d4d07527a42423b5834fc",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-56:rpt-45": {
+      "status": "sent",
+      "updated_at": "2026-11-25T14:25:01.442788Z",
+      "client_message_id": "df781d591e7abafd97dfec5b",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-56:rpt-46": {
+      "status": "sent",
+      "updated_at": "2026-11-25T14:26:01.443845Z",
+      "client_message_id": "276108b297fa4d91ad1fd97b",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr774:sha-46:failing": {
+      "status": "sent",
+      "updated_at": "2026-11-25T14:29:01.475899Z",
+      "client_message_id": "88ac82e23098ff3154e487fd",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-101:rpt-47": {
+      "status": "sent",
+      "updated_at": "2026-11-25T22:59:01.676175Z",
+      "client_message_id": "4fb5ed70a8b7f8e110809575",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-101:rpt-48": {
+      "status": "sent",
+      "updated_at": "2026-11-25T23:01:01.689914Z",
+      "client_message_id": "0f77c32738bd5dd17e20c7bc",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-101:rpt-49": {
+      "status": "sent",
+      "updated_at": "2026-11-26T00:06:01.191244Z",
+      "client_message_id": "7a6dd4b97174f9bc5e06e875",
+      "orch_id": "sess-46"
+    },
+    "f6:proj-2:sess-101:2026-11-26T00:12:54Z": {
+      "status": "sent",
+      "updated_at": "2026-11-26T00:23:01.340305Z",
+      "client_message_id": "0fb7bbed6671327f8a47641b",
+      "orch_id": "sess-46"
+    },
+    "f6:proj-2:sess-101:2026-11-26T00:26:38Z": {
+      "status": "sent",
+      "updated_at": "2026-11-26T00:37:01.439140Z",
+      "client_message_id": "0f8b98939ae84f72ee00bd55",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-101:rpt-50": {
+      "status": "sent",
+      "updated_at": "2026-11-26T00:54:01.591537Z",
+      "client_message_id": "aeed57057cd612b52f4292ff",
+      "orch_id": "sess-46"
+    },
+    "f6:proj-2:sess-101:2026-11-25T22:59:41Z": {
+      "status": "sent",
+      "updated_at": "2026-11-26T02:32:01.304411Z",
+      "client_message_id": "362edcdacd9a048e41d26101",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-101:rpt-51": {
+      "status": "sent",
+      "updated_at": "2026-11-26T02:56:01.478100Z",
+      "client_message_id": "4fa691fa40f4a468668e9a09",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-101:rpt-52": {
+      "status": "sent",
+      "updated_at": "2026-11-26T03:15:01.638495Z",
+      "client_message_id": "fb955bc8d8e9478735be4159",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-101:rpt-53": {
+      "status": "sent",
+      "updated_at": "2026-11-26T04:46:01.343127Z",
+      "client_message_id": "0b58139c65be75710a36acbf",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-101:rpt-54": {
+      "status": "sent",
+      "updated_at": "2026-11-26T05:28:01.644646Z",
+      "client_message_id": "e3d333d556e2bdc728de0356",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-101:rpt-55": {
+      "status": "sent",
+      "updated_at": "2026-11-26T05:51:01.800084Z",
+      "client_message_id": "058019bb9cc4d838b8bb39b8",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr783:sha-47:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-26T05:53:01.813286Z",
+      "client_message_id": "b8d81123b70027ab4634e37c",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr783:sha-48:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-26T06:51:01.289676Z",
+      "client_message_id": "e2b474af3cf4ad640fc742eb",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr785:sha-49": {
+      "status": "sent",
+      "updated_at": "2026-11-26T21:05:01.867519Z",
+      "client_message_id": "9cf951378bb3ef7f2b69ae6e",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-102:rpt-56": {
+      "status": "sent",
+      "updated_at": "2026-11-26T22:56:01.748520Z",
+      "client_message_id": "7afdaa425380b485c848b006",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-102:rpt-57": {
+      "status": "sent",
+      "updated_at": "2026-11-26T23:00:01.789094Z",
+      "client_message_id": "78d6d24610cc466fa1c0c1a1",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr786:sha-50:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-26T23:02:01.793390Z",
+      "client_message_id": "86caa07dd5283729645f0698",
+      "orch_id": "sess-46"
+    },
+    "f1:proj-2:sess-102:2026-11-26T23:32:56.528991Z": {
+      "status": "sent",
+      "updated_at": "2026-11-26T23:35:02.045082Z",
+      "client_message_id": "99c146f1f009f049d370dc80",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-103:rpt-58": {
+      "status": "sent",
+      "updated_at": "2026-11-27T00:55:01.717835Z",
+      "client_message_id": "fad59165ca5d640a6cb5e138",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-103:rpt-59": {
+      "status": "sent",
+      "updated_at": "2026-11-27T01:18:01.917781Z",
+      "client_message_id": "e6746aac5b91abea8e708f8f",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-104:rpt-60": {
+      "status": "sent",
+      "updated_at": "2026-11-27T02:21:01.396944Z",
+      "client_message_id": "5fa26659ae3f90e3fb2c28fb",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-57:rpt-61": {
+      "status": "sent",
+      "updated_at": "2026-11-27T03:00:01.727251Z",
+      "client_message_id": "b8cbd0450797fa215aadd05b",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr789:sha-51:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-27T03:02:01.751834Z",
+      "client_message_id": "07873882ef119690fe6d832a",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr789:sha-51": {
+      "status": "sent",
+      "updated_at": "2026-11-27T03:06:01.759659Z",
+      "client_message_id": "984129d8294b83b8f59c2fb9",
+      "orch_id": "sess-46"
+    },
+    "f1:proj-2:sess-57:2026-11-27T03:34:46.053938Z": {
+      "status": "sent",
+      "updated_at": "2026-11-27T03:37:01.998818Z",
+      "client_message_id": "b8aa15e6799ffe46ce64c461",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr789:sha-52": {
+      "status": "sent",
+      "updated_at": "2026-11-27T03:38:02.003863Z",
+      "client_message_id": "03524d022a1ef01cab8db6a9",
+      "orch_id": "sess-46"
+    },
+    "f1:proj-2:sess-57:2026-11-27T03:40:33.241626Z": {
+      "status": "sent",
+      "updated_at": "2026-11-27T03:43:02.033390Z",
+      "client_message_id": "1e761b698b1601c7a98195ec",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr789:sha-52:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-27T03:43:02.033390Z",
+      "client_message_id": "dc80009c1d0241b303053b9e",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-57:rpt-62": {
+      "status": "sent",
+      "updated_at": "2026-11-27T03:58:01.145173Z",
+      "client_message_id": "fcaff8a36368a4d915ef6c73",
+      "orch_id": "sess-46"
+    },
+    "f9:proj-2:sess-105": {
+      "status": "sent",
+      "updated_at": "2026-11-27T04:51:01.580161Z",
+      "client_message_id": "e96c598beaa32d0299b0fd40",
+      "orch_id": "sess-46"
+    },
+    "f9:proj-2:sess-58": {
+      "status": "sent",
+      "updated_at": "2026-11-27T05:42:02.001949Z",
+      "client_message_id": "a1224d85369af8ee3cc4df0d",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-58:rpt-63": {
+      "status": "sent",
+      "updated_at": "2026-11-27T05:53:02.065881Z",
+      "client_message_id": "33f6d59f73efd8ecff33c1d8",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr792:sha-53:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-27T05:55:02.088903Z",
+      "client_message_id": "c8a7cfe86537939704692b3a",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-58:rpt-64": {
+      "status": "sent",
+      "updated_at": "2026-11-27T07:46:01.917793Z",
+      "client_message_id": "b11e587a8fde678177476ff7",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr796:sha-54:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-27T07:48:01.942727Z",
+      "client_message_id": "43ce062b8deb383fd3b05808",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr796:sha-54": {
+      "status": "sent",
+      "updated_at": "2026-11-27T07:51:01.975553Z",
+      "client_message_id": "3411ac49499634c5c49f2087",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-58:rpt-65": {
+      "status": "sent",
+      "updated_at": "2026-11-27T08:09:02.087472Z",
+      "client_message_id": "13dd7c53bc17be52e4932a70",
+      "orch_id": "sess-46"
+    },
+    "f9:proj-2:sess-59": {
+      "status": "sent",
+      "updated_at": "2026-11-27T08:11:02.117978Z",
+      "client_message_id": "0bed89cba7121c3c8cd19147",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-59:rpt-66": {
+      "status": "sent",
+      "updated_at": "2026-11-27T08:17:01.144808Z",
+      "client_message_id": "d97af0de6f8cc1d4e8809e2c",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr797:sha-55:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-27T08:19:01.161663Z",
+      "client_message_id": "a0e38af4a762fb1a064ce950",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr797:sha-55": {
+      "status": "sent",
+      "updated_at": "2026-11-27T08:24:01.219488Z",
+      "client_message_id": "ecbb0a3cad0eafb657609900",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-59:rpt-67": {
+      "status": "sent",
+      "updated_at": "2026-11-27T08:34:01.273500Z",
+      "client_message_id": "6d1d69c370398bd76f53ad4c",
+      "orch_id": "sess-46"
+    },
+    "f2b:proj-2:pr798:sha-56:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-27T08:36:01.287677Z",
+      "client_message_id": "09a6ede362c2e3d141353435",
+      "orch_id": "sess-46"
+    },
+    "f2a:proj-2:pr798:sha-56": {
+      "status": "sent",
+      "updated_at": "2026-11-27T08:36:01.287677Z",
+      "client_message_id": "b79329d95acf67a401b9c701",
+      "orch_id": "sess-46"
+    },
+    "f8:proj-2:sess-59:rpt-68": {
+      "status": "sent",
+      "updated_at": "2026-11-27T08:56:01.472874Z",
+      "client_message_id": "4b807c8b47ff2b600fc4312d",
+      "orch_id": "sess-46"
+    },
+    "f9:proj-2:sess-61": {
+      "status": "sent",
+      "updated_at": "2026-11-27T19:26:01.371307Z",
+      "client_message_id": "c7bd649acb0bb3cfa3628b76",
+      "orch_id": "sess-60"
+    },
+    "f8:proj-2:sess-61:rpt-69": {
+      "status": "sent",
+      "updated_at": "2026-11-27T19:34:01.429353Z",
+      "client_message_id": "36120ca26b3576d7f28d09fb",
+      "orch_id": "sess-60"
+    },
+    "f2b:proj-2:pr800:sha-57:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-27T19:36:01.454973Z",
+      "client_message_id": "3f0830c2bf7b4bbcd41afa03",
+      "orch_id": "sess-60"
+    },
+    "f1:proj-2:sess-61:2026-11-27T19:54:20.695908Z": {
+      "status": "sent",
+      "updated_at": "2026-11-27T19:57:01.590212Z",
+      "client_message_id": "b854ff2118627afb34a083e9",
+      "orch_id": "sess-60"
+    },
+    "f2b:proj-2:pr800:sha-58:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-27T19:57:01.590212Z",
+      "client_message_id": "6f309cad26e5d9c2dc034196",
+      "orch_id": "sess-60"
+    },
+    "f2a:proj-2:pr800:sha-58": {
+      "status": "sent",
+      "updated_at": "2026-11-27T20:00:01.609522Z",
+      "client_message_id": "67161e18ab435014d5af75ea",
+      "orch_id": "sess-60"
+    },
+    "f9:proj-2:sess-62": {
+      "status": "sent",
+      "updated_at": "2026-11-27T20:02:01.619893Z",
+      "client_message_id": "b196be41e5e21c475dd8059e",
+      "orch_id": "sess-60"
+    },
+    "f6:proj-2:sess-62:2026-11-27T20:44:26Z": {
+      "status": "sent",
+      "updated_at": "2026-11-27T20:55:02.070300Z",
+      "client_message_id": "ba476f55177da82d53e702f4",
+      "orch_id": "sess-60"
+    },
+    "f7:proj-2:sess-62:turn-10": {
+      "status": "sent",
+      "updated_at": "2026-11-27T21:00:02.104290Z",
+      "client_message_id": "728539d796927893db78d9bb",
+      "orch_id": "sess-60"
+    },
+    "f1:proj-2:sess-62:2026-11-27T22:06:39.301222Z": {
+      "status": "sent",
+      "updated_at": "2026-11-27T22:09:01.608163Z",
+      "client_message_id": "51f32be5f83ef085ee50e5fb",
+      "orch_id": "sess-60"
+    },
+    "f8:proj-2:sess-62:rpt-70": {
+      "status": "sent",
+      "updated_at": "2026-11-27T22:31:01.790890Z",
+      "client_message_id": "ffe3727131cb3bb82004e568",
+      "orch_id": "sess-60"
+    },
+    "f8:proj-2:sess-62:rpt-71": {
+      "status": "sent",
+      "updated_at": "2026-11-27T22:38:01.852147Z",
+      "client_message_id": "92134d6e5727829d329e1278",
+      "orch_id": "sess-60"
+    },
+    "f8:proj-2:sess-62:rpt-72": {
+      "status": "sent",
+      "updated_at": "2026-11-27T22:48:01.920794Z",
+      "client_message_id": "17d29ac2f8825f81f8df7414",
+      "orch_id": "sess-60"
+    },
+    "f8:proj-2:sess-62:rpt-73": {
+      "status": "sent",
+      "updated_at": "2026-11-27T22:57:01.996246Z",
+      "client_message_id": "12488a032e6f229c60b26535",
+      "orch_id": "sess-60"
+    },
+    "f2b:proj-2:pr801:sha-59:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-27T23:00:02.030576Z",
+      "client_message_id": "76a532ad0c1806f471c6433a",
+      "orch_id": "sess-60"
+    },
+    "f2a:proj-2:pr801:sha-59": {
+      "status": "sent",
+      "updated_at": "2026-11-27T23:00:02.030576Z",
+      "client_message_id": "d7e311e0cbb44dd7b49043cf",
+      "orch_id": "sess-60"
+    },
+    "f9:proj-2:sess-64": {
+      "status": "sent",
+      "updated_at": "2026-11-29T08:34:01.819367Z",
+      "client_message_id": "23cc244babb73a09c26e644c",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-64:rpt-74": {
+      "status": "sent",
+      "updated_at": "2026-11-29T09:12:02.118895Z",
+      "client_message_id": "461fe27b046d2df82bcc3515",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-64:rpt-75": {
+      "status": "sent",
+      "updated_at": "2026-11-29T09:28:01.278008Z",
+      "client_message_id": "181687791c92243f57e4cf11",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-64:rpt-76": {
+      "status": "sent",
+      "updated_at": "2026-11-29T09:39:01.379112Z",
+      "client_message_id": "62909680b8f825d64bc5d659",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-64:rpt-77": {
+      "status": "sent",
+      "updated_at": "2026-11-29T09:48:01.442827Z",
+      "client_message_id": "ad3c34f7918a885bd8646771",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-64:rpt-78": {
+      "status": "sent",
+      "updated_at": "2026-11-29T09:49:01.450174Z",
+      "client_message_id": "4d38f2951f0d2828630efbce",
+      "orch_id": "sess-63"
+    },
+    "f2b:proj-2:pr833:sha-60:passing": {
+      "status": "sent",
+      "updated_at": "2026-11-29T09:51:01.463414Z",
+      "client_message_id": "364015e0b4cb3fb88df200f8",
+      "orch_id": "sess-63"
+    },
+    "cli_drift:machine-pc:0.15.7:ao review ls sess-64 --json": {
+      "status": "sent",
+      "updated_at": "2026-11-29T09:52:01.467382Z",
+      "target": "david",
+      "kind": "cli_contract_error"
+    },
+    "f8:proj-2:sess-64:rpt-79": {
+      "status": "sent",
+      "updated_at": "2026-11-29T09:57:01.503463Z",
+      "client_message_id": "67fa3fd98a2ae6452c8fe336",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-64:rpt-80": {
+      "status": "sent",
+      "updated_at": "2026-11-29T10:01:01.555686Z",
+      "client_message_id": "ec1b0cd6ea22a053550747ed",
+      "orch_id": "sess-63"
+    },
+    "f1:proj-2:sess-64:2026-11-29T10:03:26.831931Z": {
+      "status": "sent",
+      "updated_at": "2026-11-29T10:31:34.293179Z",
+      "client_message_id": "32d502a50fed65bf94b9d233",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-64:rpt-81": {
+      "status": "sent",
+      "updated_at": "2026-11-29T10:31:34.293179Z",
+      "client_message_id": "2f7180de0529b55c8e8dd7e3",
+      "orch_id": "sess-63"
+    },
+    "f9:proj-2:sess-65": {
+      "status": "sent",
+      "updated_at": "2026-11-29T10:33:01.804737Z",
+      "client_message_id": "64263dfccd65958d4efc354c",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-65:rpt-82": {
+      "status": "sent",
+      "updated_at": "2026-11-29T11:03:35.241324Z",
+      "client_message_id": "491f0085c95b5f44c6df64eb",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-65:rpt-83": {
+      "status": "sent",
+      "updated_at": "2026-11-29T11:09:02.080304Z",
+      "client_message_id": "e475566b458cc1e79a62312c",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-65:rpt-84": {
+      "status": "sent",
+      "updated_at": "2026-11-29T11:11:02.087991Z",
+      "client_message_id": "b26148b5cd219b22c4442942",
+      "orch_id": "sess-63"
+    },
+    "f8:proj-2:sess-65:rpt-85": {
+      "status": "sent",
+      "updated_at": "2026-11-29T11:18:01.157718Z",
+      "client_message_id": "780a9e453996b50211980a92",
+      "orch_id": "sess-63"
+    },
+    "f9:proj-2:sess-66": {
+      "status": "sent",
+      "updated_at": "2026-11-29T11:18:01.157718Z",
+      "client_message_id": "046702f9215c8da446ab1d53",
+      "orch_id": "sess-63"
+    }
+  },
+  "hourly_sends": {
+    "proj-2": [
+      "2026-11-29T10:31:34.293179Z",
+      "2026-11-29T10:33:01.804737Z",
+      "2026-11-29T11:03:35.241324Z",
+      "2026-11-29T11:09:02.080304Z",
+      "2026-11-29T11:11:02.087991Z",
+      "2026-11-29T11:18:01.157718Z",
+      "2026-11-29T11:18:01.157718Z"
+    ]
+  },
+  "last_alert_check": {},
+  "unanswered_streak": {
+    "proj-3": 0,
+    "proj-2": 0,
+    "proj-6": 0,
+    "proj-7": 0,
+    "proj-1": 0
+  },
+  "pending_david_alerts": [],
+  "quota_wait": {},
+  "ignored_failed_turns": {
+    "proj-2": [
+      "turn-7",
+      "turn-1",
+      "turn-5",
+      "turn-4",
+      "turn-3",
+      "turn-8",
+      "turn-6",
+      "turn-2"
+    ],
+    "proj-1": [
+      "turn-9"
+    ]
+  },
+  "notified_nonstandard": {},
+  "pending_cuts": {},
+  "covered_idle": {
+    "sess-62": "2026-11-27T20:59:42.389926Z"
+  }
+}
