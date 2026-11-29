@@ -1,4 +1,4 @@
-"""The replay net inside the suite: 59 fixed seeds against traces recorded from c46fabe.
+"""The replay net inside the suite: 60 fixed seeds against traces recorded from c46fabe.
 
 Each golden file under `tests/replay/golden/` holds the trace that `c46fabe` (the base
 of wave 1) produced for one seed, recorded with
