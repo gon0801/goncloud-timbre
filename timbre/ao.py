@@ -396,8 +396,8 @@ class GhClient:
         self.gh_bin = gh_bin
         self.timeout = timeout
 
-    def open_prs(self, repo: str) -> Any | str:
-        """The open PRs `gh` answered, or the reason this repo stays unread."""
+    def open_prs(self, repo: str) -> tuple[Any, str | None]:
+        """The payload `gh` answered and `None`, or no payload and the reason it is unread."""
         res = run_guarded(
             self.runner,
             gh_pr_list_argv(self.gh_bin, repo),
@@ -405,15 +405,16 @@ class GhClient:
             scope="read",
         )
         if res.returncode != 0:
-            return f"gh pr list failed for {repo}: {cmd_detail(res)}"
+            return None, f"gh pr list failed for {repo}: {cmd_detail(res)}"
         payload, json_err = parse_json(res.stdout)
         if json_err is not None:
-            return f"gh pr list invalid JSON for {repo}: {json_err}"
+            return None, f"gh pr list invalid JSON for {repo}: {json_err}"
         if isinstance(payload, list) and len(payload) >= GH_PR_LIST_LIMIT:
             # A full page may hide open PRs: reading it as complete would make the
             # missing ones look closed. Keep the repo's previous PRs instead (B7).
             return (
+                None,
                 f"gh pr list returned the limit of {GH_PR_LIST_LIMIT} PRs for {repo}; "
-                "treated as unread"
+                "treated as unread",
             )
-        return payload
+        return payload, None

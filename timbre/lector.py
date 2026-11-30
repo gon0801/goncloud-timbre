@@ -670,9 +670,9 @@ class _FotoReader:
 
         client = GhClient(self.runner, resolved_gh, self.gh_timeout)
         for repo_key, (repo, project_ids) in repo_groups.items():
-            payload = client.open_prs(repo)
-            if isinstance(payload, str):
-                gh_errors.append(payload)
+            payload, error = client.open_prs(repo)
+            if error is not None:
+                gh_errors.append(error)
                 failed_gh_repos.add(repo_key)
                 continue
             parsed = parse_gh_prs(payload, project_ids, ownership)
