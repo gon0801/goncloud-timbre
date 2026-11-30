@@ -14,8 +14,10 @@ import time
 from typing import Any
 import uuid
 
-from timbre.models import Foto, format_utc_timestamp, parse_utc_timestamp
-from timbre.quota import ProviderStopKind
+from timbre.models import Foto, format_utc_timestamp
+# `QuotaWait` and the quota state machine live in `timbre/quota.py`; it stays
+# importable from here because the state utilities were its first home.
+from timbre.quota import QuotaWait  # noqa: F401  (re-exported for existing callers)
 
 SILENCE_VERSION = 1
 DEFAULT_LOCK_STALE_SECONDS = 300.0
@@ -305,119 +307,6 @@ class PidLock:
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.release()
-
-
-@dataclass
-class QuotaWait:
-    """A project held while one of its providers is stopped, whatever the kind.
-
-    The source turn anchors probe keys. The kind decides what the notice may
-    promise and how often the coordinator is touched; the hour, when there is one,
-    can come from a later failure than the source turn.
-    """
-
-    since: datetime
-    source_session_id: str
-    source_turn_id: str
-    resume_at: datetime | None
-    next_check: datetime
-    seen_turn_ids: list[str] = field(default_factory=list)
-    probe_seq: int = 0
-    resume_source: tuple[datetime, str] | None = None
-    notice_pending: bool = False
-    kind: ProviderStopKind = ProviderStopKind.UNKNOWN
-    provider: str | None = None
-    default_provider: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "since": format_utc_timestamp(self.since),
-            "source_session_id": self.source_session_id,
-            "source_turn_id": self.source_turn_id,
-            "resume_at": (
-                format_utc_timestamp(self.resume_at) if self.resume_at is not None else None
-            ),
-            "next_check": format_utc_timestamp(self.next_check),
-            "seen_turn_ids": list(self.seen_turn_ids),
-            "probe_seq": self.probe_seq,
-            "resume_source": (
-                [format_utc_timestamp(self.resume_source[0]), self.resume_source[1]]
-                if self.resume_source is not None else None
-            ),
-            "notice_pending": self.notice_pending,
-            "kind": self.kind.value,
-            "provider": self.provider,
-            "default_provider": self.default_provider,
-        }
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> QuotaWait | None:
-        try:
-            since = parse_utc_timestamp(str(data["since"]))
-            next_check = parse_utc_timestamp(str(data["next_check"]))
-        except (KeyError, ValueError):
-            return None
-        resume_raw = data.get("resume_at")
-        resume_at: datetime | None = None
-        if isinstance(resume_raw, str):
-            try:
-                resume_at = parse_utc_timestamp(resume_raw)
-            except ValueError:
-                resume_at = None
-        source_turn_id = str(data.get("source_turn_id", ""))
-        seen_raw = data.get("seen_turn_ids")
-        seen_turn_ids = (
-            [i for i in seen_raw if isinstance(i, str)]
-            if isinstance(seen_raw, list)
-            else []
-        )
-        if not seen_turn_ids and source_turn_id:
-            seen_turn_ids = [source_turn_id]
-        resume_source = None
-        source_raw = data.get("resume_source")
-        if (
-            isinstance(source_raw, list)
-            and len(source_raw) == 2
-            and all(isinstance(part, str) for part in source_raw)
-        ):
-            try:
-                resume_source = (parse_utc_timestamp(source_raw[0]), source_raw[1])
-            except ValueError:
-                pass
-        probe_raw = data.get("probe_seq", 0)
-        probe_seq = probe_raw if isinstance(probe_raw, int) and probe_raw >= 0 else 0
-        # A wait saved before kinds existed carried only the hour: an hour means
-        # quota with a time, no hour means Timbre never knew when it returns.
-        kind = _stop_kind(data.get("kind"), resume_at)
-        provider_raw = data.get("provider")
-        default_raw = data.get("default_provider")
-        return cls(
-            since=since,
-            source_session_id=str(data.get("source_session_id", "")),
-            source_turn_id=source_turn_id,
-            resume_at=resume_at,
-            next_check=next_check,
-            seen_turn_ids=seen_turn_ids,
-            probe_seq=probe_seq,
-            resume_source=resume_source,
-            notice_pending=data.get("notice_pending") is True,
-            kind=kind,
-            provider=provider_raw if isinstance(provider_raw, str) else None,
-            default_provider=(
-                default_raw if isinstance(default_raw, str) else None
-            ),
-        )
-
-
-def _stop_kind(raw: Any, resume_at: datetime | None) -> ProviderStopKind:
-    try:
-        return ProviderStopKind(raw)
-    except ValueError:
-        return (
-            ProviderStopKind.QUOTA_WITH_TIME
-            if resume_at is not None
-            else ProviderStopKind.UNKNOWN
-        )
 
 
 @dataclass

@@ -13,6 +13,7 @@ import socket
 from typing import Any, Literal
 
 from timbre import keys as timbre_keys
+from timbre.ao import AoClient
 from timbre.detector import detect
 from timbre.guard import (
     _REMOTE_TG_SCRIPT,
@@ -50,27 +51,14 @@ from timbre.models import (
     HoldReason,
     ReadGap,
     SessionSnapshot,
-    TurnSnapshot,
+    find_live_orchestrator as _find_live_orchestrator,
     format_utc_timestamp,
     notice_head,
     parse_utc_timestamp,
 )
-from timbre.quota import (
-    NO_HOUR_LABEL,
-    QUOTA_TEXT_TZ_LABEL,
-    ProviderStop,
-    ProviderStopKind,
-    classify_provider_stop,
-    entry_next_check,
-    entry_text,
-    is_quota_error,
-    next_check_after_probe,
-    probe_summary,
-    supersedes,
-)
+from timbre.quota import EntryNotice, after_probes, is_quota_error, step as quota_step
 from timbre.state import (
     PidLock,
-    QuotaWait,
     SilenceStore,
     StateCorruptionError,
     append_jsonl,
@@ -80,14 +68,6 @@ from timbre.source import code_commit
 
 AO_SEND_TIMEOUT_SECONDS = 15.0
 AO_READ_TIMEOUT_SECONDS = 10.0
-
-# A model id names its provider before the slash: `deepseek/deepseek-flash` bills to
-# DeepSeek. Only the providers seen on these machines get a display name; anything
-# else stays unnamed rather than guessed.
-_MODEL_PROVIDERS: dict[str, str] = {
-    "opencode": "OpenCode",
-    "deepseek": "DeepSeek",
-}
 
 
 class ActionGuard:
@@ -501,25 +481,6 @@ class TickReport:
         }
 
 
-def _find_live_orchestrator(
-    sessions: Sequence[SessionSnapshot],
-    project_id: str,
-    preferred_id: str | None = None,
-) -> SessionSnapshot | None:
-    live = [
-        s
-        for s in sessions
-        if s.project_id == project_id and s.role == "orchestrator" and not s.is_terminated
-    ]
-    if not live:
-        return None
-    if preferred_id is not None:
-        for session in live:
-            if session.id == preferred_id:
-                return session
-    return max(live, key=lambda s: (s.updated_at, s.id))
-
-
 def _has_pending_alert(state: Ledger, fact_key: str) -> bool:
     return state.alerts.queued(fact_key)
 
@@ -625,100 +586,9 @@ def ci_kept_by(
     return frozenset()
 
 
-def _quota_timeline(
-    foto: Foto,
-) -> dict[str, list[tuple[datetime, SessionSnapshot, TurnSnapshot]]]:
-    """Group dated quota failures and recoveries in completion order."""
-    projects: dict[str, list[tuple[datetime, SessionSnapshot, TurnSnapshot]]] = {}
-    for session in foto.sessions:
-        if session.is_terminated or not session.project_id:
-            continue
-        for turn in (*session.completed_turns, *session.failed_turns):
-            finished_at = turn.completed_at
-            if finished_at is None:
-                continue
-            if turn.state == "failed" and classify_provider_stop(turn.error) is None:
-                continue
-            projects.setdefault(session.project_id, []).append((finished_at, session, turn))
-    for turns in projects.values():
-        turns.sort(key=lambda item: (item[0], item[2].id))
-    return projects
-
-
-def _resumed_after_failure(session: SessionSnapshot, failed_at: datetime) -> bool:
-    return (
-        session.open_turn is not None
-        and session.open_turn.started_at > failed_at
-        and session.progress is not None
-        and session.progress.last_entry_at >= session.open_turn.started_at
-    )
-
-
-def _quota_probe_key(pid: str, wait: QuotaWait) -> str:
-    """The source turn identifies the incident and stays fixed through retries."""
-    return timbre_keys.quota_probe(pid, wait.source_turn_id, wait.probe_seq)
-
-
-def _provider_for_model(model: Any) -> str | None:
-    if not isinstance(model, str) or "/" not in model:
-        return None
-    return _MODEL_PROVIDERS.get(model.split("/", 1)[0].strip().lower())
-
-
-def _project_default_provider(
-    runner: CommandRunner | None,
-    ao_bin: str,
-    project_id: str,
-    role: str,
-) -> str | None:
-    """Name the account a role runs by default, as context for a bare balance error.
-
-    A bare `402 - Insufficient Balance` names no provider, and a session can be
-    spawned with a model of its own, so this is what the project is configured with,
-    never a claim about which account is empty. A failed read leaves it unnamed,
-    which is what the notice did before this lookup existed.
-    """
-    try:
-        res = run_guarded(
-            runner,
-            [ao_bin, "project", "get", project_id, "--json"],
-            AO_READ_TIMEOUT_SECONDS,
-            scope="read",
-        )
-    except LockViolationError:
-        # A name is worth nothing next to a tick that stops: drop the label instead.
-        return None
-    if res.returncode != 0:
-        return None
-    try:
-        payload = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return None
-    project = payload.get("project") if isinstance(payload, dict) else None
-    config = project.get("config") if isinstance(project, dict) else None
-    section = config.get(role) if isinstance(config, dict) else None
-    agent_config = section.get("agentConfig") if isinstance(section, dict) else None
-    model = agent_config.get("model") if isinstance(agent_config, dict) else None
-    return _provider_for_model(model)
-
-
-def _quota_entry_text(project_id: str, wait: QuotaWait, machine: str, now: datetime) -> str:
-    return entry_text(
-        kind=wait.kind,
-        project_id=project_id,
-        machine_name=_friendly_machine_name(machine),
-        provider=wait.provider,
-        default_provider=wait.default_provider,
-        resume_at=wait.resume_at,
-        now=now,
-    )
-
-
 def _notify_quota_entry(
     *,
-    pid: str,
-    wait: QuotaWait,
-    machine: str,
+    notice: EntryNotice,
     captured_at: datetime,
     state: Ledger,
     state_path: Path,
@@ -727,9 +597,14 @@ def _notify_quota_entry(
     record_event: Callable[[dict[str, Any]], None],
     silence: SilenceStore,
 ) -> None:
+    """Send the one Telegram a project gets when it enters a provider wait.
+
+    The wait was already marked `notice_pending = False` by the pure machine, and
+    the state is saved before the Telegram goes out (`_send_or_queue_david`), so a
+    crash here neither repeats the notice nor loses the wait.
+    """
+    pid = notice.project_id
     captured_str = format_utc_timestamp(captured_at)
-    wait.notice_pending = False
-    text = _quota_entry_text(pid, wait, machine, captured_at)
     if config.dry_run:
         record_event(
             {
@@ -737,7 +612,7 @@ def _notify_quota_entry(
                 "event": "dry_run_quota_notify_david",
                 "project_id": pid,
                 "kind": "quota_wait",
-                "text": text,
+                "text": notice.text,
             }
         )
     elif silence.is_silenced(pid):
@@ -754,8 +629,8 @@ def _notify_quota_entry(
             state=state,
             state_path=state_path,
             notifier=notifier,
-            fact_key=timbre_keys.quota_enter(pid, wait.source_turn_id),
-            text=text,
+            fact_key=notice.fact_key,
+            text=notice.text,
             now_dt=captured_at,
             kind="quota_wait",
             project_id=pid,
@@ -781,275 +656,22 @@ def _notify_quota_entry(
             )
 
 
-def _apply_quota_waits(
-    *,
-    state: Ledger,
-    state_path: Path,
-    curr_foto: Foto,
-    captured_at: datetime,
-    notifier: Notifier,
-    config: TickConfig,
-    record_event: Callable[[dict[str, Any]], None],
-    silence: SilenceStore,
-    runner: CommandRunner | None,
-    ao_bin: str,
-) -> tuple[set[str], list[Hecho]]:
-    """Resolve the current incident before deciding whether the project can wake."""
-    blocked: set[str] = set()
-    quota_back: list[Hecho] = []
-    captured_str = format_utc_timestamp(captured_at)
-    timeline = _quota_timeline(curr_foto)
+def _quota_project_scope(foto: Foto, state: Ledger, config: TickConfig) -> frozenset[str]:
+    """The projects the quota machine may touch this tick.
 
-    for pid in dict.fromkeys((*state.quota.projects(), *timeline)):
-        if config.only_projects is not None and pid not in config.only_projects:
-            continue
-        wait = state.quota.get(pid)
-        had_wait = wait is not None
-        turns = timeline.get(pid, [])
-        completions = [(at, turn) for at, _, turn in turns if turn.state == "completed"]
-        latest_healthy = completions[-1][0] if completions else None
-        ignored = set(state.quota.answered_for(pid))
-        failures = [
-            (at, session, turn)
-            for at, session, turn in turns
-            if turn.state == "failed" and turn.id not in ignored
-        ]
-        active = [item for item in failures if latest_healthy is None or item[0] > latest_healthy]
-        if latest_healthy is not None:
-            active_ids = {turn.id for _, _, turn in active}
-            # Retire every visible failure already answered by a completion, even
-            # when it was never observed alone and even if the completion later ages out.
-            ignored.update(turn.id for _, _, turn in failures if turn.id not in active_ids)
-            if wait is not None and latest_healthy > wait.since:
-                healthy = next(turn for at, turn in completions if at > wait.since)
-                ignored.update(
-                    turn_id
-                    for turn_id in (*wait.seen_turn_ids, wait.source_turn_id)
-                    if turn_id and turn_id not in active_ids
-                )
-                state.quota.remove(pid)
-                wait = None
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "quota_wait_exit",
-                        "project_id": pid,
-                        "reason": "healthy_turn",
-                        "turn_id": healthy.id,
-                    }
-                )
-            if ignored:
-                state.quota.set_answered(pid, sorted(ignored))
-
-        if wait is None:
-            # Ignore stale failures at entry. For projects without a saved
-            # incident, a later running turn with output also rules out a wait.
-            active = [
-                (at, session, turn)
-                for at, session, turn in active
-                if captured_at - at <= timedelta(hours=6)
-                and (had_wait or not _resumed_after_failure(session, at))
-            ]
-        stop: ProviderStop | None = None
-        stop_session: SessionSnapshot | None = None
-        resume_source = None
-        newest_unknown: tuple[ProviderStop, SessionSnapshot, tuple[datetime, str]] | None = None
-        for failed_at, session, turn in reversed(active):
-            # Money outranks everything: only David can clear a balance, so an hour
-            # from another provider would promise a return that cannot happen.
-            # Otherwise the newest failure that prints an hour names the reason, and
-            # a spent hour still counts as evidence of which kind it was.
-            candidate = classify_provider_stop(turn.error, failed_at=None)
-            if candidate is None:
-                continue
-            if candidate.kind is ProviderStopKind.BALANCE:
-                stop, stop_session, resume_source = candidate, session, (failed_at, turn.id)
-                break
-            if candidate.kind is ProviderStopKind.QUOTA_WITH_TIME:
-                stop, stop_session, resume_source = candidate, session, (failed_at, turn.id)
-                break
-            if newest_unknown is None:
-                newest_unknown = (candidate, session, (failed_at, turn.id))
-        if stop is None and newest_unknown is not None:
-            stop, stop_session, resume_source = newest_unknown
-
-        if active:
-            _, session, turn = active[-1]
-            entered = wait is None
-            if wait is None:
-                since, source_session, source_turn = active[0]
-                kind = stop.kind if stop is not None else ProviderStopKind.UNKNOWN
-                provider = stop.provider if stop is not None else None
-                default_provider = None
-                if kind is ProviderStopKind.BALANCE and provider is None:
-                    default_provider = _project_default_provider(
-                        runner, ao_bin, pid, (stop_session or session).role
-                    )
-                wait = QuotaWait(
-                    since=since,
-                    source_session_id=source_session.id,
-                    source_turn_id=source_turn.id,
-                    resume_at=stop.resume_at if kind is ProviderStopKind.QUOTA_WITH_TIME else None,
-                    next_check=entry_next_check(kind, since, captured_at),
-                    notice_pending=True,
-                    kind=kind,
-                    provider=provider,
-                    default_provider=default_provider,
-                )
-                if wait.resume_at is not None:
-                    wait.resume_source = resume_source
-                    # A first hour already spent means this tick is the first touch.
-                    wait.next_check = max(wait.resume_at, captured_at)
-                state.quota.put(pid, wait)
-                state.attention.reset(pid)
-
-            new_ids = [turn.id for _, _, turn in active if turn.id not in wait.seen_turn_ids]
-            wait.seen_turn_ids.extend(new_ids)
-            # A later failure that knows less never downgrades the wait: a retry
-            # without an hour is expected, and it must not reschedule the cadence.
-            kind_changed = stop is not None and supersedes(stop.kind, wait.kind)
-            adopted_hour = False
-            if kind_changed:
-                # The blocker changed under the same wait. Only money wakes David
-                # again: a quota hour that moved is not news he can act on.
-                wait.kind = stop.kind
-                wait.provider = stop.provider
-                wait.default_provider = None
-                if stop.kind is ProviderStopKind.BALANCE and wait.provider is None:
-                    wait.default_provider = _project_default_provider(
-                        runner, ao_bin, pid, (stop_session or session).role
-                    )
-                wait.resume_at = None
-                wait.resume_source = None
-                wait.next_check = entry_next_check(stop.kind, captured_at, captured_at)
-                if stop.kind is ProviderStopKind.BALANCE:
-                    wait.notice_pending = True
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "quota_wait_kind",
-                        "project_id": pid,
-                        "kind": stop.kind.value,
-                        "provider": stop.provider,
-                    }
-                )
-            if (
-                stop is not None
-                and stop.kind is ProviderStopKind.QUOTA_WITH_TIME
-                and stop.resume_at is not None
-                and resume_source is not None
-                and (
-                    wait.resume_source is None
-                    or resume_source > wait.resume_source
-                    or (resume_source == wait.resume_source and stop.resume_at != wait.resume_at)
-                )
-            ):
-                adopted_hour = True
-                wait.resume_source = resume_source
-                wait.resume_at = stop.resume_at
-                if stop.resume_at >= captured_at or wait.probe_seq == 0:
-                    wait.next_check = max(stop.resume_at, captured_at)
-            if entered or new_ids or adopted_hour or kind_changed:
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "quota_wait_enter" if entered else "quota_wait_update",
-                        "project_id": pid,
-                        "session_id": session.id,
-                        "turn_id": turn.id,
-                        "kind": wait.kind.value,
-                        "provider": wait.provider,
-                        "default_provider": wait.default_provider,
-                        "resume_at": (
-                            format_utc_timestamp(wait.resume_at)
-                            if wait.resume_at is not None else None
-                        ),
-                        "tz": (
-                            QUOTA_TEXT_TZ_LABEL
-                            if wait.resume_at is not None
-                            else NO_HOUR_LABEL
-                        ),
-                    }
-                )
-
-        if wait is None:
-            continue
-        blocked.add(pid)
-        orch = _find_live_orchestrator(curr_foto.sessions, pid)
-        if wait.notice_pending:
-            _notify_quota_entry(
-                pid=pid,
-                wait=wait,
-                machine=curr_foto.machine,
-                captured_at=captured_at,
-                state=state,
-                state_path=state_path,
-                notifier=notifier,
-                config=config,
-                record_event=record_event,
-                silence=silence,
-            )
-        if config.dry_run:
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "dry_run_quota_hold",
-                    "project_id": pid,
-                    "resume_at": (
-                        format_utc_timestamp(wait.resume_at) if wait.resume_at is not None else None
-                    ),
-                    "next_check": format_utc_timestamp(wait.next_check),
-                }
-            )
-        if captured_at < wait.next_check or orch is None:
-            continue
-        quota_back.append(
-            Hecho(
-                kind="Q_quota_back",
-                project_id=pid,
-                target="orchestrator",
-                orchestrator_id=orch.id,
-                fact_key=_quota_probe_key(pid, wait),
-                detected_at=captured_at,
-                summary=probe_summary(wait.kind, wait.provider),
-            )
-        )
-
-    return blocked, quota_back
-
-
-def _finalize_quota_backs(
-    state: Ledger,
-    record_event: Callable[[dict[str, Any]], None],
-    captured_str: str,
-    *,
-    only_projects: frozenset[str] | None = None,
-) -> None:
-    """Advance a delivered probe 15 minutes; the incident closes on a healthy turn.
-
-    Delivery proves the coordinator heard, not that the quota returned. Closing the
-    wait here opened a new incident on the next failed retry, which is how one
-    incident sent eight Telegram notices on 2026-11-24.
+    The filter is whatever `--only-project` (narrowed by the projects read whole)
+    already says, applied only to the projects the machine can reach, so every wait
+    outside it keeps its state exactly as it was.
     """
-    captured_at = parse_utc_timestamp(captured_str)
-    for pid, wait in state.quota.items():
-        if only_projects is not None and pid not in only_projects:
-            continue
-        key = _quota_probe_key(pid, wait)
-        if not state.marks.delivered(key):
-            continue
-        wait.probe_seq += 1
-        wait.next_check = next_check_after_probe(wait.kind, captured_at, wait.resume_at)
-        record_event(
-            {
-                "ts": captured_str,
-                "event": "quota_wait_probe_sent",
-                "project_id": pid,
-                "turn_id": wait.source_turn_id,
-                "probe_seq": wait.probe_seq,
-                "next_check": format_utc_timestamp(wait.next_check),
-            }
-        )
+    candidates = (
+        {project.id for project in foto.projects}
+        | {session.project_id for session in foto.sessions}
+        | set(state.quota.projects())
+    )
+    if config.only_projects is None:
+        return frozenset(candidates)
+    return frozenset(pid for pid in candidates if pid in config.only_projects)
+
 
 
 def _retry_pending_david_alerts(
@@ -1752,20 +1374,59 @@ def run_tick(
             silenced_pids=frozenset(silence.entries),
         )
 
-        # 3. Resolve quota before any normal activity alert.
+        # 3. Resolve quota before any normal activity alert. The machine is pure; the
+        # one AO read it needs (a project's default model) comes in through the client.
         resolved_ao = ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao")
-        blocked_pids, quota_back = _apply_quota_waits(
-            state=state,
-            state_path=state_path,
-            curr_foto=curr_foto,
-            captured_at=captured_at,
-            notifier=active_notifier,
-            config=config,
-            record_event=record_event,
-            silence=silence,
-            runner=runner,
-            ao_bin=resolved_ao,
+        quota_scope = _quota_project_scope(curr_foto, state, config)
+        quota_res = quota_step(
+            state.quota,
+            curr_foto,
+            projects=quota_scope,
+            now=captured_at,
+            machine=_friendly_machine_name(curr_foto.machine),
+            default_provider=AoClient(
+                runner, resolved_ao, AO_READ_TIMEOUT_SECONDS
+            ).default_provider,
         )
+        state.quota = quota_res.book
+        for quota_event in quota_res.events:
+            record_event(quota_event.to_dict(captured_str))
+            if quota_event.name == "quota_wait_enter":
+                # A project entering a wait starts its escalation count over, exactly
+                # where the old in-place machine used to reset it.
+                state.attention.reset(quota_event.fields["project_id"])
+        blocked_pids = set(quota_res.blocked)
+        quota_back = list(quota_res.probes)
+        for notice in quota_res.notices:
+            _notify_quota_entry(
+                notice=notice,
+                captured_at=captured_at,
+                state=state,
+                state_path=state_path,
+                notifier=active_notifier,
+                config=config,
+                record_event=record_event,
+                silence=silence,
+            )
+        if config.dry_run:
+            for pid in quota_res.book.projects():
+                if pid not in blocked_pids:
+                    continue
+                held = quota_res.book.get(pid)
+                if held is None:
+                    continue
+                record_event(
+                    {
+                        "ts": captured_str,
+                        "event": "dry_run_quota_hold",
+                        "project_id": pid,
+                        "resume_at": (
+                            format_utc_timestamp(held.resume_at)
+                            if held.resume_at is not None else None
+                        ),
+                        "next_check": format_utc_timestamp(held.next_check),
+                    }
+                )
 
         _retry_pending_david_alerts(
             state=state,
@@ -2302,12 +1963,14 @@ def run_tick(
                 )
                 deferred_ci_prs.update(ci_kept_by(Deferral.SEND_ERROR, notice_ci_prs))
         if not config.dry_run:
-            _finalize_quota_backs(
-                state,
-                record_event,
-                captured_str,
-                only_projects=config.only_projects,
+            state.quota, probe_events = after_probes(
+                state.quota,
+                delivered=state.marks.delivered,
+                projects=quota_scope,
+                now=captured_at,
             )
+            for probe_event in probe_events:
+                record_event(probe_event.to_dict(captured_str))
             failed_repos = {repo.lower() for repo in curr_foto.failed_gh_repos}
             failed_project_ids = {
                 project.id
