@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+import json
 import ntpath
 import os
 import re
@@ -17,7 +18,7 @@ import subprocess
 import sys
 from typing import Literal
 
-from timbre.models import MAX_NOTICE_LEN, NOTICE_PREFIX
+from timbre.models import MAX_NOTICE_LEN, NOTICE_PREFIX, SessionSnapshot
 
 CommandScope = Literal["read", "send", "notify", "rules_sync", "autostart"]
 
@@ -561,3 +562,126 @@ def run_guarded(
     if runner is None:
         return execute_guarded(cmd, timeout, scope=scope)
     return runner(cmd, timeout)
+
+
+class ActionGuard:
+    """Hard-coded capability lock restricting Timbre to `ao send` on live orchestrators.
+
+    It lives here, next to the allowlist, so the only place that can build an `ao
+    send` argv is the same module that validates it (plan §3.6). `delivery.RealOutlet`
+    is the one caller of `AoClient.send`.
+    """
+
+    ALLOWED_AO_SUBCOMMANDS: frozenset[str] = frozenset({"send"})
+    MESSAGE_PREFIX: str = NOTICE_PREFIX
+    MAX_MESSAGE_LEN: int = MAX_NOTICE_LEN
+
+    def __init__(self, sessions: Sequence[SessionSnapshot]) -> None:
+        self._sessions: dict[str, SessionSnapshot] = {s.id: s for s in sessions}
+
+    @classmethod
+    def assert_allowed_subcommand(cls, subcommand: str) -> None:
+        if subcommand not in cls.ALLOWED_AO_SUBCOMMANDS:
+            raise LockViolationError(
+                f"AO subcommand {subcommand!r} is forbidden; allowed={sorted(cls.ALLOWED_AO_SUBCOMMANDS)}"
+            )
+
+    def build_ao_send_argv(
+        self,
+        ao_bin: str,
+        session_id: str,
+        message: str,
+        *,
+        client_message_id: str,
+        recover_only: bool = False,
+    ) -> list[str]:
+        if not isinstance(ao_bin, str) or not ao_bin.strip():
+            raise LockViolationError("ao_bin must be a non-empty string")
+
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise LockViolationError(f"session {session_id!r} not found in current Foto")
+        if session.role != "orchestrator":
+            raise LockViolationError(
+                f"session {session_id!r} has role {session.role!r}; only 'orchestrator' is allowed"
+            )
+        if session.is_terminated:
+            raise LockViolationError(
+                f"session {session_id!r} is terminated; cannot send to terminated orchestrator"
+            )
+
+        if not isinstance(client_message_id, str) or not client_message_id.strip():
+            raise LockViolationError("client_message_id must be a non-empty string")
+
+        if recover_only:
+            argv = [
+                ao_bin,
+                "send",
+                "--session",
+                session_id,
+                "--steer",
+                "--client-message-id",
+                client_message_id,
+                "--recover-only",
+            ]
+        else:
+            if not isinstance(message, str) or not message.startswith(self.MESSAGE_PREFIX):
+                raise LockViolationError(
+                    f"message must start with {self.MESSAGE_PREFIX!r}"
+                )
+            if len(message) > self.MAX_MESSAGE_LEN:
+                raise LockViolationError(
+                    f"message length {len(message)} exceeds max {self.MAX_MESSAGE_LEN}"
+                )
+            argv = [
+                ao_bin,
+                "send",
+                "--session",
+                session_id,
+                "--steer",
+                "--client-message-id",
+                client_message_id,
+                "--message",
+                message,
+            ]
+
+        self.assert_allowed_subcommand(argv[1])
+        return argv
+
+
+@dataclass(frozen=True, slots=True)
+class NotifyResult:
+    """What the Telegram channel answered: delivered, or why not."""
+
+    ok: bool
+    detail: str
+
+
+Notifier = Callable[[str], NotifyResult]
+
+
+def make_ssh_telegram_notifier(
+    ssh_host: str = "goncloud",
+    timeout: float = 10.0,
+) -> Notifier:
+    """Create a Notifier that delivers HTML-escaped Telegram alerts via SSH on goncloud.
+
+    It lives here because it is the other thing that runs a process, and this module is
+    the only one allowed to: the allowlist already owns the ssh argv and the remote
+    script (plan §3.6).
+    """
+
+    def _notify(text: str) -> NotifyResult:
+        cmd = build_ssh_telegram_argv(ssh_host, timeout)
+        completed = execute_guarded(
+            cmd,
+            timeout + 5.0,
+            scope="notify",
+            stdin_text=json.dumps({"text": text}, ensure_ascii=False),
+        )
+        if completed.returncode == 0:
+            return NotifyResult(ok=True, detail=completed.stdout.strip() or "ok")
+        detail = completed.stderr.strip() or completed.stdout.strip() or f"exit {completed.returncode}"
+        return NotifyResult(ok=False, detail=detail.splitlines()[0])
+
+    return _notify

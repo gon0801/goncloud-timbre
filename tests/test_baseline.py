@@ -107,7 +107,10 @@ class TestTheNewWorkerEdge(unittest.TestCase):
         # The detector gets the real current Foto and a typed baseline; on the base it
         # got a previous Foto that `_merge_last_foto` had already altered (it removed a
         # worker whose F9 had not been delivered).
-        from timbre import dispatch
+        from timbre.ledger import Baseline
+
+        import timbre.decide as decide_mod
+        import timbre.tick as tick_mod
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
@@ -115,7 +118,7 @@ class TestTheNewWorkerEdge(unittest.TestCase):
             self.assertEqual(_run(state_dir, world, T0).status, "ok")
 
             real_fotos: list[object] = []
-            original_read = dispatch.read_foto
+            original_read = tick_mod.read_foto
 
             def spy_read(*args, **kwargs):
                 outcome = original_read(*args, **kwargs)
@@ -125,48 +128,27 @@ class TestTheNewWorkerEdge(unittest.TestCase):
 
             world.sessions["w-new"] = _worker("w-new", activity="active", at=T0)
             world.sessions["orch-1"] = _orch("active", T0)
-            with mock.patch.object(dispatch, "read_foto", side_effect=spy_read):
+            with mock.patch.object(tick_mod, "read_foto", side_effect=spy_read):
                 self.assertEqual(_run(state_dir, world, T0 + timedelta(minutes=1)).status, "ok")
 
             captured: list[object] = []
-            legacy = hasattr(dispatch, "detect_with_held")
+            original = decide_mod.detect
 
-            if legacy:
-                original = dispatch.detect_with_held
+            def spy_head(foto, **kwargs):
+                captured.append((foto, kwargs.get("baseline")))
+                return original(foto, **kwargs)
 
-                def spy_legacy(prev, curr, **kwargs):
-                    captured.append(prev)
-                    return original(prev, curr, **kwargs)
-
-                patcher = mock.patch.object(dispatch, "detect_with_held", side_effect=spy_legacy)
-            else:
-                from timbre.ledger import Baseline
-
-                original = dispatch.detect
-
-                def spy_head(foto, **kwargs):
-                    captured.append((foto, kwargs.get("baseline")))
-                    return original(foto, **kwargs)
-
-                patcher = mock.patch.object(dispatch, "detect", side_effect=spy_head)
+            patcher = mock.patch.object(decide_mod, "detect", side_effect=spy_head)
 
             world.sessions["orch-1"] = _orch("idle", T0 + timedelta(minutes=2))
-            with mock.patch.object(dispatch, "read_foto", side_effect=spy_read), patcher:
+            with mock.patch.object(tick_mod, "read_foto", side_effect=spy_read), patcher:
                 self.assertEqual(_run(state_dir, world, T0 + timedelta(minutes=2)).status, "ok")
 
-            if legacy:
-                prev = captured[0]
-                self.assertEqual(
-                    {(s.project_id, s.id) for s in prev.sessions},
-                    {(s.project_id, s.id) for s in real_fotos[0].sessions},
-                    "the detector must see the real previous Foto, not the merged one",
-                )
-            else:
-                foto, baseline = captured[0]
-                self.assertIs(foto, real_fotos[-1])
-                self.assertIsInstance(baseline, Baseline)
-                self.assertIn(("proj-1", "w-known"), baseline.sessions)
-                self.assertNotIn(("proj-1", "w-new"), baseline.sessions)
+            foto, baseline = captured[0]
+            self.assertIs(foto, real_fotos[-1])
+            self.assertIsInstance(baseline, Baseline)
+            self.assertIn(("proj-1", "w-known"), baseline.sessions)
+            self.assertNotIn(("proj-1", "w-new"), baseline.sessions)
 
 
 class TestTheCiEdgeAcrossAGhOutage(unittest.TestCase):

@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import timbre
-import timbre.dispatch as dispatch_mod
+import timbre.guard as guard_mod
 from timbre.guard import (
     VALID_COMMAND_SCOPES,
     WINDOWS_GIT_SSH_PATH,
@@ -528,8 +528,9 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
 
     def test_backward_compatible_reexports(self) -> None:
         self.assertIs(lector_mod.CmdResult, CmdResult)
-        self.assertIs(dispatch_mod.LockViolationError, LockViolationError)
-        self.assertIs(dispatch_mod._build_ssh_telegram_argv, build_ssh_telegram_argv)
+        self.assertIs(timbre.LockViolationError, LockViolationError)
+        self.assertIs(timbre.ActionGuard, guard_mod.ActionGuard)
+        self.assertIs(timbre.make_ssh_telegram_notifier, guard_mod.make_ssh_telegram_notifier)
         self.assertIs(timbre.validate_command, validate_command)
         self.assertIs(timbre.run_guarded, run_guarded)
         self.assertIs(timbre.execute_guarded, execute_guarded)

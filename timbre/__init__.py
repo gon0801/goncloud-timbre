@@ -7,21 +7,20 @@ from timbre.autostart import (
     render_windows_uninstall_args,
     uninstall_autostart,
 )
-from timbre.detector import Detection, detect
-from timbre.dispatch import (
-    ActionGuard,
+from timbre.decide import (
     Notice,
-    Notifier,
-    NotifyResult,
-    TickConfig,
-    TickReport,
     fact_client_message_id,
     format_notice_message,
     format_timbre_message,
-    make_ssh_telegram_notifier,
-    run_tick,
 )
+from timbre.delivery import (
+    Notifier,
+    NotifyResult,
+    make_ssh_telegram_notifier,
+)
+from timbre.detector import Detection, detect
 from timbre.guard import (
+    ActionGuard,
     CmdResult,
     CommandRunner,
     CommandScope,
@@ -30,6 +29,7 @@ from timbre.guard import (
     run_guarded,
     validate_command,
 )
+from timbre.tick import TickConfig, TickReport, run_tick
 from timbre.lector import (
     parse_github_repo,
     parse_utc_timestamp,
@@ -76,6 +76,7 @@ from timbre.rules import (
     merge_managed_block,
     sync_project_rules,
 )
+from timbre.delivery import execute
 from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger, Mark, Marks, resolve_anchors
 from timbre.state import (
     PidLock,
@@ -144,6 +145,7 @@ __all__ = [
     "default_rules_dir",
     "default_state_dir",
     "detect",
+    "execute",
     "execute_guarded",
     "fact_client_message_id",
     "format_notice_message",

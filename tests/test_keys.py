@@ -96,8 +96,8 @@ class TestEveryKeyFormat(unittest.TestCase):
         self.assertEqual(stored["f2b:proj-4:pr738:sha-1:passing"]["client_message_id"], "048ce1468fc92bf838370955")
         self.assertEqual(keys.client_message_id("f9:proj-3:sess-15"), "1b9375c7006a39da2e7441b4")
 
-    def test_dispatch_still_exports_the_same_client_message_id(self) -> None:
-        from timbre.dispatch import fact_client_message_id
+    def test_decide_still_exports_the_same_client_message_id(self) -> None:
+        from timbre.decide import fact_client_message_id
 
         self.assertIs(fact_client_message_id, keys.client_message_id)
 

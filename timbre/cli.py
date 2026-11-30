@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -18,15 +18,18 @@ from timbre.autostart import (
     uninstall_autostart,
 )
 from timbre.detector import detect
-from timbre.dispatch import (
-    Notifier,
-    TickConfig,
-    TickReport,
-    make_ssh_telegram_notifier,
-    run_tick,
+from timbre.tick import TickConfig, TickReport, run_tick
+from timbre.delivery import Notifier, make_ssh_telegram_notifier
+from timbre.decide import (
+    DavidAlert,
+    Plan,
+    decide,
+    fact_client_message_id,
+    format_notice_message,
 )
+from timbre.ao import AO_READ_TIMEOUT_SECONDS, AoClient
 from timbre.guard import CommandRunner, format_cmdline
-from timbre.lector import read_foto
+from timbre.lector import read_foto, resolve_ao_binary
 from timbre.models import (
     CliContractError,
     DaemonOffline,
@@ -108,6 +111,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--prev-foto",
         default=None,
         help="Optional path to a previous Foto JSON file for transition detection (F2b).",
+    )
+    detect_parser.add_argument(
+        "--state-dir",
+        default=None,
+        help=(
+            "Directory with state.json and silence.json: print the plan a dry-run tick "
+            "would deliver, without writing anything."
+        ),
     )
     detect_parser.add_argument(
         "--machine",
@@ -448,6 +459,186 @@ def _format_detect_human(foto: Foto, hechos: tuple[Hecho, ...]) -> str:
             f"orch={orch} key={hecho.fact_key} :: {hecho.summary}"
         )
     return "\n".join(lines)
+
+
+def _plan_payload(plan: Plan) -> dict[str, Any]:
+    """The plan as `timbre detect --state-dir` shows it, in the order the tick delivers it."""
+    notices: list[dict[str, Any]] = []
+    for item in plan.notices:
+        if isinstance(item, DavidAlert):
+            notices.append(
+                {
+                    "project_id": item.project_id,
+                    "kind": item.kind,
+                    "fact_key": item.fact_key,
+                    "client_message_id": None,
+                    "text": item.text,
+                }
+            )
+        else:
+            notices.append(
+                {
+                    "project_id": item.notice.project_id,
+                    "kind": item.notice.kind_label,
+                    "fact_key": item.notice.fact_key,
+                    "client_message_id": (
+                        item.recovery_cid
+                        if item.recovery_cid is not None
+                        else fact_client_message_id(item.notice.fact_key)
+                    ),
+                    "text": format_notice_message(item.notice),
+                }
+            )
+    return {
+        "hechos_count": plan.hechos_count,
+        "remigrated": (
+            None
+            if plan.remigrated is None
+            else {
+                "fact_key": plan.remigrated.fact_key,
+                "kind": "remigrated_v1",
+                "text": plan.remigrated.text,
+            }
+        ),
+        "drift": [
+            {
+                "project_id": gap.alert.project_id if gap.alert else None,
+                "kind": gap.alert.kind if gap.alert else "contract",
+                "fact_key": gap.alert.fact_key if gap.alert else gap.fields.get("drift_key"),
+                "text": gap.alert.text if gap.alert else None,
+            }
+            for gap in plan.drift
+        ],
+        "unreadable": [
+            {
+                "project_id": note.project_id,
+                "kind": "project_unreadable",
+                "fact_key": note.alert.fact_key if note.alert else None,
+                "suppressed": note.suppressed,
+                "text": note.alert.text if note.alert else None,
+            }
+            for note in plan.unreadable
+        ],
+        "nonstandard": [
+            {
+                "project_id": note.project_id,
+                "session_id": note.session_id,
+                "kind": f"{note.activity}_activity",
+                "fact_key": note.alert.fact_key if note.alert else None,
+                "suppressed": note.suppressed,
+                "text": note.alert.text if note.alert else None,
+            }
+            for note in plan.nonstandard
+        ],
+        "quota_notices": [
+            {
+                "project_id": notice.project_id,
+                "kind": "quota_wait",
+                "fact_key": notice.fact_key,
+                "client_message_id": None,
+                "text": notice.text,
+            }
+            for notice in plan.quota.notices
+        ],
+        "notices": notices,
+        "held": [
+            {
+                "project_id": item.hecho.project_id,
+                "kind": item.hecho.kind,
+                "fact_key": item.hecho.fact_key,
+                "reason": item.reason.value,
+            }
+            for item in plan.held
+        ],
+        "held_ci": [list(edge) for edge in sorted(plan.held_ci)],
+        "ci_holds": [[list(edge), reason.value] for edge, reason in plan.ci_holds],
+        "blocked": sorted(plan.quota.blocked),
+        "wake": [
+            {
+                "project_id": event.project_id,
+                "outcome": event.outcome,
+                "fact_key": event.fact_key,
+            }
+            for event in plan.wake
+        ],
+    }
+
+
+def _format_plan_human(plan: Plan, payload: Mapping[str, Any]) -> str:
+    lines: list[str] = [
+        (
+            f"machine={plan.view.foto.machine} ao={plan.view.foto.ao_version} "
+            f"hechos={plan.hechos_count} notices={len(payload['notices'])} "
+            f"held={len(payload['held'])}"
+        )
+    ]
+    for item in payload["notices"]:
+        lines.append(
+            f"  [{item['kind']}] target=orchestrator project={item['project_id']} "
+            f"cid={item['client_message_id'] or '-'} key={item['fact_key']}"
+        )
+    for item in payload["quota_notices"]:
+        lines.append(
+            f"  [quota_wait] target=david project={item['project_id']} key={item['fact_key']}"
+        )
+    for item in payload["held"]:
+        lines.append(
+            f"  [HOLD {item['reason']}] project={item['project_id']} kind={item['kind']} "
+            f"key={item['fact_key']}"
+        )
+    if not payload["notices"] and not payload["quota_notices"] and not payload["held"]:
+        lines.append("  (none)")
+    return "\n".join(lines)
+
+
+def _emit_plan(
+    args: argparse.Namespace,
+    foto: Foto,
+    runner: CommandRunner | None,
+    ao_bin: str | None,
+    out: TextIO,
+) -> int:
+    """`timbre detect --state-dir`: decide over the stored state, write nothing."""
+    state_dir = Path(args.state_dir)
+    try:
+        ledger = Ledger.load(state_dir / "state.json")
+        silence = SilenceStore.load(state_dir / "silence.json")
+    except StateCorruptionError as exc:
+        return _emit_state_error(exc, as_json=args.as_json, out=out)
+    ledger.prune(foto.captured_at)
+    client = AoClient(
+        runner,
+        ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao"),
+        AO_READ_TIMEOUT_SECONDS,
+    )
+    plan = decide(
+        foto,
+        ledger,
+        silence,
+        TickConfig(
+            detector=DetectorConfig(
+                worker_idle_seconds=args.idle_seconds,
+                worker_stall_seconds=args.stall_seconds,
+            )
+        ),
+        default_provider=client.default_provider,
+    )
+    payload = _plan_payload(plan)
+    if args.as_json:
+        _write_json(
+            out,
+            {
+                "captured_at": format_utc_timestamp(foto.captured_at),
+                "machine": foto.machine,
+                "ao_version": foto.ao_version,
+                "plan": payload,
+            },
+            indent=2,
+        )
+    else:
+        out.write(_format_plan_human(plan, payload))
+        out.write("\n")
+    return EXIT_OK
 
 
 def _format_tick_human(report: TickReport) -> str:
@@ -960,6 +1151,8 @@ def main(
                 return _emit_read_error(outcome, out)
             curr_foto = outcome.foto
 
+        if args.state_dir is not None:
+            return _emit_plan(args, curr_foto, runner, ao_bin, out)
         hechos = detect(
             curr_foto,
             baseline=Baseline.from_foto(prev_foto),
@@ -997,8 +1190,10 @@ def main(
             ao_bin=ao_bin,
             gh_bin=gh_bin,
             config=TickConfig(
-                idle_seconds=args.idle_seconds,
-                stall_seconds=args.stall_seconds,
+                detector=DetectorConfig(
+                    worker_idle_seconds=args.idle_seconds,
+                    worker_stall_seconds=args.stall_seconds,
+                ),
                 only_projects=only_projects,
                 dry_run=args.dry_run,
             ),

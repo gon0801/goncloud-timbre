@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from timbre.dispatch import fact_client_message_id
+from timbre.decide import fact_client_message_id
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = ROOT / "tests"
@@ -490,7 +490,7 @@ class TestOnlyProvenTextsAreDeclared(unittest.TestCase):
         self.assertIsNone(replay_diff.declared_difference(base, head))
 
 
-def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "dispatch.py") -> Path:
+def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "tick.py") -> Path:
     """A copy of this checkout's timbre/ with one edit: a head that regresses on purpose."""
     import shutil
 
@@ -511,14 +511,16 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
             code = replay_diff.main(["--base-tree", str(ROOT), "--head", str(head), *extra])
         return code, out.getvalue()
 
-    def test_the_lost_f2b_of_seed_17_is_an_undeclared_difference(self) -> None:
-        # Seed 17 had a full gh page at tick 4; the old tool called anything after it B7.
+    def test_the_lost_f2b_of_seed_169_is_an_undeclared_difference(self) -> None:
+        # Seed 169 has a PR whose CI finishes while its project waits for a provider:
+        # the frozen PR baseline keeps that edge for the tick the wait ends. Without the
+        # freeze the edge is consumed silently and the tick reports one fact more.
         with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "pr_frozen=view.pr_frozen | frozenset(blocked_pids),",
-                                 "pr_frozen=view.pr_frozen | frozenset(),")
-            code, output = self._diff(head, "--seed-list", "17")
+            head = _mutated_tree(Path(tmp), "pr_frozen=plan.view.pr_frozen | frozenset(plan.quota.blocked),",
+                                 "pr_frozen=plan.view.pr_frozen | frozenset(),")
+            code, output = self._diff(head, "--seed-list", "169")
         self.assertEqual(code, replay_diff.EXIT_DIFF)
-        self.assertIn("semilla 17: DISTINTA en el tick 13", output)
+        self.assertIn("semilla 169: DISTINTA en el tick 12", output)
         self.assertNotIn("esperada", output)
 
     def test_a_23_hex_cid_after_a_cut_migration_is_undeclared_in_every_seed(self) -> None:

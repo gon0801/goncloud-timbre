@@ -14,7 +14,8 @@ import tempfile
 import unittest
 
 from timbre import keys
-from timbre.dispatch import NotifyResult, run_tick
+from timbre.delivery import NotifyResult
+from timbre.tick import run_tick
 from timbre.ledger import Ledger
 
 TESTS_DIR = Path(__file__).resolve().parent
