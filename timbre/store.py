@@ -1,18 +1,195 @@
-"""The event log: one telemetry call per event, so a name or a field cannot drift.
+"""Storage primitives: atomic writes, JSONL, the OS lock, silences and telemetry.
 
 `events.jsonl` has always held `{"ts": ..., "event": ..., ...fields}`. `Telemetry`
 is the only writer of that shape: `emit(name, **fields)` for an event this tick
 builds, and `emit_all` for the ones a pure machine already returned as a mapping
 (`quota.Event.to_dict`, `Baseline.advance`).
+
+Every write of a state file goes through `atomic_write_json`/`atomic_write_text`
+here; `os.replace` and `open(..., "w")` live nowhere else in `timbre/`.
+
+The tick lock is held by the operating system on a stable file (`timbre.tick.lock`):
+`flock` on Unix/macOS and `msvcrt.locking` on Windows. The OS releases it the instant
+its holder dies, so there is no PID to trust and no stale lock to reclaim. A file
+that cannot be opened is a visible error: a tick never runs without its lock and
+never disguises that as `busy` (plan §6.8, §15 note 15).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import json
+import ntpath
+import os
+from pathlib import Path
+import sys
 from typing import Any
 
-from timbre.models import format_utc_timestamp
+from timbre.models import Foto, format_utc_timestamp
+
+SILENCE_VERSION = 1
+
+
+class StateCorruptionError(RuntimeError):
+    """Raised when a persisted state or silence JSON file exists but cannot be parsed safely."""
+
+    def __init__(self, path: Path, detail: str) -> None:
+        self.path = path
+        self.detail = detail
+        super().__init__(f"corrupt state file {path}: {detail}")
+
+
+def default_state_dir(
+    *,
+    env: Mapping[str, str] | None = None,
+    platform: str | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Return the per-user state directory (%LOCALAPPDATA%\\timbre or ~/.local/state/timbre)."""
+    active_env = os.environ if env is None else env
+    active_platform = sys.platform if platform is None else platform
+    active_home = Path.home() if home is None else home
+
+    if active_platform.startswith("win"):
+        local_app_data = active_env.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            return Path(ntpath.join(local_app_data, "timbre"))
+        return active_home / "AppData" / "Local" / "timbre"
+
+    return active_home / ".local" / "state" / "timbre"
+
+
+def atomic_write_json(path: Path, payload: Any) -> None:
+    """Atomically write JSON to path via temporary sibling file, fsync, and os.replace."""
+    atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text to path via temporary sibling file, fsync, and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
+    """Append a single UTF-8 JSON line to a JSONL log file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(dict(record), ensure_ascii=False) + "\n"
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+        fh.flush()
+
+
+def move_file(source: Path, target: Path) -> None:
+    """Move a state file to its destination, creating the parent directory."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(source, target)
+
+
+class OsLock:
+    """A non-blocking lock the operating system holds on a stable file.
+
+    The OS drops it the instant the holder dies, so a reused PID cannot keep the
+    tick out and there is no stale lock to reclaim. The file is never unlinked: a
+    lock is a byte range on an inode, not a file someone creates and deletes.
+
+    Opening the file raises when it cannot be opened (permissions, a directory in
+    its place): the tick never runs without its lock and never disguises that as
+    `busy`. Only a lock another process already holds yields `acquired = False`.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.acquired = False
+        self._fd: int | None = None
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Anything that fails to open is a visible error, not a silent `busy`.
+        fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            self._make_one_byte(fd)
+            if not self._take(fd):
+                os.close(fd)
+                self.acquired = False
+                return False
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        self._fd = fd
+        self.acquired = True
+        return True
+
+    @staticmethod
+    def _make_one_byte(fd: int) -> None:
+        # `msvcrt.locking` locks a byte at the current position, so Windows needs a
+        # byte to lock and the position at zero on both lock and unlock.
+        if os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")
+        os.lseek(fd, 0, os.SEEK_SET)
+
+    @staticmethod
+    def _take(fd: int) -> bool:
+        try:
+            if sys.platform.startswith("win"):
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
+    def release(self) -> None:
+        fd = self._fd
+        self._fd = None
+        self.acquired = False
+        if fd is None:
+            return
+        try:
+            if sys.platform.startswith("win"):
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def __enter__(self) -> OsLock:
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.release()
 
 
 class Telemetry:
@@ -43,3 +220,83 @@ class Telemetry:
     def emit_all(self, events: Iterable[Mapping[str, Any]]) -> None:
         for event in events:
             self._sink(dict(event))
+
+
+@dataclass
+class SilenceStore:
+    version: int = SILENCE_VERSION
+    entries: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "entries": {pid: dict(self.entries[pid]) for pid in sorted(self.entries)},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SilenceStore:
+        if not isinstance(data, Mapping):
+            return cls()
+        raw_entries = data.get("entries")
+        entries: dict[str, dict[str, str]] = {}
+        if isinstance(raw_entries, Mapping):
+            for pid, val in raw_entries.items():
+                if isinstance(pid, str) and isinstance(val, Mapping):
+                    reason = val.get("reason")
+                    since = val.get("since")
+                    entries[pid] = {
+                        "reason": str(reason) if reason is not None else "",
+                        "since": str(since) if since is not None else "",
+                    }
+        return cls(version=SILENCE_VERSION, entries=entries)
+
+    @classmethod
+    def load(cls, path: Path) -> SilenceStore:
+        if not path.is_file():
+            return cls()
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise StateCorruptionError(path, str(exc)) from exc
+        if not isinstance(payload, Mapping):
+            raise StateCorruptionError(
+                path, f"expected JSON object, got {type(payload).__name__}"
+            )
+        return cls.from_dict(payload)
+
+    def save(self, path: Path) -> None:
+        atomic_write_json(path, self.to_dict())
+
+    def is_silenced(self, project_id: str) -> bool:
+        return project_id in self.entries
+
+    def add(self, project_id: str, reason: str, now: datetime) -> None:
+        self.entries[project_id] = {
+            "reason": reason,
+            "since": format_utc_timestamp(now),
+        }
+
+    def remove(self, project_id: str) -> bool:
+        if project_id in self.entries:
+            del self.entries[project_id]
+            return True
+        return False
+
+    def list_entries(self) -> dict[str, dict[str, str]]:
+        return {pid: dict(self.entries[pid]) for pid in sorted(self.entries)}
+
+
+def load_last_foto(path: Path) -> Foto | None:
+    """Load the previously saved Foto snapshot, or None if missing/unreadable."""
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
+        return Foto.from_dict(payload)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+
+
+def save_last_foto(path: Path, foto: Foto) -> None:
+    """Atomically save a Foto snapshot to disk."""
+    atomic_write_json(path, foto.to_dict())

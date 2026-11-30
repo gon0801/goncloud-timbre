@@ -51,14 +51,14 @@ from timbre.models import (
 )
 from timbre.quota import after_probes
 from timbre.source import code_commit
-from timbre.state import (
-    PidLock,
+from timbre.store import (
+    OsLock,
     SilenceStore,
     StateCorruptionError,
+    Telemetry,
     append_jsonl,
     atomic_write_json,
 )
-from timbre.store import Telemetry
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,7 +180,7 @@ class TickEnv:
                 yield True
             return
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        with PidLock(self.state_dir / "timbre.lock") as held:
+        with OsLock(self.state_dir / "timbre.tick.lock") as held:
             yield held.acquired
 
     def load(self) -> Ledger | None:

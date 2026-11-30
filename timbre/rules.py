@@ -23,7 +23,7 @@ from timbre.lector import (
     resolve_ao_binary,
 )
 from timbre.models import NOTICE_PREFIX, CliContractError, DaemonOffline, SessionSnapshot
-from timbre.state import atomic_write_json, atomic_write_text, default_state_dir
+from timbre.store import atomic_write_json, atomic_write_text, default_state_dir
 
 BLOCK_BEGIN = "<!-- TIMBRE-RULES:BEGIN -->"
 BLOCK_END = "<!-- TIMBRE-RULES:END -->"

@@ -78,9 +78,9 @@ from timbre.rules import (
 )
 from timbre.delivery import execute
 from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger, Mark, Marks, resolve_anchors
-from timbre.state import (
-    PidLock,
-    QuotaWait,
+from timbre.quota import QuotaWait
+from timbre.store import (
+    OsLock,
     SilenceStore,
     append_jsonl,
     atomic_write_json,
@@ -116,7 +116,7 @@ __all__ = [
     "Notifier",
     "NotifyResult",
     "PendingReport",
-    "PidLock",
+    "OsLock",
     "PrSnapshot",
     "ProjectInfo",
     "QuotaWait",

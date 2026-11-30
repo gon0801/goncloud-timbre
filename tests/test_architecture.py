@@ -671,5 +671,99 @@ class TestOnlyTheOutletSends(unittest.TestCase):
             )
 
 
+STORE_MODULE = "store.py"
+
+
+def _mode_literal(node: ast.Call) -> str | None:
+    """The string mode an `open(...)` call writes with, when the mode is a literal."""
+    func = node.func
+    if isinstance(func, ast.Name) and func.id == "open":
+        mode: ast.expr | None = node.args[1] if len(node.args) > 1 else None
+    elif isinstance(func, ast.Attribute) and func.attr == "open":
+        mode = node.args[0] if node.args else None
+    else:
+        return None
+    for keyword in node.keywords:
+        if keyword.arg == "mode":
+            mode = keyword.value
+    if isinstance(mode, ast.Constant) and isinstance(mode.value, str):
+        return mode.value
+    return None
+
+
+def _is_os_replace(node: ast.Call) -> bool:
+    return (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "replace"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "os"
+    )
+
+
+def state_write_offenders(root: Path = PACKAGE) -> list[str]:
+    """`os.replace` and `open(..., "w")` outside `store.py`, as `file:line:what`.
+
+    Every write of a state file goes through `store.atomic_write_json` or
+    `store.atomic_write_text`; the temporary-file sibling and its `os.replace` live
+    only there (plan §3.6, §5 #8). `autostart.py` writes the launch plist with
+    `Path.write_text`, which is a config file, not Timbre state, and is not flagged.
+    """
+    found: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name == STORE_MODULE:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if _is_os_replace(node):
+                found.append(f"timbre/{path.name}:{node.lineno}:os.replace")
+            elif (mode := _mode_literal(node)) is not None and "w" in mode:
+                found.append(f"timbre/{path.name}:{node.lineno}:open(w)")
+    return sorted(
+        found,
+        key=lambda item: (item.rsplit(":", 2)[0], int(item.rsplit(":", 2)[1])),
+    )
+
+
+class TestStateWritesHaveOneHome(unittest.TestCase):
+    def test_state_writes_live_in_store(self) -> None:
+        self.assertEqual(
+            state_write_offenders(),
+            [],
+            "write state through timbre/store.py, never with os.replace/open(..., 'w')",
+        )
+
+    def test_the_lint_catches_a_write_outside_store(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "store.py").write_text(
+                "def atomic_write_text(path, text):\n"
+                "    with tmp.open(\"w\", encoding=\"utf-8\") as fh:\n"
+                "        fh.write(text)\n"
+                "    os.replace(tmp, path)\n",
+                encoding="utf-8",
+            )
+            (pkg / "lector.py").write_text(
+                "with path.open(\"w\", encoding=\"utf-8\") as fh:\n"
+                "    fh.write(text)\n"
+                "os.replace(tmp, path)\n",
+                encoding="utf-8",
+            )
+            (pkg / "autostart.py").write_text(
+                "plist_path.write_text(plist_xml, encoding=\"utf-8\")\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                state_write_offenders(pkg),
+                [
+                    "timbre/lector.py:1:open(w)",
+                    "timbre/lector.py:3:os.replace",
+                ],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
