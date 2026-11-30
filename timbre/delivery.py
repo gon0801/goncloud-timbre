@@ -32,6 +32,7 @@ from timbre.decide import (
     PlannedNotice,
     Remigrated,
     ci_edge,
+    ci_kept_by,
     fact_client_message_id,
     format_notice_message,
 )
@@ -72,7 +73,7 @@ if TYPE_CHECKING:  # the tick owns the config and imports this module
 class Outcome:
     """What the delivery decided, for the baseline that advances after it."""
 
-    deferrals: tuple[tuple[tuple[str, int], Deferral], ...] = ()
+    kept_ci: frozenset[tuple[str, int]] = frozenset()
     sent_count: int = 0
 
 
@@ -195,7 +196,7 @@ class _Delivery:
         self.sessions: dict[str, SessionSnapshot] = {
             session.id: session for session in (self.foto.sessions if self.foto else ())
         }
-        self.deferrals: list[tuple[tuple[str, int], Deferral]] = []
+        self.kept_ci: set[tuple[str, int]] = set(plan.kept_ci)
         self.sent = 0
         self.streak_incremented: set[str] = set()
 
@@ -263,11 +264,12 @@ class _Delivery:
             )
 
     def unreadable(self) -> None:
-        for pid in self.plan.unreadable_clears:
+        unreadable = self.plan.unreadable
+        for pid in unreadable.cleared:
             self.ledger.clear_unreadable(pid)
-        for pid in self.plan.unreadable_started:
+        for pid in unreadable.started:
             self.ledger.note_unreadable(pid, self.at)
-        for note in self.plan.unreadable:
+        for note in unreadable.notes:
             key = note.alert.fact_key if note.alert is not None else None
             if note.suppressed:
                 self.suppressed(note.project_id, "project_unreadable", key)
@@ -275,7 +277,7 @@ class _Delivery:
             self.david_event(self.say(note.alert), note.project_id, "project_unreadable", key)
 
     def nonstandard(self) -> None:
-        for note in self.plan.nonstandard:
+        for note in self.plan.nonstandard.notes:
             if note.suppressed:
                 self.suppressed(
                     note.project_id,
@@ -396,7 +398,7 @@ class _Delivery:
                 kind=item.hecho.kind,
                 fact_key=item.hecho.fact_key,
             )
-        kept = set(self.plan.held_ci) | {edge for edge, _reason in self.plan.ci_holds}
+        kept = self.plan.kept_ci
         for pid, pr in sorted(kept):
             self.tel.emit("held_ci_done", ts=self.ts, project_id=pid, pr=pr)
 
@@ -649,7 +651,7 @@ class _Delivery:
         for hecho in item.notice.facts:
             edge = ci_edge(hecho)
             if edge is not None:
-                self.deferrals.append((edge, reason))  # type: ignore[arg-type]
+                self.kept_ci.update(ci_kept_by(reason, [edge]))
 
 
 def execute(
@@ -707,7 +709,7 @@ def execute(
     tel.emit_all(plan.cut_events)
     delivery.held_events()
     delivery.notices()
-    return Outcome(deferrals=tuple(delivery.deferrals), sent_count=delivery.sent)
+    return Outcome(kept_ci=frozenset(delivery.kept_ci), sent_count=delivery.sent)
 
 
 # -- the queued Telegrams -------------------------------------------------------------
