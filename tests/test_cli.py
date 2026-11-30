@@ -376,6 +376,40 @@ class TestDetectReproducesAContractStop(_CliCase):
         self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
 
 
+class TestDetectReproducesTheEarlyPhase(_CliCase):
+    """The alerts that run before AO is read, and a rehearsal that finds AO down."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.world.projects["proj-a"] = WorldProject(id="proj-a")
+
+    def test_detect_reproduces_the_remigration_warning(self) -> None:
+        (self.state_dir / "state.json").write_text(
+            json.dumps({"version": 1}), encoding="utf-8"
+        )
+        backups = self.state_dir / "respaldos"
+        backups.mkdir()
+        (backups / "last_foto.v1.20260101T000000Z.json").write_text("{}", encoding="utf-8")
+
+        dry = self.dry_tick()
+        detected = self.detect()
+        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
+        self.assertEqual([action["event"] for action in detected["actions"]], ["remigrated_v1"])
+        self.assertTrue(detected["actions"][0]["fact_key"].startswith("remigrated_v1:"))
+        self.assertFalse(detected["actions"][0]["notified"])
+
+    def test_detect_exits_like_the_tick_when_ao_is_down(self) -> None:
+        # A rehearsal that finds AO down is silent and exits 0, as the scheduled tick
+        # is; the standalone detector still exits 2, and says so with its own payload.
+        self.world.daemon_offline = True
+        dry = self.dry_tick()
+        detected = self.detect()
+        self.assertEqual(detected["status"], "daemon_offline")
+        self.assertEqual(detected["status"], dry["status"])
+        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
+        self.assertEqual([action["event"] for action in detected["actions"]], ["daemon_offline"])
+
+
 class TestDetectReproducesTheQuotaNotice(_CliCase):
     """A project entering a provider wait: the one Telegram, with its key."""
 

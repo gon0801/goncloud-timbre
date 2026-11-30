@@ -534,9 +534,12 @@ def _emit_plan(
     """`timbre detect --state-dir`: rehearse a tick over the stored state, writing nothing.
 
     It builds the same `TickEnv` a dry-run tick builds, with the same config and the
-    same outlet, so the printed actions are the tick's — including a read that stops it
-    (the contract Telegram a rehearsal previews) and a stored Foto, whose provider hint
-    is never fetched from AO.
+    same outlet, so the printed actions are the tick's — including the early phase a
+    v1 state found again earns, a read that stops it (the contract Telegram a rehearsal
+    previews) and a stored Foto, whose provider hint is never fetched from AO.
+
+    It exits like the tick it rehearses, not like the standalone detector: a rehearsal
+    that finds AO down is silent and returns 0, as the scheduled tick is.
     """
     env = TickEnv.build(
         Path(args.state_dir),
@@ -558,15 +561,19 @@ def _emit_plan(
         return _emit_state_error(env.error, as_json=args.as_json, out=out)
     if args.foto is not None:
         try:
-            read: FotoOk | DaemonOffline | CliContractError = FotoOk(_load_foto_file(args.foto))
+            foto = _load_foto_file(args.foto)
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             _write_json(out, {"status": "input_error", "path": args.foto, "detail": str(exc)})
             return 1
+        # The saved snapshot carries the machine the alert would name.
+        env.machine = foto.machine
+        env.early()
+        read: FotoOk | DaemonOffline | CliContractError = FotoOk(foto)
     else:
+        env.early()
         # `TickEnv.read` is the rehearsal's read: no repository cache is written.
         read = env.read()
     if not isinstance(read, FotoOk):
-        env.outlet_for()
         return _emit_plan_report(args, env.report_stop(read), out)
     env.foto = read.foto
     env.captured_at = read.foto.captured_at
