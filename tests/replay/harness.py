@@ -245,8 +245,15 @@ def run_segment(
     stop: int,
     *,
     export_after: bool = False,
+    wakes: list[list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Run ticks [start, stop) of the scenario on the workspace, resuming its world."""
+    """Run ticks [start, stop) of the scenario on the workspace, resuming its world.
+
+    `wakes` is the evidence a declared rehearsal difference needs: when it is given,
+    one entry per tick with the wake confirmations that tick announced (project and the
+    coordinator it woke). It stays outside the trace, so every recorded trace keeps its
+    bytes.
+    """
     import timbre
     import timbre.cli
 
@@ -267,6 +274,7 @@ def run_segment(
         silence_before = project_state(workspace.state_dir)["silence"]
         marks = (len(world.sends), len(world.telegrams), len(world.violations))
         entry: dict[str, Any] = {"tick": index, "at": step["at"]}
+        confirmed: list[dict[str, Any]] = []
         if step["tick"]["dry_run"]:
             entry["dry_run"] = True
         if step["tick"]["only"]:
@@ -288,6 +296,11 @@ def run_segment(
             )
             entry["status"] = report.status
             entry["hechos"] = report.hechos_count
+            confirmed = [
+                {"project_id": action.get("project_id"), "orch_id": action.get("orch_id")}
+                for action in report.actions
+                if action.get("event") == "wake_confirmed"
+            ]
             dry = _dry_actions(report.actions)
         except Exception as exc:  # the trace shows the crash instead of hiding the rest
             entry["error"] = f"{type(exc).__name__}: {exc}"
@@ -306,6 +319,8 @@ def run_segment(
         entry["state"] = _state_delta(previous, current)
         previous = current
         traces.append(_compact(entry))
+        if wakes is not None:
+            wakes.append(confirmed)
     if export_after:
         timbre.cli.main(["state", "export-v1", "--state-dir", str(workspace.state_dir), "--json"],
                         stdout=io.StringIO())

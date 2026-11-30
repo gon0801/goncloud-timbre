@@ -430,7 +430,11 @@ def _projects_of_sends(sends: Any) -> list[str] | None:
     return found
 
 
-def dry_run_after_wake(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
+def dry_run_after_wake(
+    base: list[dict[str, Any]],
+    head: list[dict[str, Any]],
+    wake_evidence: tuple[list[Any], list[Any]] | None = None,
+) -> bool:
     """True only when the one difference is a rehearsal showing the send the tick makes.
 
     Against a base without the PR8 delivery, a dry-run tick that confirms a wake in the
@@ -441,13 +445,12 @@ def dry_run_after_wake(base: list[dict[str, Any]], head: list[dict[str, Any]]) -
     violations and state — is identical, the base escalated one or more projects and the
     head escalates none, the base's own announcements are kept in order, and the head's
     extra announcements are distinct and counted one per escalation, each naming the
-    project it replaces. A real tick may never differ, and no other project may gain or
-    lose an announcement.
+    project it replaces and going to the coordinator that tick woke.
 
-    What it cannot see: the trace keeps no wake confirmation and no notice key, so a
-    wrong destination *inside* an escalated project's replacement notice is not
-    distinguishable here. The seeds this declares are listed in the PR that added the
-    rule, with their head traces reviewed there.
+    `wake_evidence` is `(base_wakes, head_wakes)`, one list per tick (see
+    `tests/replay/harness.py`): without it nothing is declared, so a claim that cannot
+    show the confirmed wake is never made. The trace itself keeps no wake confirmation,
+    which is why the evidence travels beside it.
     """
     at = first_difference(base, head)
     if at is None or len(base) != len(head):
@@ -476,17 +479,40 @@ def dry_run_after_wake(base: list[dict[str, Any]], head: list[dict[str, Any]]) -
         return False
     if len({tuple(send) for send in extras}) != len(extras):
         return False  # a duplicated announcement is not a replacement
-    return Counter(projects) == Counter(escalated)
+    if Counter(projects) != Counter(escalated):
+        return False
+    if wake_evidence is None:
+        return False
+    base_wakes, head_wakes = wake_evidence
+    if not isinstance(base_wakes, list) or not isinstance(head_wakes, list):
+        return False
+    if len(base_wakes) != len(base) or len(head_wakes) != len(head):
+        return False
+    if base_wakes[at] != head_wakes[at]:
+        return False
+    woken = {
+        wake.get("project_id"): wake.get("orch_id")
+        for wake in head_wakes[at]
+        if isinstance(wake, dict)
+    }
+    for send, project in zip(extras, projects):
+        if not isinstance(send[0], str) or woken.get(project) != send[0]:
+            return False  # the replacement must go to the coordinator that was woken
+    return all(project in woken for project in escalated)
 
 
-def declared_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> str | None:
+def declared_difference(
+    base: list[dict[str, Any]],
+    head: list[dict[str, Any]],
+    wake_evidence: tuple[list[Any], list[Any]] | None = None,
+) -> str | None:
     """Name what explains every difference between two traces, or None.
 
     `textos` when giving back the base's text to the sends PR-ES rewrote leaves the
     base itself; `B4` when `b4_difference` holds; `B4+textos` when B4 holds once the
     text is given back; `dry_run_after_wake` when the one differing tick is a rehearsal
     that now announces the send the tick makes instead of the escalation the base's
-    rehearsal showed (plan §3.3).
+    rehearsal showed, with the confirmed wake of that tick as evidence (plan §3.3).
     """
     if base == head:
         return None
@@ -496,7 +522,7 @@ def declared_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) 
         return "textos"
     if b4_difference(base, restored):
         return "B4+textos" if texts else "B4"
-    if dry_run_after_wake(base, restored):
+    if dry_run_after_wake(base, restored, wake_evidence):
         return "dry_run_after_wake"
     return None
 
@@ -612,12 +638,13 @@ def main(argv: list[str] | None = None) -> int:
         full_run = args.cut_migration is None and args.reverse is None
 
         def one(seed: int) -> tuple[int, str, list[dict[str, Any]], list[dict[str, Any]],
-                                     tuple[str, str], str | None, str | None]:
+                                     tuple[str, str], str | None, str | None,
+                                     tuple[list[Any], list[Any]] | None]:
             if args.state_bytes:
                 ref = run_full(base_tree, seed, include_gaps=args.include_gaps, state_json=True)
                 got = run_full(head, seed, include_gaps=args.include_gaps, state_json=True)
                 return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
-                        ref.get("state_json"), got.get("state_json"))
+                        ref.get("state_json"), got.get("state_json"), None)
             if args.cut_migration is not None:
                 k = args.cut_migration
                 offline = k if args.no_write_first else None
@@ -625,7 +652,7 @@ def main(argv: list[str] | None = None) -> int:
                 n = len(ref["ticks"])
                 got = run_chain([(base_tree, 0, k, False), (head, k, n, False)], seed,
                                 include_gaps=args.include_gaps, offline_at=offline)
-                return seed, ref["scenario"], ref["ticks"], got, ("base", f"base<{k}+cabeza"), None, None
+                return seed, ref["scenario"], ref["ticks"], got, ("base", f"base<{k}+cabeza"), None, None, None
             if args.reverse is not None:
                 k = args.reverse
                 if args.variant == "d":
@@ -635,7 +662,7 @@ def main(argv: list[str] | None = None) -> int:
                     got = run_chain([(head, 0, k, False), (pr4_tree, k, mid, False), (head, mid, n, False)],
                                     seed, include_gaps=args.include_gaps)
                     return (seed, ref["scenario"], ref["ticks"], got, ("cabeza", "cabeza>PR4>cabeza"),
-                            None, None)
+                            None, None, None)
                 ref = run_full(base_tree, seed, include_gaps=args.include_gaps)
                 n = len(ref["ticks"])
                 older = pr4_tree if args.variant == "c" else base_tree
@@ -647,17 +674,17 @@ def main(argv: list[str] | None = None) -> int:
                     segments = [(head, 0, k, True), (older, k, n, False)]
                 got = run_chain(segments, seed, include_gaps=args.include_gaps)
                 return (seed, ref["scenario"], ref["ticks"], got,
-                        ("base", f"cabeza<{k}+{args.variant}"), None, None)
+                        ("base", f"cabeza<{k}+{args.variant}"), None, None, None)
             ref = run_full(base_tree, seed, include_gaps=args.include_gaps)
             got = run_full(head, seed, include_gaps=args.include_gaps)
             return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
-                    None, None)
+                    None, None, (ref.get("wakes"), got.get("wakes")))
 
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             results = list(pool.map(one, seeds))
 
         unexpected = 0
-        for seed, scenario, ref, got, names, ref_state, got_state in results:
+        for seed, scenario, ref, got, names, ref_state, got_state, wakes in results:
             at = first_difference(ref, got)
             if args.state_bytes:
                 mismatch = state_json_mismatch(ref_state, got_state)
@@ -674,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if args.write_golden is not None:
                 args.write_golden.mkdir(parents=True, exist_ok=True)
-                label = declared_difference(ref, got) if at is not None else None
+                label = declared_difference(ref, got, wakes) if at is not None else None
                 if at is not None and label is None:
                     unexpected += 1
                     print(f"semilla {seed}: DISTINTA en el tick {at} y ni B4 ni textos la explican entera; "
@@ -702,7 +729,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(describe(recorded[again] if again < len(recorded) else None,
                                    got[again] if again < len(got) else None, ("grabada", names[1])))
                 continue
-            label = None if args.strict else declared_difference(ref, got)
+            label = None if args.strict else declared_difference(ref, got, wakes)
             if label is not None:
                 print(f"semilla {seed}: distinta desde el tick {at} (diferencia esperada: {label}; "
                       f"probada en los {len(got)} ticks)")

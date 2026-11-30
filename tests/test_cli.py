@@ -232,6 +232,7 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
 
     def test_the_preview_never_writes_the_repository_cache(self) -> None:
         cache = self.state_dir / "repos.json"
+        self.assertFalse(cache.exists())
         buf = io.StringIO()
         code = main(
             [
@@ -249,7 +250,38 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
             stdout=buf,
         )
         self.assertEqual(code, 0)
+        # The preview really learned the repo (it asked GitHub for it), so a read with
+        # a cache would have written it; this one must not.
+        self.assertTrue(
+            any("owner/repo-1" in " ".join(call) for call in self.world.calls),
+            "the preview must still read the project's repositories",
+        )
         self.assertFalse(cache.exists(), "a read-only preview never writes the cache")
+
+    def test_the_preview_leaves_a_stale_cache_untouched(self) -> None:
+        cache = self.state_dir / "repos.json"
+        stale = json.dumps(
+            {
+                "version": 1,
+                "entries": {
+                    "proj-a": {"github_repo": "owner/stale", "cached_at": "2020-01-01T00:00:00Z"}
+                },
+            }
+        )
+        cache.write_text(stale, encoding="utf-8")
+        buf = io.StringIO()
+        code = main(
+            ["detect", "--state-dir", str(self.state_dir), "--cache-path", str(cache), "--json"],
+            runner=self.world,
+            notifier=self.world.notifier,
+            ao_bin="ao",
+            gh_bin="gh",
+            stdout=buf,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            cache.read_text(encoding="utf-8"), stale, "the preview never rewrites the cache"
+        )
 
     def test_prev_foto_and_state_dir_are_exclusive(self) -> None:
         with self.assertRaises(SystemExit) as raised:
