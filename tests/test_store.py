@@ -13,6 +13,7 @@ load, so it can run against the base commit and fail there with `busy` instead o
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -23,6 +24,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 
 import timbre.store as store
 from timbre.cli import main
@@ -192,6 +194,16 @@ class TestOsLock(unittest.TestCase):
                     runner=AoWorld(),
                     ao_bin="ao",
                 )
+
+    def test_a_non_contention_lock_error_is_not_reported_as_busy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock = store.OsLock(Path(td) / LOCK_NAME)
+            target = "msvcrt.locking" if sys.platform.startswith("win") else "fcntl.flock"
+            with mock.patch(target, side_effect=OSError(errno.EIO, "broken lock")):
+                with self.assertRaises(OSError) as raised:
+                    lock.acquire()
+            self.assertEqual(raised.exception.errno, errno.EIO)
+            self.assertFalse(lock.acquired)
 
     @unittest.skipUnless(sys.platform.startswith("win"), "msvcrt byte-range locks")
     def test_an_empty_lock_file_held_elsewhere_is_busy_not_an_error(self) -> None:

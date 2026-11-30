@@ -306,13 +306,15 @@ def _save_repo_cache(path: Path, entries: Mapping[str, tuple[str | None, datetim
         "version": REPO_CACHE_VERSION,
         "entries": {
             project_id: {
-                "cached_at": format_utc_timestamp(cached_at),
                 "github_repo": repo,
+                "cached_at": format_utc_timestamp(cached_at),
             }
             for project_id, (repo, cached_at) in sorted(entries.items())
         },
     }
-    atomic_write_json(path, payload)
+    # The cache predates the shared writer: production stored it with the root keys
+    # sorted and every non-ASCII character escaped. Keep those bytes as they were.
+    atomic_write_json(path, payload, sort_keys=True, ensure_ascii=True)
 
 
 @dataclass(frozen=True, slots=True)

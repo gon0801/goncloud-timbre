@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import errno
 import json
 import ntpath
 import os
@@ -30,6 +31,12 @@ from typing import Any
 from timbre.models import Foto, format_utc_timestamp
 
 SILENCE_VERSION = 1
+# What a non-blocking lock reports when another holder owns the byte: `msvcrt`
+# says EACCES on Windows and `flock` says EAGAIN/EWOULDBLOCK. Anything else is a
+# broken lock, not contention.
+_LOCK_CONTENTION_ERRNOS = frozenset(
+    {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
+)
 
 
 class StateCorruptionError(RuntimeError):
@@ -61,9 +68,28 @@ def default_state_dir(
     return active_home / ".local" / "state" / "timbre"
 
 
-def atomic_write_json(path: Path, payload: Any) -> None:
-    """Atomically write JSON to path via temporary sibling file, fsync, and os.replace."""
-    atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+def atomic_write_json(
+    path: Path,
+    payload: Any,
+    *,
+    sort_keys: bool = False,
+    ensure_ascii: bool = False,
+) -> None:
+    """Atomically write JSON to path via temporary sibling file, fsync, and os.replace.
+
+    `sort_keys` and `ensure_ascii` keep the output of a file whose shape predates this
+    helper (`repo_cache.json`) byte for byte identical to what production stored.
+    """
+    atomic_write_text(
+        path,
+        json.dumps(
+            payload,
+            indent=2,
+            sort_keys=sort_keys,
+            ensure_ascii=ensure_ascii,
+        )
+        + "\n",
+    )
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -161,8 +187,12 @@ class OsLock:
                 import fcntl
 
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return False
+        except OSError as exc:
+            # Only a lock another holder has is `busy`; any other error is a
+            # broken lock and must be visible (plan §6.8, note 15).
+            if exc.errno in _LOCK_CONTENTION_ERRNOS:
+                return False
+            raise
         return True
 
     def release(self) -> None:
