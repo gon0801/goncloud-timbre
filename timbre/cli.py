@@ -40,6 +40,14 @@ from timbre.rules import (
     sync_project_rules,
 )
 from timbre.ledger import Baseline, Ledger
+from timbre.report_text import (
+    _format_detect_human,
+    _format_human,
+    _format_plan_human,
+    _format_rules_check_human,
+    _format_rules_sync_human,
+    _format_tick_human,
+)
 from timbre.store import (
     OsLock,
     SilenceStore,
@@ -55,6 +63,16 @@ EXIT_CLI_CONTRACT_ERROR = 3
 EXIT_RULES_OUT_OF_SYNC = 4
 EXIT_STATE_ERROR = 5
 
+# The one place the `--idle-seconds` / `--stall-seconds` defaults come from.
+DETECTOR_DEFAULTS = DetectorConfig()
+
+
+def _parent(*args: Any, **kwargs: Any) -> argparse.ArgumentParser:
+    """A flag shared by several subcommands, defined once (plan §3.1, §7 PR10)."""
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument(*args, **kwargs)
+    return parent
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -63,51 +81,102 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    json_parent = _parent("--json", action="store_true", dest="as_json", help="Emit JSON.")
+    json_suppressed = _parent(
+        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+    )
+    state_parent = _parent("--state-dir", default=None, help="Override state directory.")
+    state_suppressed = _parent(
+        "--state-dir", default=argparse.SUPPRESS, help="Override state directory."
+    )
+    machine_parent = _parent("--machine", default=None, help="Override machine name.")
+    cache_parent = _parent(
+        "--cache-path",
+        default=None,
+        help="Optional path to atomic JSON cache for project_id -> github_repo.",
+    )
+    rules_dir_parent = _parent(
+        "--rules-dir",
+        default=None,
+        help="Override directory containing orchestrator.md and worker.md.",
+    )
+    rules_dir_suppressed = _parent(
+        "--rules-dir",
+        default=argparse.SUPPRESS,
+        help="Override directory containing orchestrator.md and worker.md.",
+    )
+    replace_parent = _parent(
+        "--replace",
+        action="store_true",
+        default=False,
+        help="Compare against or replace the entire rules text instead of preserving project notes.",
+    )
+    dry_run_parent = _parent(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Preview changes without writing files or invoking system schedulers.",
+    )
+    dry_run_suppressed = _parent(
+        "--dry-run",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Preview without modifying the host.",
+    )
+    platform_parent = _parent(
+        "--platform",
+        choices=("darwin", "win32"),
+        default=None,
+        help="Target platform (default: current platform).",
+    )
+    platform_suppressed = _parent(
+        "--platform",
+        choices=("darwin", "win32"),
+        default=argparse.SUPPRESS,
+        help="Target platform (default: current platform).",
+    )
+    repo_parent = _parent("--repo-dir", default=None, help="Override repository directory.")
+    repo_suppressed = _parent(
+        "--repo-dir", default=argparse.SUPPRESS, help="Override repository directory."
+    )
+    threshold_parents = [
+        _parent(
+            "--idle-seconds",
+            type=int,
+            default=DETECTOR_DEFAULTS.worker_idle_seconds,
+            help=(
+                "Threshold in seconds before an idle worker emits F1_worker_idle "
+                f"(default: {DETECTOR_DEFAULTS.worker_idle_seconds})."
+            ),
+        ),
+        _parent(
+            "--stall-seconds",
+            type=int,
+            default=DETECTOR_DEFAULTS.worker_stall_seconds,
+            help=(
+                "Seconds without a new transcript entry before an open worker turn counts "
+                f"as hung (default: {DETECTOR_DEFAULTS.worker_stall_seconds})."
+            ),
+        ),
+    ]
+
     # --- read ---
     read_parser = subparsers.add_parser(
         "read",
         help="Capture a read-only Foto snapshot from Agent Orchestrator and GitHub.",
-    )
-    read_parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="Emit the Foto payload as JSON.",
-    )
-    read_parser.add_argument(
-        "--machine",
-        default=None,
-        help="Override machine name recorded in Foto.",
-    )
-    read_parser.add_argument(
-        "--cache-path",
-        default=None,
-        help="Optional path to atomic JSON cache for project_id -> github_repo.",
+        parents=[json_parent, machine_parent, cache_parent],
     )
 
     # --- detect ---
     detect_parser = subparsers.add_parser(
         "detect",
         help="Run the pure F1-F5 detector on a live Foto or saved Foto JSON file(s).",
-    )
-    detect_parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="Emit detected hechos as JSON.",
+        parents=[json_parent, cache_parent, machine_parent, *threshold_parents],
     )
     detect_parser.add_argument(
         "--foto",
         default=None,
         help="Optional path to a saved Foto JSON file (skips live AO/GitHub reads).",
-    )
-    detect_parser.add_argument(
-        "--cache-path",
-        default=None,
-        help=(
-            "Optional path to atomic JSON cache for project_id -> github_repo when "
-            "reading live. Ignored with --state-dir: the plan writes nothing."
-        ),
     )
     baseline_group = detect_parser.add_mutually_exclusive_group()
     baseline_group.add_argument(
@@ -124,44 +193,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to a previous Foto JSON file for transition detection (F2b).",
     )
-    detect_parser.add_argument(
-        "--machine",
-        default=None,
-        help="Override machine name recorded in Foto when reading live.",
-    )
-    detect_parser.add_argument(
-        "--idle-seconds",
-        type=int,
-        default=120,
-        help="Threshold in seconds before an idle worker emits F1_worker_idle (default: 120).",
-    )
-    detect_parser.add_argument(
-        "--stall-seconds",
-        type=int,
-        default=600,
-        help="Seconds without a new transcript entry before an open worker turn counts as hung (default: 600).",
-    )
 
     # --- tick ---
     tick_parser = subparsers.add_parser(
         "tick",
         help="Run one guarded Timbre tick (read, detect, dispatch, persist).",
-    )
-    tick_parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="Emit the TickReport payload as JSON.",
-    )
-    tick_parser.add_argument(
-        "--state-dir",
-        default=None,
-        help="Directory for timbre.tick.lock, state.json, silence.json, last_foto.json, events.jsonl.",
-    )
-    tick_parser.add_argument(
-        "--machine",
-        default=None,
-        help="Override machine name.",
+        parents=[json_parent, state_parent, machine_parent, *threshold_parents],
     )
     tick_parser.add_argument(
         "--only-project",
@@ -176,18 +213,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Evaluate detections and guard checks without sending or mutating state.",
     )
     tick_parser.add_argument(
-        "--idle-seconds",
-        type=int,
-        default=120,
-        help="Threshold in seconds before an idle worker emits F1_worker_idle (default: 120).",
-    )
-    tick_parser.add_argument(
-        "--stall-seconds",
-        type=int,
-        default=600,
-        help="Seconds without a new transcript entry before an open worker turn emits F6_worker_hung (default: 600).",
-    )
-    tick_parser.add_argument(
         "--ssh-host",
         default="goncloud",
         help="SSH host alias used for Telegram delivery (default: goncloud).",
@@ -197,158 +222,81 @@ def _build_parser() -> argparse.ArgumentParser:
     silence_parser = subparsers.add_parser(
         "silence",
         help="Manage silenced projects in silence.json.",
+        parents=[state_parent, json_parent],
     )
-    silence_parser.add_argument("--state-dir", default=None, help="Override state directory.")
-    silence_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
     silence_sub = silence_parser.add_subparsers(dest="silence_cmd", required=True)
 
-    silence_ls = silence_sub.add_parser("ls", help="List silenced projects.")
-    silence_ls.add_argument("--state-dir", default=argparse.SUPPRESS, help="Override state directory.")
-    silence_ls.add_argument(
-        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+    silence_sub.add_parser(
+        "ls", help="List silenced projects.", parents=[state_suppressed, json_suppressed]
     )
-
-    silence_add = silence_sub.add_parser("add", help="Silence a project.")
+    silence_add = silence_sub.add_parser(
+        "add", help="Silence a project.", parents=[state_suppressed, json_suppressed]
+    )
     silence_add.add_argument("project_id", help="Project ID to silence.")
     silence_add.add_argument("--reason", default="manual", help="Silence reason (default: manual).")
-    silence_add.add_argument("--state-dir", default=argparse.SUPPRESS, help="Override state directory.")
-    silence_add.add_argument(
-        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+    silence_rm = silence_sub.add_parser(
+        "rm", help="Unsilence a project.", parents=[state_suppressed, json_suppressed]
     )
-
-    silence_rm = silence_sub.add_parser("rm", help="Unsilence a project.")
     silence_rm.add_argument("project_id", help="Project ID to unsilence.")
-    silence_rm.add_argument("--state-dir", default=argparse.SUPPRESS, help="Override state directory.")
-    silence_rm.add_argument(
-        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
-    )
 
     # --- state ---
     state_parser = subparsers.add_parser(
         "state",
         help="Export the persistent state in the v1 shape the previous code reads.",
+        parents=[state_parent, json_parent],
     )
-    state_parser.add_argument("--state-dir", default=None, help="Override state directory.")
-    state_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
     state_sub = state_parser.add_subparsers(dest="state_cmd", required=True)
-    state_export = state_sub.add_parser(
+    state_sub.add_parser(
         "export-v1",
         help="Write state.json v1 and last_foto.json for a clean rollback.",
-    )
-    state_export.add_argument("--state-dir", default=argparse.SUPPRESS, help="Override state directory.")
-    state_export.add_argument(
-        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
+        parents=[state_suppressed, json_suppressed],
     )
 
     # --- autostart ---
     autostart_parser = subparsers.add_parser(
         "autostart",
         help="Render, install, or uninstall zero-admin autostart definitions.",
+        parents=[platform_parent, dry_run_parent, state_parent, repo_parent, json_parent],
     )
-    autostart_parser.add_argument(
-        "--platform",
-        choices=("darwin", "win32"),
-        default=None,
-        help="Target platform (default: current platform).",
-    )
-    autostart_parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=False,
-        help="Preview changes without writing files or invoking system schedulers.",
-    )
-    autostart_parser.add_argument("--state-dir", default=None, help="Override state directory.")
-    autostart_parser.add_argument("--repo-dir", default=None, help="Override repository directory.")
-    autostart_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
     autostart_sub = autostart_parser.add_subparsers(dest="autostart_cmd", required=True)
-
+    autostart_parents = [
+        platform_suppressed,
+        dry_run_suppressed,
+        state_suppressed,
+        repo_suppressed,
+        json_suppressed,
+    ]
     for action_name, help_text in (
         ("render", "Render the LaunchAgent plist or Windows schtasks command."),
         ("install", "Install the LaunchAgent or Windows scheduled task."),
         ("uninstall", "Remove the LaunchAgent or Windows scheduled task."),
     ):
-        sp = autostart_sub.add_parser(action_name, help=help_text)
-        sp.add_argument(
-            "--platform",
-            choices=("darwin", "win32"),
-            default=argparse.SUPPRESS,
-            help="Target platform (default: current platform).",
-        )
-        sp.add_argument(
-            "--dry-run",
-            action="store_true",
-            default=argparse.SUPPRESS,
-            help="Preview without modifying the host.",
-        )
-        sp.add_argument("--state-dir", default=argparse.SUPPRESS, help="Override state directory.")
-        sp.add_argument("--repo-dir", default=argparse.SUPPRESS, help="Override repository directory.")
-        sp.add_argument(
-            "--json",
-            action="store_true",
-            dest="as_json",
-            default=argparse.SUPPRESS,
-            help="Emit JSON.",
-        )
+        autostart_sub.add_parser(action_name, help=help_text, parents=autostart_parents)
 
     # --- rules ---
     rules_parser = subparsers.add_parser(
         "rules",
         help="Show, check, or safely sync versioned Timbre rules with AO projects.",
+        parents=[rules_dir_parent, json_parent],
     )
-    rules_parser.add_argument(
-        "--rules-dir",
-        default=None,
-        help="Override directory containing orchestrator.md and worker.md.",
-    )
-    rules_parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
     rules_sub = rules_parser.add_subparsers(dest="rules_cmd", required=True)
-
-    rules_show = rules_sub.add_parser("show", help="Show the versioned orchestrator and worker rules.")
-    rules_show.add_argument(
-        "--rules-dir",
-        default=argparse.SUPPRESS,
-        help="Override directory containing orchestrator.md and worker.md.",
+    rules_sub.add_parser(
+        "show",
+        help="Show the versioned orchestrator and worker rules.",
+        parents=[rules_dir_suppressed, json_suppressed],
     )
-    rules_show.add_argument(
-        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
-    )
-
     rules_check = rules_sub.add_parser(
         "check",
         help="Check whether an AO project's rules match the versioned Timbre rules.",
+        parents=[rules_dir_suppressed, replace_parent, json_suppressed],
     )
     rules_check.add_argument("project_id", help="AO project ID.")
-    rules_check.add_argument(
-        "--rules-dir",
-        default=argparse.SUPPRESS,
-        help="Override directory containing orchestrator.md and worker.md.",
-    )
-    rules_check.add_argument(
-        "--replace",
-        action="store_true",
-        default=False,
-        help="Compare against replacing the entire rules text instead of preserving project notes.",
-    )
-    rules_check.add_argument(
-        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
-    )
-
     rules_sync = rules_sub.add_parser(
         "sync",
         help="Safely sync versioned Timbre rules into an AO project using field flags only.",
+        parents=[rules_dir_suppressed, replace_parent, json_suppressed, state_parent],
     )
     rules_sync.add_argument("project_id", help="AO project ID.")
-    rules_sync.add_argument(
-        "--rules-dir",
-        default=argparse.SUPPRESS,
-        help="Override directory containing orchestrator.md and worker.md.",
-    )
-    rules_sync.add_argument(
-        "--replace",
-        action="store_true",
-        default=False,
-        help="Replace the entire rules text instead of preserving project notes.",
-    )
     rules_sync.add_argument(
         "--dry-run",
         action="store_true",
@@ -361,139 +309,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Tell live coordinators to reread their rules even if AO was already in sync.",
     )
-    rules_sync.add_argument(
-        "--state-dir",
-        default=None,
-        help="Directory where reglas/<project>-coordinador.md is written for live coordinators.",
-    )
-    rules_sync.add_argument(
-        "--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit JSON."
-    )
 
     return parser
-
-
-def _format_human(foto: Foto) -> str:
-    live_sessions = [s for s in foto.sessions if not s.is_terminated]
-    lines: list[str] = [
-        f"machine={foto.machine} ao={foto.ao_version} captured_at={format_utc_timestamp(foto.captured_at)}",
-        (
-            f"projects={len(foto.projects)} sessions={len(foto.sessions)} "
-            f"(live={len(live_sessions)}) reviews={len(foto.reviews)} "
-            f"open_prs={len(foto.open_prs)} gh_errors={len(foto.gh_errors)}"
-        ),
-    ]
-
-    if foto.projects:
-        lines.append("")
-        lines.append("PROJECTS")
-        for project in foto.projects:
-            repo = project.github_repo or "(local)"
-            lines.append(f"  {project.id}  {repo}")
-
-    if foto.sessions:
-        lines.append("")
-        lines.append("SESSIONS")
-        for session in foto.sessions:
-            prs = ",".join(f"#{n}" for n in session.pr_numbers) or "-"
-            term = "terminated" if session.is_terminated else "live"
-            lines.append(
-                f"  {session.id}  {session.role:<12}  {session.activity:<6}  "
-                f"{session.status:<10}  {term:<10}  prs={prs}"
-            )
-
-    if foto.reviews:
-        lines.append("")
-        lines.append("REVIEWS")
-        for review in foto.reviews:
-            verdict = review.verdict or "-"
-            lines.append(
-                f"  {review.session_id}  PR #{review.pr_number}  "
-                f"{review.status}  verdict={verdict}  sha={review.target_sha[:8]}"
-            )
-
-    if foto.open_prs:
-        lines.append("")
-        lines.append("OPEN PRS")
-        for pr in foto.open_prs:
-            lines.append(
-                f"  {pr.project_id}  PR #{pr.number}  {pr.state}  "
-                f"ci={pr.ci_state}  sha={pr.head_sha[:8]}"
-            )
-
-    if foto.gh_errors:
-        lines.append("")
-        lines.append("GH ERRORS")
-        for err in foto.gh_errors:
-            lines.append(f"  ! {err}")
-
-    if foto.gaps:
-        lines.append("")
-        lines.append("GAPS")
-        for gap in foto.gaps:
-            where = ",".join(gap.project_ids) or "-"
-            lines.append(
-                f"  ! {gap.scope.value}  {where}  session={gap.session_id or '-'}  "
-                f"{gap.fault}  {gap.command}: {gap.detail}"
-            )
-
-    return "\n".join(lines)
-
-
-def _format_detect_human(foto: Foto, hechos: tuple[Hecho, ...]) -> str:
-    lines: list[str] = [
-        (
-            f"machine={foto.machine} ao={foto.ao_version} "
-            f"captured_at={format_utc_timestamp(foto.captured_at)} hechos={len(hechos)}"
-        )
-    ]
-    if not hechos:
-        lines.append("  (none)")
-        return "\n".join(lines)
-
-    for hecho in hechos:
-        orch = hecho.orchestrator_id or "-"
-        lines.append(
-            f"  [{hecho.kind}] target={hecho.target} project={hecho.project_id} "
-            f"orch={orch} key={hecho.fact_key} :: {hecho.summary}"
-        )
-    return "\n".join(lines)
-
-
-def _action_target(event: str) -> str:
-    """Who an announced action would reach, as the human view labels it."""
-    if event in ("dry_run_ao_send", "dry_run_recover_only"):
-        return "orchestrator"
-    if event in (
-        "dry_run_notify_david",
-        "dry_run_quota_notify_david",
-        "dry_run_escalated_unresponsive",
-    ):
-        return "david"
-    return "-"
-
-
-def _format_plan_human(
-    machine: str, ao_version: str | None, hechos_count: int, actions: Sequence[Mapping[str, Any]]
-) -> str:
-    """The actions a dry-run tick would take, one line each."""
-    lines: list[str] = [
-        (
-            f"machine={machine} ao={ao_version or '-'} "
-            f"hechos={hechos_count} actions={len(actions)}"
-        )
-    ]
-    for action in actions:
-        event = str(action.get("event", "unknown"))
-        lines.append(
-            f"  [{event}] target={_action_target(event)} "
-            f"project={action.get('project_id') or '-'} "
-            f"cid={action.get('client_message_id') or '-'} "
-            f"key={action.get('fact_key') or '-'}"
-        )
-    if not actions:
-        lines.append("  (none)")
-    return "\n".join(lines)
 
 
 def _emit_plan_report(args: argparse.Namespace, report: TickReport, out: TextIO) -> int:
@@ -595,23 +412,6 @@ def _emit_plan(
         machine=read.foto.machine,
     )
     return _emit_plan_report(args, report, out)
-
-
-def _format_tick_human(report: TickReport) -> str:
-    lines = [
-        (
-            f"status={report.status} machine={report.machine} "
-            f"ao={report.ao_version or '-'} commit={report.code_commit or '-'} "
-            f"hechos={report.hechos_count} "
-            f"actions={len(report.actions)}"
-        )
-    ]
-    for action in report.actions:
-        event = action.get("event", "unknown")
-        pid = action.get("project_id") or "-"
-        fk = action.get("fact_key") or "-"
-        lines.append(f"  [{event}] project={pid} key={fk}")
-    return "\n".join(lines)
 
 
 def _load_foto_file(path_str: str) -> Foto:
@@ -899,35 +699,6 @@ def _handle_autostart(
         for cmd in res.get("commands", []):
             out.write(format_cmdline(cmd) + "\n")
     return EXIT_OK if res.get("ok") else 1
-
-
-def _format_rules_check_human(result: RulesCheckResult) -> str:
-    return (
-        f"project={result.project_id} in_sync={str(result.in_sync).lower()} "
-        f"orchestrator={result.orchestrator_hash}->{result.expected_orchestrator_hash} "
-        f"({'ok' if result.orchestrator_in_sync else 'drift'}) "
-        f"agent={result.agent_hash}->{result.expected_agent_hash} "
-        f"({'ok' if result.agent_in_sync else 'drift'})"
-    )
-
-
-def _format_rules_sync_human(result: RulesSyncResult) -> str:
-    lines = [
-        (
-            f"project={result.project_id} changed={str(result.changed).lower()} "
-            f"dry_run={str(result.dry_run).lower()} "
-            f"orchestrator_updated={str(result.orchestrator_updated).lower()} "
-            f"agent_updated={str(result.agent_updated).lower()}"
-        )
-    ]
-    if result.argv:
-        lines.append(f"argv={format_cmdline(list(result.argv))}")
-    if result.rules_path is not None:
-        lines.append(f"rules_path={result.rules_path}")
-    if result.notified_sessions:
-        lines.append(f"notified={','.join(result.notified_sessions)}")
-    lines.extend(f"notify_error={error}" for error in result.notify_errors)
-    return "\n".join(lines)
 
 
 def _handle_rules(

@@ -23,15 +23,10 @@ import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENTS_MD_ENFORCED = True
-SIZE_LIMITS_ENFORCED = False
+SIZE_LIMITS_ENFORCED = True
 MAX_LINES = 1000
-# Files above MAX_LINES when the list was written (2026-11-29), with their size then.
-SIZE_EXCEPTIONS: dict[str, int] = {
-    "timbre/lector.py": 1365,
-    "tests/test_timbre.py": 7983,
-    "tests/test_lector.py": 3178,
-    "tests/test_detector.py": 1971,
-}
+# Every file now fits: the exceptions list is empty (plan §7 PR10).
+SIZE_EXCEPTIONS: dict[str, int] = {}
 SIZE_GLOBS = ("timbre/*.py", "tests/*.py", "tests/*/*.py", "tools/*.py")
 
 _CELL_TOKEN = re.compile(r"`([^`]+)`")

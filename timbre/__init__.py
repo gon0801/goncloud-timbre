@@ -1,23 +1,12 @@
-"""Observer, F1-F5 detector, guarded dispatcher, and autostart utilities for Agent Orchestrator."""
+"""Observer, F1-F5 detector, guarded dispatcher, and autostart utilities for Agent Orchestrator.
 
-from timbre.autostart import (
-    install_autostart,
-    render_macos_plist,
-    render_windows_schtasks_args,
-    render_windows_uninstall_args,
-    uninstall_autostart,
-)
-from timbre.decide import (
-    Notice,
-    fact_client_message_id,
-    format_notice_message,
-    format_timbre_message,
-)
-from timbre.delivery import (
-    Notifier,
-    NotifyResult,
-    make_ssh_telegram_notifier,
-)
+This module is only the public entry surface. Helpers live in their own modules and
+are imported from there, so the package namespace does not repeat every internal name
+(plan §3.1, §7 PR10).
+"""
+
+from timbre.decide import Notice, fact_client_message_id, format_notice_message, format_timbre_message
+from timbre.delivery import NotifyResult, execute
 from timbre.detector import Detection, detect
 from timbre.guard import (
     ActionGuard,
@@ -25,24 +14,16 @@ from timbre.guard import (
     CommandRunner,
     CommandScope,
     LockViolationError,
+    Notifier,
     execute_guarded,
+    make_ssh_telegram_notifier,
     run_guarded,
     validate_command,
 )
-from timbre.tick import TickConfig, TickReport, run_tick
-from timbre.lector import (
-    parse_github_repo,
-    parse_utc_timestamp,
-    read_foto,
-    reduce_ci_rollup,
-    resolve_ao_binary,
-    resolve_gh_binary,
-)
+from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger, Mark, Marks, resolve_anchors
+from timbre.lector import read_foto, resolve_ao_binary, resolve_gh_binary
 from timbre.models import (
     SCHEMA_VERSION,
-    VALID_FACT_KINDS,
-    VALID_FACT_TARGETS,
-    VALID_TURN_STATES,
     ActivityState,
     CiState,
     CliContractError,
@@ -63,21 +44,8 @@ from timbre.models import (
     SessionSnapshot,
     TurnSnapshot,
     format_utc_timestamp,
+    parse_utc_timestamp,
 )
-from timbre.rules import (
-    BLOCK_BEGIN,
-    BLOCK_END,
-    RulesBundle,
-    RulesCheckResult,
-    RulesSyncResult,
-    check_project_rules,
-    default_rules_dir,
-    load_rules_bundle,
-    merge_managed_block,
-    sync_project_rules,
-)
-from timbre.delivery import execute
-from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger, Mark, Marks, resolve_anchors
 from timbre.quota import QuotaWait
 from timbre.store import (
     OsLock,
@@ -88,61 +56,51 @@ from timbre.store import (
     load_last_foto,
     save_last_foto,
 )
+from timbre.tick import TickConfig, TickReport, run_tick
 
 __all__ = [
-    "BLOCK_BEGIN",
-    "BLOCK_END",
     "SCHEMA_VERSION",
-    "VALID_FACT_KINDS",
-    "VALID_FACT_TARGETS",
-    "VALID_TURN_STATES",
     "ActionGuard",
     "ActivityState",
+    "Baseline",
     "CiState",
     "CliContractError",
     "CmdResult",
     "CommandRunner",
     "CommandScope",
+    "CutMemo",
     "DaemonOffline",
     "Detection",
     "DetectorConfig",
+    "F1Anchor",
     "FactKind",
     "FactTarget",
     "Foto",
     "FotoOk",
     "Hecho",
+    "Ledger",
     "LockViolationError",
+    "Mark",
+    "Marks",
     "Notice",
     "Notifier",
     "NotifyResult",
-    "PendingReport",
     "OsLock",
-    "PrSnapshot",
+    "PendingReport",
     "ProjectInfo",
+    "PrSnapshot",
     "QuotaWait",
     "ReadOutcome",
     "ReviewSnapshot",
     "ReviewStatus",
-    "RulesBundle",
-    "RulesCheckResult",
-    "RulesSyncResult",
     "SessionRole",
     "SessionSnapshot",
     "SilenceStore",
     "TickConfig",
     "TickReport",
-    "Baseline",
-    "CutMemo",
-    "F1Anchor",
-    "Ledger",
-    "Mark",
-    "Marks",
-    "resolve_anchors",
     "TurnSnapshot",
     "append_jsonl",
     "atomic_write_json",
-    "check_project_rules",
-    "default_rules_dir",
     "default_state_dir",
     "detect",
     "execute",
@@ -151,24 +109,15 @@ __all__ = [
     "format_notice_message",
     "format_timbre_message",
     "format_utc_timestamp",
-    "install_autostart",
     "load_last_foto",
-    "load_rules_bundle",
     "make_ssh_telegram_notifier",
-    "merge_managed_block",
-    "parse_github_repo",
     "parse_utc_timestamp",
     "read_foto",
-    "reduce_ci_rollup",
-    "render_macos_plist",
-    "render_windows_schtasks_args",
-    "render_windows_uninstall_args",
+    "resolve_anchors",
     "resolve_ao_binary",
     "resolve_gh_binary",
     "run_guarded",
     "run_tick",
     "save_last_foto",
-    "sync_project_rules",
-    "uninstall_autostart",
     "validate_command",
 ]

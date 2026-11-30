@@ -85,6 +85,8 @@ class TestEveryKeyFormat(unittest.TestCase):
              "cli_drift:machine-pc:0.15.3:ao project ls --json"),
             (keys.unreadable("machine-pc", "proj-2", _ts("2026-11-29T10:00:00Z")),
              "unreadable:machine-pc:proj-2:2026-11-29T10:00:00Z"),
+            (keys.remigrated_v1("machine-pc", "unreadable"),
+             "remigrated_v1:machine-pc:da3c01050b1f352b"),
         ]
         for built, literal in cases:
             with self.subTest(literal=literal):

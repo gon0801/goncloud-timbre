@@ -22,7 +22,7 @@ KEY_MODULES = ("decide.py", "delivery.py", "tick.py", "detector.py", "rules.py")
 KEY_PREFIXES = (
     "f1:", "f2a:", "f2b:", "f3a:", "f3b:", "f4:", "f5:", "f5o:", "f6:", "f7:", "f8:", "f9:",
     "qback:", "quota_enter:", "escalate_unresponsive:", "nonstd:", "cli_drift:", "unreadable:",
-    "rate_cap:", "rules:",
+    "rate_cap:", "rules:", "remigrated_v1:",
 )
 # Keys still built in place, on purpose:
 # - `rules:` keys the one-off rules-sync notice of `rules.py`, outside the detected
@@ -177,13 +177,16 @@ _PERSISTENT_MAPS = frozenset({
     "cuts",
 })
 LEDGER_MODULE = "ledger.py"
+# The ledger family: `baseline.py` and `v1_compat.py` are the typed owners of the
+# edge memory and of the v1 export that used to be methods of `Ledger`.
+LEDGER_MODULES = frozenset({"ledger.py", "baseline.py", "v1_compat.py"})
 
 
 def persistent_map_touches(root: Path = PACKAGE) -> list[str]:
     """Every use of a persistent map outside `ledger.py`, as `file:line:name`."""
     found: list[str] = []
     for path in sorted(root.glob("*.py")):
-        if path.name == LEDGER_MODULE:
+        if path.name in LEDGER_MODULES:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
@@ -522,8 +525,9 @@ class TestRunTickFitsOnAScreen(unittest.TestCase):
 
 DRY_RUN_ATTR = "dry_run"
 # `timbre rules sync --dry-run` is its own rehearsal of a config write, not the tick's;
-# it never reaches the outlet or the tick config.
-DRY_RUN_EXCEPTIONS = frozenset({"rules.py"})
+# it never reaches the outlet or the tick config. `report_text.py` only prints the
+# result it is given, including its `dry_run` flag.
+DRY_RUN_EXCEPTIONS = frozenset({"rules.py", "report_text.py"})
 
 
 def _class_lines(tree: ast.Module, name: str) -> tuple[int, int] | None:
@@ -632,14 +636,14 @@ def ao_client_send_calls(root: Path = PACKAGE) -> list[str]:
 
 
 class TestOnlyTheOutletSends(unittest.TestCase):
-    ALLOWED_SENDERS = ("delivery.py", "rules.py")
+    ALLOWED_SENDERS = ("outlets.py", "rules.py")
 
     def test_the_send_capability_is_declared_once(self) -> None:
         self.assertEqual(send_scope_literals(), [], 'the only scope="send" lives in timbre/ao.py')
 
     def test_only_the_outlet_and_the_rules_sync_send(self) -> None:
         offenders = [
-            item for item in ao_client_send_calls() if item.split(":")[0] != f"timbre/delivery.py"
+            item for item in ao_client_send_calls() if item.split(":")[0] != "timbre/outlets.py"
             and item.split(":")[0] != "timbre/rules.py"
         ]
         self.assertEqual(offenders, [], f"only {self.ALLOWED_SENDERS} call AoClient.send")
@@ -763,6 +767,148 @@ class TestStateWritesHaveOneHome(unittest.TestCase):
                     "timbre/lector.py:3:os.replace",
                 ],
             )
+
+
+THRESHOLD_VALUES = frozenset({120, 600, 900})
+# A threshold is a number that names how long a worker may stay idle, stalled, or how
+# fresh a cut is; a bare timeout with another name is a different fact.
+THRESHOLD_WORDS = ("idle", "stall", "cut", "hung", "fresh")
+SOURCE_GLOBS = ("timbre/*.py", "tests/*.py", "tests/*/*.py", "tools/*.py")
+SOURCE_MAX_LINES = 1000
+
+
+def _names_a_threshold(text: str) -> bool:
+    lowered = text.lower()
+    return any(word in lowered for word in THRESHOLD_WORDS)
+
+
+def _int_constant(node: ast.expr | None) -> int | None:
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    return None
+
+
+def threshold_copies(root: Path = PACKAGE) -> list[str]:
+    """Threshold literals outside `models.DetectorConfig`, as `file:line`.
+
+    A copy counts when a number that is one of the detector thresholds sits in an
+    assignment, a parameter default or an `add_argument(default=...)` whose name
+    spells idle/stall/cut/hung/fresh. `models.py` is the one source (plan §3.2, §5 #8).
+    """
+    found: set[str] = set()
+    for path in sorted(root.glob("*.py")):
+        if path.name == "models.py":
+            continue
+        where = path.relative_to(root.parent).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            value: int | None = None
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                names, value = [node.target.id], _int_constant(node.value)
+            elif isinstance(node, ast.Assign):
+                names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                value = _int_constant(node.value)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                positional = [*node.args.posonlyargs, *node.args.args]
+                defaults = node.args.defaults
+                pairs = zip(positional[-len(defaults):], defaults) if defaults else ()
+                pairs = list(pairs) + list(zip(node.args.kwonlyargs, node.args.kw_defaults))
+                for arg, default in pairs:
+                    if _names_a_threshold(arg.arg) and _int_constant(default) in THRESHOLD_VALUES:
+                        found.add(f"{where}:{node.lineno}")
+            elif isinstance(node, ast.Call):
+                flag = next(
+                    (
+                        arg.value
+                        for arg in node.args
+                        if isinstance(arg, ast.Constant)
+                        and isinstance(arg.value, str)
+                        and arg.value.startswith("--")
+                    ),
+                    "",
+                )
+                if not _names_a_threshold(flag):
+                    continue
+                for keyword in node.keywords:
+                    if keyword.arg == "default" and _int_constant(keyword.value) in THRESHOLD_VALUES:
+                        found.add(f"{where}:{node.lineno}")
+            if value in THRESHOLD_VALUES and any(_names_a_threshold(name) for name in names):
+                found.add(f"{where}:{node.lineno}")
+    return sorted(found)
+
+
+class TestThresholdsHaveOneSource(unittest.TestCase):
+    def test_thresholds_have_one_source(self) -> None:
+        from timbre.models import DetectorConfig
+
+        defaults = DetectorConfig()
+        self.assertEqual(
+            (
+                defaults.worker_idle_seconds,
+                defaults.worker_stall_seconds,
+                defaults.cut_turn_fresh_seconds,
+            ),
+            (120, 600, 900),
+        )
+        self.assertEqual(threshold_copies(), [], "keep 120/600/900 in models.DetectorConfig")
+
+    def test_the_threshold_lint_catches_a_copy_outside_models(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "models.py").write_text(
+                "class DetectorConfig:\n"
+                "    worker_idle_seconds: int = 120\n"
+                "    worker_stall_seconds: int = 600\n"
+                "    cut_turn_fresh_seconds: int = 900\n",
+                encoding="utf-8",
+            )
+            (pkg / "delivery.py").write_text(
+                "IDLE_SECONDS = 120\n"
+                "TIMEOUT_SECONDS = 120\n"
+                "def helper(idle_seconds: int = 600):\n"
+                "    return idle_seconds\n"
+                "parser.add_argument(\"--stall-seconds\", default=900)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                threshold_copies(pkg),
+                [
+                    "timbre/delivery.py:1",
+                    "timbre/delivery.py:3",
+                    "timbre/delivery.py:5",
+                ],
+            )
+
+
+def over_long_sources(root: Path = ROOT) -> list[str]:
+    """Code or test files above `SOURCE_MAX_LINES`, as `path: N lines`."""
+    found: list[str] = []
+    for pattern in SOURCE_GLOBS:
+        for path in sorted(root.glob(pattern)):
+            rel = path.relative_to(root).as_posix()
+            lines = len(path.read_text(encoding="utf-8").splitlines())
+            if lines > SOURCE_MAX_LINES:
+                found.append(f"{rel}: {lines} lines")
+    return found
+
+
+class TestNoCodeFileExceeds1000Lines(unittest.TestCase):
+    def test_no_code_file_exceeds_1000_lines(self) -> None:
+        self.assertEqual(over_long_sources(), [], "split the file; the limit is 1000 lines")
+
+    def test_the_size_lint_catches_a_long_file(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools" / "big.py").write_text("x = 1\n" * (SOURCE_MAX_LINES + 1), encoding="utf-8")
+            (root / "tools" / "small.py").write_text("x = 1\n", encoding="utf-8")
+            self.assertEqual(over_long_sources(root), [f"tools/big.py: {SOURCE_MAX_LINES + 1} lines"])
 
 
 if __name__ == "__main__":
