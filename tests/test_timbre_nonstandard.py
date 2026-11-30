@@ -28,9 +28,13 @@ from timbre.autostart import (
 )
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_OK, main
 from timbre.decide import fact_client_message_id, format_timbre_message
-from timbre.delivery import NotifyResult
-from timbre.guard import ActionGuard, LockViolationError, build_ssh_telegram_argv as _build_ssh_telegram_argv
-from timbre.lector import CmdResult
+from timbre.guard import (
+    ActionGuard,
+    CmdResult,
+    LockViolationError,
+    NotifyResult,
+    build_ssh_telegram_argv as _build_ssh_telegram_argv,
+)
 from timbre.models import Hecho, SessionSnapshot, format_utc_timestamp, parse_utc_timestamp
 from timbre.ledger import Ledger, QueuedAlert, WakeCheck
 from timbre.tick import TickConfig, TickReport, run_tick
@@ -53,7 +57,7 @@ from support.timbre_fixtures import *  # noqa: E402,F401,F403
 
 class TestDispatchFlows(unittest.TestCase):
     def test_is_cid_not_found_does_not_treat_session_not_found_as_missing_cid(self) -> None:
-        from timbre.delivery import _is_cid_not_found
+        from timbre.ao import is_cid_not_found as _is_cid_not_found
 
         self.assertFalse(_is_cid_not_found(CmdResult(1, "", "Error: session orch-a not found")))
         self.assertFalse(_is_cid_not_found(CmdResult(1, "", "Error: project proj-a not found")))

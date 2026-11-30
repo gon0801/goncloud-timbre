@@ -29,7 +29,7 @@ from timbre import (
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
 from timbre.ledger import Baseline
 from timbre.decide import fact_client_message_id, plan_notices as _plan_notices
-from timbre.lector import CmdResult
+from timbre.guard import CmdResult
 from timbre.models import KINDS
 
 import sys

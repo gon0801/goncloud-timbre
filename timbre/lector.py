@@ -26,11 +26,7 @@ from timbre.ao import (
     AoFault,
     GhClient,
 )
-from timbre.guard import (
-    CmdResult,  # noqa: F401  (re-exported: callers and tests import it from here)
-    CommandRunner,
-    is_valid_github_repo,
-)
+from timbre.guard import CommandRunner, is_valid_github_repo
 from timbre.models import (
     SCHEMA_VERSION,
     RAW_ACTIVITY_STATES,
@@ -49,11 +45,7 @@ from timbre.models import (
     format_utc_timestamp,
     parse_utc_timestamp,
 )
-from timbre.prs import (  # noqa: F401  (reduce_ci_rollup re-exported for tests)
-    PrOwnership,
-    parse_gh_prs,
-    reduce_ci_rollup,
-)
+from timbre.prs import PrOwnership, parse_gh_prs
 from timbre.reports import _read_pending_reports
 from timbre.store import atomic_write_json
 from timbre.transcripts import _read_transcript

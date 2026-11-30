@@ -16,7 +16,7 @@ from timbre.cli import (
     EXIT_RULES_OUT_OF_SYNC,
     main,
 )
-from timbre.lector import CmdResult
+from timbre.guard import CmdResult
 from timbre.models import CliContractError, DaemonOffline
 from timbre.rules import (
     BLOCK_BEGIN,

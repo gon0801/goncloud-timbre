@@ -18,14 +18,14 @@ from timbre.detector import detect
 from timbre.ledger import Baseline
 from timbre.lector import (
     MACOS_AO_FALLBACK,
-    CmdResult,
     parse_github_repo,
     parse_utc_timestamp,
     read_foto,
-    reduce_ci_rollup,
     resolve_ao_binary,
     resolve_gh_binary,
 )
+from timbre.guard import CmdResult
+from timbre.prs import reduce_ci_rollup
 from timbre.models import (
     SCHEMA_VERSION,
     CliContractError,

@@ -18,7 +18,7 @@ performs; everything else the dispatcher needs is returned as notices and events
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -344,9 +344,6 @@ class QuotaBook:
 
     def answered_for(self, project_id: str) -> frozenset[str]:
         return frozenset(self.answered.get(project_id, ()))
-
-    def set_answered(self, project_id: str, turn_ids: Iterable[str]) -> None:
-        self.answered[project_id] = tuple(dict.fromkeys(turn_ids))
 
     def to_waits(self) -> dict[str, Any]:
         return {pid: wait.to_dict() for pid, wait in self.waits.items()}

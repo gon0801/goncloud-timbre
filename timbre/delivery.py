@@ -25,7 +25,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from timbre import keys as timbre_keys
-from timbre.ao import is_cid_not_found as _is_cid_not_found  # noqa: F401  (re-exported)
 from timbre.decide import (
     DavidAlert,
     Plan,
@@ -37,7 +36,6 @@ from timbre.decide import (
     format_notice_message,
 )
 from timbre.texts import escalation_text
-from timbre.guard import Notifier, NotifyResult, make_ssh_telegram_notifier
 from timbre.ledger import (
     AlertPhase,
     Ledger,
@@ -46,25 +44,13 @@ from timbre.ledger import (
     RetryContext,
     WakeCheck,
 )
-from timbre.outlets import (
-    DRY_NOTIFY,
-    DryOutlet,
-    Meta,
-    NotifyOutcome,
-    Outlet,
-    RealOutlet,
-    SendOutcome,
-)
+from timbre.outlets import Meta, NotifyOutcome, Outlet
 from timbre.models import Deferral, HoldReason, SessionSnapshot, format_utc_timestamp
 from timbre.quota import ack_notice
 from timbre.store import Telemetry
 
 if TYPE_CHECKING:  # the tick owns the config and imports this module
     from timbre.tick import TickConfig
-
-# `NotifyResult`, `Notifier` and `make_ssh_telegram_notifier` come from `timbre.guard`,
-# the only module allowed to run a process; this module re-exports them because it is
-# the one that speaks to David.
 
 # -- the outcome of one delivery ----------------------------------------------------
 

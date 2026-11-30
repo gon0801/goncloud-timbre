@@ -583,7 +583,7 @@ class ActionGuard:
     """Hard-coded capability lock restricting Timbre to `ao send` on live orchestrators.
 
     It lives here, next to the allowlist, so the only place that can build an `ao
-    send` argv is the same module that validates it (plan §3.6). `delivery.RealOutlet`
+    send` argv is the same module that validates it (plan §3.6). `outlets.RealOutlet`
     is the one caller of `AoClient.send`.
     """
 
