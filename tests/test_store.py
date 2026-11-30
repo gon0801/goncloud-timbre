@@ -135,13 +135,20 @@ class TestOsLock(unittest.TestCase):
             proc.kill()
             _stop(proc)
 
-            world = AoWorld()
-            report = run_tick(
-                state_dir=state_dir,
-                machine="test-machine",
-                runner=world,
-                ao_bin="ao",
-            )
+            # Windows drops a dead process's byte-range lock a moment after the
+            # process is reaped, not in the same instant; the next tick runs a
+            # minute later, so a few seconds of grace keeps the property honest.
+            deadline = time.monotonic() + 5.0
+            while True:
+                report = run_tick(
+                    state_dir=state_dir,
+                    machine="test-machine",
+                    runner=AoWorld(),
+                    ao_bin="ao",
+                )
+                if report.status != "busy" or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
             self.assertEqual(report.status, "ok")
 
             out = io.StringIO()
