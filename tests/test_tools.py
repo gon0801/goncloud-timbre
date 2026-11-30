@@ -675,6 +675,48 @@ class TestOnlyAProvenF2bAfterASilenceIsDeclared(unittest.TestCase):
         )
 
 
+class TestOnlyAProvenStickyIsDeclared(unittest.TestCase):
+    """`sticky_difference` accepts the pruned nonstd keys and nothing riding along."""
+
+    F1 = "f1:proj-1:sess-1:2026-11-20T00:00:00Z"
+    NONSTD = "nonstd:machine:sess-2:waiting_input"
+    QUIET = {"tick": 0, "status": "ok", "hechos": 0}
+    HELD = {"tick": 1, "status": "ok", "hechos": 1, "state": {"sent-": [F1, NONSTD]}}
+
+    def _head(self, sent_minus: list[str], **extra: object) -> list[dict]:
+        tick = {**self.HELD, "state": {"sent-": sent_minus}}
+        tick.update(extra)
+        return [self.QUIET, tick]
+
+    def test_the_pruned_nonstd_key_is_declared(self) -> None:
+        self.assertEqual(
+            replay_diff.declared_difference([self.QUIET, self.HELD], self._head([self.F1])),
+            "sticky",
+        )
+
+    def test_a_lost_non_nonstd_key_is_not_sticky(self) -> None:
+        self.assertIsNone(
+            replay_diff.declared_difference([self.QUIET, self.HELD], self._head([self.NONSTD]))
+        )
+
+    def test_an_added_key_is_not_sticky(self) -> None:
+        self.assertIsNone(
+            replay_diff.declared_difference(
+                [self.QUIET, self.HELD], self._head([self.F1, self.NONSTD, "nonstd:other"])
+            )
+        )
+
+    def test_another_state_change_is_not_sticky(self) -> None:
+        head = self._head(
+            [self.F1], state={"sent-": [self.F1], "sent+": {"f1:x": ["sent", "c"]}}
+        )
+        self.assertIsNone(replay_diff.declared_difference([self.QUIET, self.HELD], head))
+
+    def test_a_difference_in_another_tick_is_not_sticky(self) -> None:
+        head = [{**self.QUIET, "status": "busy"}, {**self.HELD, "state": {"sent-": [self.F1]}}]
+        self.assertIsNone(replay_diff.declared_difference([self.QUIET, self.HELD], head))
+
+
 def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "tick.py") -> Path:
     """A copy of this checkout's timbre/ with one edit: a head that regresses on purpose."""
     import shutil

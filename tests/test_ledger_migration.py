@@ -24,7 +24,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from support.ao_world import AoWorld, WorldProject, WorldSession  # noqa: E402
+from support.ao_world import AoWorld, WorldFault, WorldProject, WorldSession  # noqa: E402
 from support.ledger_fixtures import T0, _run, _world  # noqa: E402
 
 
@@ -80,6 +80,59 @@ class TestTheV1StateOnDisk(unittest.TestCase):
             self.assertEqual(_events(second, "remigrated_v1"), [])
             self.assertEqual(len(world.telegrams), 1)
             self.assertEqual(world.sends, [])
+
+    def test_a_failed_remigration_telegram_is_queued_and_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            atomic_write_json(state_dir / "state.json", {"version": 1})
+            world = _world()
+            world.telegram_failing = True
+
+            first = _run(state_dir, world, T0)
+
+            self.assertEqual(first.status, "ok")
+            self.assertEqual(json.loads((state_dir / "state.json").read_text())["version"], 2)
+            self.assertEqual(len(world.telegrams), 1)
+            remigrated = _events(first, "remigrated_v1")
+            self.assertEqual(len(remigrated), 1)
+            self.assertTrue(remigrated[0]["queued"])
+            alert_key = remigrated[0]["fact_key"]
+            queued = json.loads((state_dir / "state.json").read_text())["pending_david_alerts"]
+            self.assertIn(alert_key, [item["fact_key"] for item in queued])
+
+            world.telegram_failing = False
+            second = _run(state_dir, world, T0 + timedelta(minutes=1))
+
+            self.assertEqual(second.status, "ok")
+            self.assertEqual(len(world.telegrams), 2)
+            self.assertIn("versión 1", world.telegrams[1])
+            self.assertEqual(
+                json.loads((state_dir / "state.json").read_text())["pending_david_alerts"], []
+            )
+            self.assertTrue(Ledger.load(state_dir / "state.json").marks.delivered(alert_key))
+
+            third = _run(state_dir, world, T0 + timedelta(minutes=2))
+            self.assertEqual(third.status, "ok")
+            self.assertEqual(len(world.telegrams), 2)
+
+    def test_a_v1_state_still_sounds_when_the_same_tick_breaks_its_contract(self) -> None:
+        # The tick's first write would turn the v1 file into v2 and take the evidence
+        # with it, so the warning is decided and sent before AO is read.
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            atomic_write_json(state_dir / "state.json", {"version": 1})
+            world = _world()
+            world.faults.append(
+                WorldFault(prefix=["project", "ls"], returncode=0, stdout='{"projects": 3}')
+            )
+
+            report = _run(state_dir, world, T0)
+
+            self.assertEqual(report.status, "cli_contract_error")
+            self.assertEqual(len(world.telegrams), 2)
+            self.assertIn("versión 1", world.telegrams[0])
+            self.assertIn("Contrato roto", world.telegrams[1])
+            self.assertEqual(len(_events(report, "remigrated_v1")), 1)
 
     def test_a_sticky_mark_survives_a_clock_jump_and_never_rewrites_the_v1_map(self) -> None:
         old = T0 - timedelta(days=8)

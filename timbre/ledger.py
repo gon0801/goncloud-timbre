@@ -525,6 +525,9 @@ class Ledger:
 
     def record_david_alert(self, key: str, *, kind: str, at: datetime, sticky: bool = False) -> None:
         self.marks.record_david(key, kind=kind, at=at, sticky=sticky)
+        if sticky:
+            # The sticky mark is the only memory; keep the one writer of that flag.
+            self.mark_nonstandard_notified(key, at)
 
 
 def _file_fingerprint(path: Path) -> str:
