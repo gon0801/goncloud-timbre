@@ -227,6 +227,57 @@ class TestOnlyTheLedgerTouchesPersistentMaps(unittest.TestCase):
             )
 
 
+ONLY_PROJECTS_ATTR = "only_projects"
+
+
+def only_projects_reads(root: Path = PACKAGE) -> list[str]:
+    """Every read of `cfg.only_projects` in the package, as `file:line`.
+
+    `timbre/cli.py` is spared: it hands the parsed argument to `TickConfig` and never
+    decides with it. The definition in `TickConfig` is a name, not an attribute, so it
+    is not a read either.
+    """
+    found: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name == "cli.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == ONLY_PROJECTS_ATTR:
+                found.append(f"timbre/{path.name}:{node.lineno}")
+    return sorted(found, key=lambda item: (item.rsplit(":", 1)[0], int(item.rsplit(":", 1)[1])))
+
+
+class TestOnlyProjectsIsReadInOnePlace(unittest.TestCase):
+    def test_only_projects_is_read_in_one_place(self) -> None:
+        found = only_projects_reads()
+        self.assertEqual(len(found), 1, f"read in: {found}")
+        self.assertTrue(
+            found[0].startswith("timbre/decide.py:"),
+            f"`only_projects` belongs in decide.View.of, read in {found[0]}",
+        )
+
+    def test_the_lint_catches_a_second_read(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "decide.py").write_text(
+                "a = config.only_projects\nb = config.only_projects\n", encoding="utf-8"
+            )
+            (pkg / "dispatch.py").write_text("c = config.only_projects\n", encoding="utf-8")
+            (pkg / "cli.py").write_text("d = args.only_projects\n", encoding="utf-8")
+            self.assertEqual(
+                only_projects_reads(pkg),
+                [
+                    "timbre/decide.py:1",
+                    "timbre/decide.py:2",
+                    "timbre/dispatch.py:1",
+                ],
+            )
+
+
 QUOTA_MODULE = "quota.py"
 # Methods that change a list or set in place: `wait.seen_turn_ids.extend(...)` is a
 # mutation of the wait even though no attribute is assigned.
