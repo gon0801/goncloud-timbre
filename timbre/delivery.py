@@ -401,20 +401,14 @@ class _Delivery:
                 self.defer_notice(item, HoldReason.SILENCED)
                 self.suppressed(pid or "", kind_label, notice_key)
                 continue
-            if isinstance(item, DavidAlert):
-                self.david_notice(item)
-            else:
+            if not isinstance(item, DavidAlert):
                 self.orchestrator_notice(item, kind_label, notice_key)
-
-    def david_notice(self, alert: DavidAlert) -> None:
-        if self.outlet.rehearses:
-            self.announce(
-                alert.text, "notify", alert.fact_key, alert.kind, alert.project_id
-            )
-            return
-        self.david_event(
-            self.say(alert), alert.project_id, alert.kind, alert.fact_key
-        )
+            elif self.outlet.rehearses:
+                self.announce(
+                    item.text, "notify", item.fact_key, item.kind, item.project_id
+                )
+            else:
+                self.david_event(self.say(item), item.project_id, item.kind, item.fact_key)
 
     def orchestrator_notice(self, item: PlannedNotice, kind_label: str, notice_key: str) -> None:
         pid = item.notice.project_id

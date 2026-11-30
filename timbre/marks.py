@@ -172,12 +172,6 @@ class Marks:
             for other in self._marks.values()
         )
 
-    def recovery_cid(self, key: str) -> str | None:
-        mark = self._marks.get(key)
-        if mark is None or mark.status != "pending_send":
-            return None
-        return mark.client_message_id
-
     def covered(self, key: str, fallback: tuple[str, ...]) -> tuple[str, ...]:
         mark = self._marks.get(key)
         return mark.covered if mark is not None and mark.covered else fallback

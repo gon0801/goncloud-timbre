@@ -16,7 +16,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 import socket
@@ -54,6 +53,7 @@ from timbre.store import (
     Telemetry,
     append_jsonl,
     atomic_write_json,
+    file_fingerprint,
 )
 
 
@@ -194,12 +194,11 @@ class TickEnv:
                 marker.unlink()
             except OSError:
                 pass
-        self.ledger.event_sink = self.record
         return self.ledger
 
     def _state_error(self, exc: StateCorruptionError, marker: Path) -> None:
         text = state_corruption_text(self.machine, exc.path)
-        fingerprint = _corrupt_fingerprint(exc.path)
+        fingerprint = file_fingerprint(exc.path, stat_fallback=True)
         notified = False
         deduped = False
         if not self.config.dry_run:
@@ -376,21 +375,6 @@ class TickEnv:
             code_commit=self.commit,
         )
 
-
-def _corrupt_fingerprint(path: Path) -> str:
-    try:
-        resolved = str(path.resolve())
-    except OSError:
-        resolved = str(path)
-    try:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        return f"{resolved}:sha256:{digest}"
-    except OSError:
-        try:
-            stat = path.stat()
-            return f"{resolved}:stat:{stat.st_mtime_ns}:{stat.st_size}"
-        except OSError:
-            return f"{resolved}:unreadable"
 
 
 def _read_marker(path: Path) -> str | None:

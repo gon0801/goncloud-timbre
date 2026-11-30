@@ -558,6 +558,10 @@ def _handle_autostart(
     return EXIT_OK if res.get("ok") else 1
 
 
+def _emit_rules_error(out: TextIO, exc: Exception) -> None:
+    _write_json(out, {"status": "rules_error", "detail": str(exc)})
+
+
 def _handle_rules(
     args: argparse.Namespace,
     *,
@@ -571,7 +575,7 @@ def _handle_rules(
         try:
             bundle = load_rules_bundle(rules_dir)
         except (OSError, ValueError) as exc:
-            _write_json(out, {"status": "rules_error", "detail": str(exc)})
+            _emit_rules_error(out, exc)
             return 1
 
         if args.as_json:
@@ -584,8 +588,11 @@ def _handle_rules(
             out.write("\n")
         return EXIT_OK
 
-    if args.rules_cmd == "check":
-        try:
+    if args.rules_cmd not in ("check", "sync"):
+        return 1
+
+    try:
+        if args.rules_cmd == "check":
             outcome = check_project_rules(
                 args.project_id,
                 rules_dir=rules_dir,
@@ -593,22 +600,7 @@ def _handle_rules(
                 runner=runner,
                 ao_bin=ao_bin,
             )
-        except (OSError, ValueError) as exc:
-            _write_json(out, {"status": "rules_error", "detail": str(exc)})
-            return 1
-
-        if isinstance(outcome, (DaemonOffline, CliContractError)):
-            return _emit_read_error(outcome, out)
-
-        if args.as_json:
-            _write_json(out, outcome.to_dict(), indent=2)
         else:
-            out.write(_format_rules_check_human(outcome))
-            out.write("\n")
-        return EXIT_OK if outcome.in_sync else EXIT_RULES_OUT_OF_SYNC
-
-    if args.rules_cmd == "sync":
-        try:
             outcome = sync_project_rules(
                 args.project_id,
                 rules_dir=rules_dir,
@@ -619,21 +611,24 @@ def _handle_rules(
                 runner=runner,
                 ao_bin=ao_bin,
             )
-        except (OSError, ValueError) as exc:
-            _write_json(out, {"status": "rules_error", "detail": str(exc)})
-            return 1
+    except (OSError, ValueError) as exc:
+        _emit_rules_error(out, exc)
+        return 1
 
-        if isinstance(outcome, (DaemonOffline, CliContractError)):
-            return _emit_read_error(outcome, out)
+    if isinstance(outcome, (DaemonOffline, CliContractError)):
+        return _emit_read_error(outcome, out)
 
-        if args.as_json:
-            _write_json(out, outcome.to_dict(), indent=2)
-        else:
-            out.write(_format_rules_sync_human(outcome))
-            out.write("\n")
+    if args.as_json:
+        _write_json(out, outcome.to_dict(), indent=2)
+    else:
+        formatter = (
+            _format_rules_check_human if args.rules_cmd == "check" else _format_rules_sync_human
+        )
+        out.write(formatter(outcome))
+        out.write("\n")
+    if args.rules_cmd == "sync":
         return EXIT_OK
-
-    return 1
+    return EXIT_OK if outcome.in_sync else EXIT_RULES_OUT_OF_SYNC
 
 
 class _SafeTextWriter:
