@@ -17,7 +17,6 @@ from collections.abc import Container, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
-import json
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +37,7 @@ from timbre.store import (
     StateCorruptionError,
     atomic_write_json,
     file_fingerprint,
+    read_json_object,
 )
 
 STATE_VERSION = 2
@@ -310,16 +310,9 @@ class Ledger:
 
     @classmethod
     def load(cls, path: Path) -> Ledger:
-        if not path.is_file():
+        payload = read_json_object(path)
+        if payload is None:
             return cls()
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise StateCorruptionError(path, str(exc)) from exc
-        if not isinstance(payload, Mapping):
-            raise StateCorruptionError(
-                path, f"expected JSON object, got {type(payload).__name__}"
-            )
         version = payload.get("version", STATE_VERSION)
         if isinstance(version, bool) or not isinstance(version, int) or version not in (1, 2):
             raise StateCorruptionError(path, f"unknown state version {version!r}")
