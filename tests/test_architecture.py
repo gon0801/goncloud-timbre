@@ -14,11 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "timbre"
 NOTICE_PREFIX_LITERAL = "[TIMBRE]"
 # The modules that build or check a coordinator notice: none may spell the cap.
-NOTICE_MODULES = ("guard.py", "dispatch.py", "detector.py", "rules.py")
+NOTICE_MODULES = ("guard.py", "decide.py", "delivery.py", "detector.py", "rules.py")
 
 
 # The modules that build fact keys: each key comes from its function in `keys.py`.
-KEY_MODULES = ("dispatch.py", "detector.py", "rules.py")
+KEY_MODULES = ("decide.py", "delivery.py", "tick.py", "detector.py", "rules.py")
 KEY_PREFIXES = (
     "f1:", "f2a:", "f2b:", "f3a:", "f3b:", "f4:", "f5:", "f5o:", "f6:", "f7:", "f8:", "f9:",
     "qback:", "quota_enter:", "escalate_unresponsive:", "nonstd:", "cli_drift:", "unreadable:",
@@ -121,7 +121,7 @@ class TestEveryKeyComesFromKeys(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pkg = Path(tmp) / "timbre"
             pkg.mkdir()
-            (pkg / "dispatch.py").write_text(
+            (pkg / "delivery.py").write_text(
                 'a = f"quota_enter:{pid}:{turn}"\n'
                 'b = f"rate_cap:{pid}:{anchor}"\n'
                 'c = f"f5o:{pid}:{ts}:{n}"\n'
@@ -132,9 +132,9 @@ class TestEveryKeyComesFromKeys(unittest.TestCase):
             self.assertEqual(
                 inline_keys(pkg),
                 [
-                    "timbre/dispatch.py:1:quota_enter:",
-                    "timbre/dispatch.py:2:rate_cap:",
-                    "timbre/dispatch.py:3:f5o:",
+                    "timbre/delivery.py:1:quota_enter:",
+                    "timbre/delivery.py:2:rate_cap:",
+                    "timbre/delivery.py:3:f5o:",
                 ],
             )
 
@@ -149,7 +149,7 @@ class TestOneSourcePerKind(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pkg = Path(tmp) / "timbre"
             pkg.mkdir()
-            (pkg / "dispatch.py").write_text(
+            (pkg / "delivery.py").write_text(
                 'A = frozenset({"F1_worker_idle", "F2_ci_done"})\n'
                 'ok = kind_label != "Q_quota_back"\n'
                 'b = kind in ("F1_worker_idle", "F6_worker_hung", "F7_turn_cut")\n'
@@ -158,7 +158,7 @@ class TestOneSourcePerKind(unittest.TestCase):
             )
             self.assertEqual(
                 kind_policy_copies(pkg),
-                ["timbre/dispatch.py:1", "timbre/dispatch.py:2", "timbre/dispatch.py:3"],
+                ["timbre/delivery.py:1", "timbre/delivery.py:2", "timbre/delivery.py:3"],
             )
 
 
@@ -210,7 +210,7 @@ class TestOnlyTheLedgerTouchesPersistentMaps(unittest.TestCase):
             pkg = Path(tmp) / "timbre"
             pkg.mkdir()
             (pkg / "ledger.py").write_text('x = {"sent_keys": {}}\n', encoding="utf-8")
-            (pkg / "dispatch.py").write_text(
+            (pkg / "delivery.py").write_text(
                 'a = state.sent_keys["f1"]\n'
                 'b = state.quota_wait.get(pid)\n'
                 'c = state.notified_nonstandard\n'
@@ -220,9 +220,9 @@ class TestOnlyTheLedgerTouchesPersistentMaps(unittest.TestCase):
             self.assertEqual(
                 persistent_map_touches(pkg),
                 [
-                    "timbre/dispatch.py:1:sent_keys",
-                    "timbre/dispatch.py:2:quota_wait",
-                    "timbre/dispatch.py:3:notified_nonstandard",
+                    "timbre/delivery.py:1:sent_keys",
+                    "timbre/delivery.py:2:quota_wait",
+                    "timbre/delivery.py:3:notified_nonstandard",
                 ],
             )
 
@@ -266,14 +266,14 @@ class TestOnlyProjectsIsReadInOnePlace(unittest.TestCase):
             (pkg / "decide.py").write_text(
                 "a = config.only_projects\nb = config.only_projects\n", encoding="utf-8"
             )
-            (pkg / "dispatch.py").write_text("c = config.only_projects\n", encoding="utf-8")
+            (pkg / "delivery.py").write_text("c = config.only_projects\n", encoding="utf-8")
             (pkg / "cli.py").write_text("d = args.only_projects\n", encoding="utf-8")
             self.assertEqual(
                 only_projects_reads(pkg),
                 [
                     "timbre/decide.py:1",
                     "timbre/decide.py:2",
-                    "timbre/dispatch.py:1",
+                    "timbre/delivery.py:1",
                 ],
             )
 
@@ -393,7 +393,7 @@ class TestQuotaWaitChangesOnlyInQuota(unittest.TestCase):
                 "wait.kind = kind\n",
                 encoding="utf-8",
             )
-            (pkg / "dispatch.py").write_text(
+            (pkg / "delivery.py").write_text(
                 "wait.kind = kind\n"
                 "wait.seen_turn_ids[0] = turn_id\n"
                 "seen_turn_ids.append(turn_id)\n"
@@ -406,12 +406,12 @@ class TestQuotaWaitChangesOnlyInQuota(unittest.TestCase):
             self.assertEqual(
                 quota_wait_mutations(pkg),
                 [
-                    "timbre/dispatch.py:1:wait.kind",
-                    "timbre/dispatch.py:2:wait.seen_turn_ids[0]",
-                    "timbre/dispatch.py:3:seen_turn_ids.append",
+                    "timbre/delivery.py:1:wait.kind",
+                    "timbre/delivery.py:2:wait.seen_turn_ids[0]",
+                    "timbre/delivery.py:3:seen_turn_ids.append",
                     # The field name decides, not the variable: `other.kind` is a write
                     # into the same declared field.
-                    "timbre/dispatch.py:4:other.kind",
+                    "timbre/delivery.py:4:other.kind",
                 ],
             )
 
@@ -426,7 +426,7 @@ class TestOneSourcePerNoticeFact(unittest.TestCase):
         )
 
     def test_notice_cap_has_one_source(self) -> None:
-        from timbre import dispatch, guard, models
+        from timbre import guard, models
 
         offenders = [
             f"timbre/{name}:{node.lineno}"
@@ -436,9 +436,9 @@ class TestOneSourcePerNoticeFact(unittest.TestCase):
         ]
         self.assertEqual(offenders, [], "use models.MAX_NOTICE_LEN")
         self.assertIs(guard.MESSAGE_PREFIX, models.NOTICE_PREFIX)
-        self.assertIs(dispatch.ActionGuard.MESSAGE_PREFIX, models.NOTICE_PREFIX)
+        self.assertIs(guard.ActionGuard.MESSAGE_PREFIX, models.NOTICE_PREFIX)
         self.assertEqual(guard.MAX_MESSAGE_LEN, models.MAX_NOTICE_LEN)
-        self.assertEqual(dispatch.ActionGuard.MAX_MESSAGE_LEN, models.MAX_NOTICE_LEN)
+        self.assertEqual(guard.ActionGuard.MAX_MESSAGE_LEN, models.MAX_NOTICE_LEN)
 
     def test_the_prefix_lint_catches_a_copy(self) -> None:
         import tempfile
@@ -449,6 +449,226 @@ class TestOneSourcePerNoticeFact(unittest.TestCase):
             (pkg / "models.py").write_text('NOTICE_PREFIX = "[TIMBRE] "\n', encoding="utf-8")
             (pkg / "other.py").write_text('x = 1\nmsg = f"[TIMBRE] {x}"\n', encoding="utf-8")
             self.assertEqual(prefix_literals(pkg), ["timbre/models.py:1", "timbre/other.py:2"])
+
+
+def module_functions(path: Path) -> dict[str, int]:
+    """The module-level functions of one file, with the lines each one takes."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return {
+        node.name: node.end_lineno - node.lineno + 1
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+RUN_TICK_MAX_LINES = 120
+
+
+def run_tick_problems(root: Path = PACKAGE) -> list[str]:
+    """Everything wrong with where `run_tick` lives and how long it is.
+
+    At c46fabe it was one function of 933 lines in `dispatch.py`; the redesign gives
+    it its own module and a screen's worth of lines, naming a method of `TickEnv` per
+    step (plan §3.2, §9).
+    """
+    found = [
+        (path.name, size)
+        for path in sorted(root.glob("*.py"))
+        for name, size in module_functions(path).items()
+        if name == "run_tick"
+    ]
+    if not found:
+        return ["timbre/tick.py: there is no run_tick"]
+    problems: list[str] = []
+    if len(found) > 1:
+        problems.append(f"run_tick defined in {sorted(name for name, _ in found)}")
+    module, size = found[0]
+    if module != "tick.py":
+        problems.append(f"run_tick lives in timbre/{module}, not timbre/tick.py")
+    if size > RUN_TICK_MAX_LINES:
+        problems.append(f"run_tick is {size} lines (limit {RUN_TICK_MAX_LINES})")
+    return problems
+
+
+class TestRunTickFitsOnAScreen(unittest.TestCase):
+    """The whole tick is one short sequence of named steps (plan §3.2, §9)."""
+
+    def test_run_tick_fits_on_a_screen(self) -> None:
+        self.assertEqual(
+            run_tick_problems(),
+            [],
+            "run_tick fits on a screen: move a step to a method of TickEnv",
+        )
+
+    def test_the_lint_catches_a_run_tick_that_grew(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            body = "\n".join(f"    x{i} = {i}" for i in range(RUN_TICK_MAX_LINES))
+            (pkg / "dispatch.py").write_text(f"def run_tick():\n{body}\n", encoding="utf-8")
+            self.assertEqual(
+                run_tick_problems(pkg),
+                [
+                    "run_tick lives in timbre/dispatch.py, not timbre/tick.py",
+                    f"run_tick is {RUN_TICK_MAX_LINES + 1} lines (limit {RUN_TICK_MAX_LINES})",
+                ],
+            )
+            (pkg / "dispatch.py").unlink()
+            (pkg / "tick.py").write_text("def run_tick():\n    return None\n", encoding="utf-8")
+            self.assertEqual(run_tick_problems(pkg), [])
+
+
+DRY_RUN_ATTR = "dry_run"
+# `timbre rules sync --dry-run` is its own rehearsal of a config write, not the tick's;
+# it never reaches the outlet or the tick config.
+DRY_RUN_EXCEPTIONS = frozenset({"rules.py"})
+
+
+def _class_lines(tree: ast.Module, name: str) -> tuple[int, int] | None:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == name:
+            return node.lineno, node.end_lineno or node.lineno
+    return None
+
+
+def dry_run_reads(root: Path = PACKAGE) -> list[str]:
+    """Every read of a `.dry_run` attribute, as `file:line`.
+
+    Three places may name it: `TickConfig` declares it, `cli.py` hands the parsed flag
+    over, and `TickEnv` picks the outlet and the lock with it. Everyone else asks the
+    outlet it was given (plan §3.2, §5 #2).
+    """
+    found: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name == "cli.py" or path.name in DRY_RUN_EXCEPTIONS:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        inside = _class_lines(tree, "TickEnv") if path.name == "tick.py" else None
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Attribute) or node.attr != DRY_RUN_ATTR:
+                continue
+            if inside is not None and inside[0] <= node.lineno <= inside[1]:
+                continue
+            found.append(f"timbre/{path.name}:{node.lineno}")
+    return sorted(found, key=lambda item: (item.rsplit(":", 1)[0], int(item.rsplit(":", 1)[1])))
+
+
+class TestDryRunIsDecidedInOnePlace(unittest.TestCase):
+    def test_dry_run_is_decided_in_one_place(self) -> None:
+        self.assertEqual(
+            dry_run_reads(),
+            [],
+            "read `dry_run` only in TickConfig, cli.py and TickEnv; everyone else asks the Outlet",
+        )
+
+    def test_the_lint_catches_a_second_read(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "tick.py").write_text(
+                "class TickConfig:\n"
+                "    dry_run: bool = False\n"
+                "\n"
+                "class TickEnv:\n"
+                "    def outlet(self):\n"
+                "        return config.dry_run\n"
+                "\n"
+                "def helper(config):\n"
+                "    return config.dry_run\n",
+                encoding="utf-8",
+            )
+            (pkg / "delivery.py").write_text("ok = config.dry_run\n", encoding="utf-8")
+            (pkg / "cli.py").write_text("given = args.dry_run\n", encoding="utf-8")
+            self.assertEqual(
+                dry_run_reads(pkg),
+                ["timbre/delivery.py:1", "timbre/tick.py:9"],
+            )
+
+
+def send_scope_literals(root: Path = PACKAGE) -> list[str]:
+    """Calls that name `scope="send"` outside `ao.py`, as `file:line`.
+
+    `AoClient.send` is the one function that runs an `ao send`, so the capability is
+    declared once, in `ao.py` (plan §3.6, §15 note 11).
+    """
+    found: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name == "ao.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            for keyword in node.keywords:
+                if (
+                    keyword.arg == "scope"
+                    and isinstance(keyword.value, ast.Constant)
+                    and keyword.value.value == "send"
+                ):
+                    found.append(f"timbre/{path.name}:{node.lineno}")
+    return found
+
+
+def ao_client_send_calls(root: Path = PACKAGE) -> list[str]:
+    """Calls of `AoClient.send` (an argv and a timeout) outside `ao.py`, as `file:line`."""
+    found: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name == "ao.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr != "send":
+                continue
+            if not any(keyword.arg == "timeout" for keyword in node.keywords):
+                continue
+            found.append(f"timbre/{path.name}:{node.lineno}")
+    return found
+
+
+class TestOnlyTheOutletSends(unittest.TestCase):
+    ALLOWED_SENDERS = ("delivery.py", "rules.py")
+
+    def test_the_send_capability_is_declared_once(self) -> None:
+        self.assertEqual(send_scope_literals(), [], 'the only scope="send" lives in timbre/ao.py')
+
+    def test_only_the_outlet_and_the_rules_sync_send(self) -> None:
+        offenders = [
+            item for item in ao_client_send_calls() if item.split(":")[0] != f"timbre/delivery.py"
+            and item.split(":")[0] != "timbre/rules.py"
+        ]
+        self.assertEqual(offenders, [], f"only {self.ALLOWED_SENDERS} call AoClient.send")
+
+    def test_the_lint_catches_a_send_outside_the_outlet(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "ao.py").write_text(
+                "class AoClient:\n"
+                "    def send(self, argv, *, timeout):\n"
+                "        return run_guarded(self.runner, argv, timeout, scope=\"send\")\n",
+                encoding="utf-8",
+            )
+            (pkg / "delivery.py").write_text(
+                "res = client.send(argv, timeout=15.0)\n", encoding="utf-8"
+            )
+            (pkg / "detector.py").write_text(
+                "res = client.send(argv, timeout=15.0)\n"
+                "raw = run_guarded(None, argv, 15.0, scope=\"send\")\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(send_scope_literals(pkg), ["timbre/detector.py:2"])
+            self.assertEqual(
+                ao_client_send_calls(pkg),
+                ["timbre/delivery.py:1", "timbre/detector.py:1"],
+            )
 
 
 if __name__ == "__main__":

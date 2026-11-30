@@ -30,6 +30,10 @@ class Telemetry:
         self._sink = sink
         self._now = now if now is not None else (lambda: datetime.now(timezone.utc))
 
+    def now(self) -> datetime:
+        """The moment this tick was built with; a caller that measured another passes `ts=`."""
+        return self._now()
+
     def emit(self, event: str, **fields: Any) -> None:
         stamp = fields.pop("ts", None)
         if stamp is None:

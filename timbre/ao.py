@@ -18,6 +18,10 @@ from typing import Any
 from timbre.guard import CmdResult, CommandRunner, LockViolationError, run_guarded
 from timbre.models import CliContractError, DaemonOffline
 
+# The two timeouts the tick uses for AO: sending a notice and reading an object.
+AO_SEND_TIMEOUT_SECONDS = 15.0
+AO_READ_TIMEOUT_SECONDS = 10.0
+
 
 # A model id names its provider before the slash: `deepseek/deepseek-flash` bills to
 # DeepSeek. Only the providers seen on these machines get a display name; anything
@@ -110,6 +114,33 @@ def cmd_detail(result: CmdResult) -> str:
     if detail:
         return detail.splitlines()[0]
     return f"exit code {result.returncode}"
+
+
+_CID_NOT_FOUND_MARKERS: tuple[str, ...] = (
+    "unknown client-message-id",
+    "unknown client_message_id",
+    "client-message-id not found",
+    "client_message_id not found",
+    "message not found",
+    "no pending message",
+)
+
+
+def is_cid_not_found(result: CmdResult) -> bool:
+    """AO refused a `--recover-only` because it holds no message under that id.
+
+    Only a "not found" that names the client message id counts: `session not found`
+    is a different answer and must fall through to a new send.
+    """
+    combined = output_text(result)
+    if any(marker in combined for marker in _CID_NOT_FOUND_MARKERS):
+        return True
+    has_cid_mention = (
+        "client-message-id" in combined
+        or "client_message_id" in combined
+        or "client message id" in combined
+    )
+    return has_cid_mention and "not found" in combined
 
 
 def parse_json(raw: str) -> tuple[Any, str | None]:

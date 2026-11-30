@@ -8,13 +8,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-from timbre.ao import PROJECT_GET_CMD, SESSION_LS_CMD, STATUS_CMD, AoClient, AoError, cmd_detail
-from timbre.dispatch import AO_SEND_TIMEOUT_SECONDS, ActionGuard, fact_client_message_id
+from timbre.ao import AO_SEND_TIMEOUT_SECONDS, PROJECT_GET_CMD, SESSION_LS_CMD, STATUS_CMD, AoClient, AoError, cmd_detail
 from timbre.guard import (
+    ActionGuard,
     CommandRunner,
     LockViolationError,
     validate_command,
 )
+from timbre.keys import client_message_id as fact_client_message_id
 from timbre.lector import (
     DEFAULT_AO_TIMEOUT,
     parse_session_item,

@@ -26,20 +26,13 @@ from timbre.autostart import (
     uninstall_autostart,
 )
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_OK, main
-from timbre.dispatch import (
-    ActionGuard,
-    LockViolationError,
-    NotifyResult,
-    TickConfig,
-    TickReport,
-    _build_ssh_telegram_argv,
-    fact_client_message_id,
-    format_timbre_message,
-    run_tick,
-)
+from timbre.decide import fact_client_message_id, format_timbre_message
+from timbre.delivery import NotifyResult
+from timbre.guard import ActionGuard, LockViolationError, build_ssh_telegram_argv as _build_ssh_telegram_argv
 from timbre.lector import CmdResult
 from timbre.models import Hecho, SessionSnapshot, format_utc_timestamp, parse_utc_timestamp
 from timbre.ledger import Ledger, QueuedAlert, WakeCheck
+from timbre.tick import TickConfig, TickReport, run_tick
 from timbre.state import (
     PidLock,
     QuotaWait,
@@ -3935,7 +3928,7 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(state_path.read_text(encoding="utf-8"), "{broken-state")
 
     def test_is_cid_not_found_does_not_treat_session_not_found_as_missing_cid(self) -> None:
-        from timbre.dispatch import _is_cid_not_found
+        from timbre.delivery import _is_cid_not_found
 
         self.assertFalse(_is_cid_not_found(CmdResult(1, "", "Error: session orch-a not found")))
         self.assertFalse(_is_cid_not_found(CmdResult(1, "", "Error: project proj-a not found")))
@@ -7538,7 +7531,7 @@ class TestStateAndCli(unittest.TestCase):
             self.assertEqual(strict_parsed["orchestrator_rules"], "Regla: 🚀 ✅ verificar PR")
 
     def test_david_telegram_alerts_use_plain_spanish_and_friendly_machine_names(self) -> None:
-        from timbre.dispatch import _format_david_hecho_message, _friendly_machine_name
+        from timbre.decide import _format_david_hecho_message, _friendly_machine_name
         from timbre.models import Hecho
 
         self.assertEqual(_friendly_machine_name("Mac.lan"), "MacBook Pro")

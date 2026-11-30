@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 import unittest
 
 from timbre.detector import detect
-from timbre.dispatch import Notice, _ci_edge, _plan_notices, ci_kept_by
+from timbre.decide import Notice, ci_edge as _ci_edge, ci_kept_by, plan_notices as _plan_notices
 from timbre.models import (
     KINDS,
     SCHEMA_VERSION,

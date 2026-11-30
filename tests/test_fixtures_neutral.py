@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import unittest
 
-from timbre.dispatch import fact_client_message_id
+from timbre.decide import fact_client_message_id
 from timbre.ledger import Ledger
 from timbre.state import load_last_foto
 

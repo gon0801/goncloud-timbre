@@ -17,6 +17,7 @@ import unittest
 
 from timbre import CmdResult, NotifyResult, read_foto, run_tick
 from timbre.models import DaemonOffline, FotoOk
+from timbre.state import SilenceStore
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
 MACHINE = "mac.lan"
@@ -268,6 +269,28 @@ class TestTickIsolation(unittest.TestCase):
             unreadable = sorted(k for k in state_of(Path(td))["sent_keys"] if k.startswith("unreadable:"))
             self.assertEqual(unreadable, ["unreadable:mac.lan:beta:2026-11-29T12:00:00Z",
                                           "unreadable:mac.lan:beta:2026-11-29T12:14:00Z"])
+
+    def test_a_silenced_unreadable_project_keeps_its_key_in_the_event(self) -> None:
+        # P2: the fact still says which episode it is, even when the silence holds it.
+        world = World(base_sessions("alpha", "beta"))
+        world.fail("review", "ls", "beta-1", stderr="HTTP 403: Forbidden")
+        telegram = Telegram()
+        with tempfile.TemporaryDirectory() as td:
+            silence = SilenceStore.load(Path(td) / "silence.json")
+            silence.add("beta", "manual", NOW)
+            silence.save(Path(td) / "silence.json")
+            held = []
+            for minute in range(11):
+                report = tick(Path(td), world, telegram, NOW + timedelta(minutes=minute))
+                held += [
+                    a for a in report.actions
+                    if a["event"] == "suppressed_silenced" and a.get("kind") == "project_unreadable"
+                ]
+            self.assertEqual(telegram.texts, [])
+            self.assertEqual(
+                [(a["project_id"], a["fact_key"]) for a in held],
+                [("beta", "unreadable:mac.lan:beta:2026-11-29T12:00:00Z")],
+            )
 
     def test_a_second_project_in_an_already_reported_drift_still_sounds_unreadable(self) -> None:
         # P1-1: the drift of this template already sounded (for another project), so

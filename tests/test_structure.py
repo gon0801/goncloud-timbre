@@ -27,7 +27,6 @@ SIZE_LIMITS_ENFORCED = False
 MAX_LINES = 1000
 # Files above MAX_LINES when the list was written (2026-11-29), with their size then.
 SIZE_EXCEPTIONS: dict[str, int] = {
-    "timbre/dispatch.py": 2444,
     "timbre/lector.py": 1365,
     "tests/test_timbre.py": 7983,
     "tests/test_lector.py": 3178,
@@ -138,7 +137,7 @@ class TestAgentsMdCitations(unittest.TestCase):
             "## Rules and what enforces them",
             "| Rule | Enforced by |",
             "| --- | --- |",
-            "| one | `fact_client_message_id` in `timbre/dispatch.py`; `tests/test_guard.py` |",
+            "| one | `fact_client_message_id` in `timbre/tick.py`; `tests/test_guard.py` |",
             f"| two | `{ghost}` in `timbre/nowhere.py`; "
             "`tests/test_timbre.py::TestNoSuchClass`, `TestDispatchFlows::test_no_such_test`, "
             "`test_no_such_test_either`, `rules/worker.md`, `mode=ro`, `ao send` |",

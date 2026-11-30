@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from timbre.dispatch import fact_client_message_id
+from timbre.decide import fact_client_message_id
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = ROOT / "tests"
@@ -490,7 +490,7 @@ class TestOnlyProvenTextsAreDeclared(unittest.TestCase):
         self.assertIsNone(replay_diff.declared_difference(base, head))
 
 
-def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "dispatch.py") -> Path:
+def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "tick.py") -> Path:
     """A copy of this checkout's timbre/ with one edit: a head that regresses on purpose."""
     import shutil
 
@@ -511,14 +511,16 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
             code = replay_diff.main(["--base-tree", str(ROOT), "--head", str(head), *extra])
         return code, out.getvalue()
 
-    def test_the_lost_f2b_of_seed_17_is_an_undeclared_difference(self) -> None:
-        # Seed 17 had a full gh page at tick 4; the old tool called anything after it B7.
+    def test_the_lost_f2b_of_seed_169_is_an_undeclared_difference(self) -> None:
+        # Seed 169 has a PR whose CI finishes while its project waits for a provider:
+        # the frozen PR baseline keeps that edge for the tick the wait ends. Without the
+        # freeze the edge is consumed silently and the tick reports one fact more.
         with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "pr_frozen=view.pr_frozen | frozenset(blocked_pids),",
-                                 "pr_frozen=view.pr_frozen | frozenset(),")
-            code, output = self._diff(head, "--seed-list", "17")
+            head = _mutated_tree(Path(tmp), "pr_frozen=plan.view.pr_frozen | frozenset(plan.quota.blocked),",
+                                 "pr_frozen=plan.view.pr_frozen | frozenset(),")
+            code, output = self._diff(head, "--seed-list", "169")
         self.assertEqual(code, replay_diff.EXIT_DIFF)
-        self.assertIn("semilla 17: DISTINTA en el tick 13", output)
+        self.assertIn("semilla 169: DISTINTA en el tick 12", output)
         self.assertNotIn("esperada", output)
 
     def test_a_23_hex_cid_after_a_cut_migration_is_undeclared_in_every_seed(self) -> None:
@@ -562,6 +564,155 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
         code, output = outputs["doblada"]
         self.assertEqual(code, replay_diff.EXIT_DIFF, output)
         self.assertIn("2 semillas, 2 con diferencias no declaradas", output)
+
+
+class TestOnlyAProvenDryRunAfterWakeIsDeclared(unittest.TestCase):
+    """`dry_run_after_wake` accepts the §3.3 rehearsal difference and nothing else."""
+
+    QUIET = {"tick": 0, "at": "2026-12-04T13:03:00Z", "status": "ok", "hechos": 0}
+    TELEGRAM = "Timbre en m, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance."
+    SEND = ["sess-4", "c" * 24, "[TIMBRE] F7_turn_cut (proj-1): AO cortó el turno de sess-5"]
+
+    def _dry(self, **fields: object) -> dict:
+        tick = {
+            "tick": 1,
+            "at": "2026-12-04T13:04:00Z",
+            "dry_run": True,
+            "status": "ok",
+            "hechos": 2,
+            "telegrams": [self.TELEGRAM],
+            "state": {"streak": {"proj-1": 2}, "silence": {"proj-2": "manual"}},
+            "dry": {"escalations": ["proj-1"]},
+        }
+        tick.update(fields)
+        return tick
+
+    def _pair(self, base: dict | None = None, head: dict | None = None) -> tuple[list, list]:
+        return (
+            [self.QUIET, base if base is not None else self._dry()],
+            [self.QUIET, head if head is not None else self._dry(dry={"sends": [self.SEND]})],
+        )
+
+    WOKEN = {"project_id": "proj-1", "orch_id": "sess-4"}
+
+    def _evidence(
+        self, base: list[dict] | None = None, head: list[dict] | None = None
+    ) -> tuple[list, list]:
+        """The per-tick wake confirmations of the two runs, the differing tick included."""
+        base_wake = [self.WOKEN] if base is None else base
+        head_wake = base_wake if head is None else head
+        return ([[] , list(base_wake)], [[], list(head_wake)])
+
+    def test_the_rehearsal_that_now_sends_instead_of_escalating_is_accepted(self) -> None:
+        base, head = self._pair()
+        self.assertEqual(
+            replay_diff.declared_difference(base, head, self._evidence()), "dry_run_after_wake"
+        )
+
+    def test_the_base_own_announcements_are_kept_in_order(self) -> None:
+        old = ["sess-1", "d" * 24, "[TIMBRE] F7_turn_cut (proj-9): AO cortó el turno de sess-7"]
+        base, head = self._pair(base=self._dry(dry={"sends": [old], "escalations": ["proj-1"]}),
+                                head=self._dry(dry={"sends": [old, self.SEND]}))
+        self.assertEqual(
+            replay_diff.declared_difference(base, head, self._evidence()), "dry_run_after_wake"
+        )
+
+    def test_the_claim_needs_the_confirmed_wake_of_that_tick(self) -> None:
+        base, head = self._pair()
+        self.assertIsNone(
+            replay_diff.declared_difference(base, head),
+            "sin evidencia no se declara nada",
+        )
+        self.assertIsNone(
+            replay_diff.declared_difference(base, head, self._evidence(base=[], head=[])),
+            "un tick sin despertar confirmado no explica la escalada que faltó",
+        )
+        self.assertIsNone(
+            replay_diff.declared_difference(base, head, self._evidence(head=[])),
+            "la base confirmó el despertar y la cabeza no",
+        )
+
+    def test_a_replacement_sent_somewhere_else_is_not_this(self) -> None:
+        elsewhere = ["sess-9", "c" * 24, self.SEND[2]]
+        base, head = self._pair(head=self._dry(dry={"sends": [elsewhere]}))
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+    def test_a_difference_in_a_real_tick_is_never_this(self) -> None:
+        real = self._dry()
+        real.pop("dry_run")
+        head = self._dry()
+        head.pop("dry_run")
+        head["dry"] = {"sends": [self.SEND]}
+        base, head_trace = self._pair(base=real, head=head)
+        self.assertIsNone(replay_diff.declared_difference(base, head_trace, self._evidence()))
+
+    def test_a_send_for_a_project_that_did_not_escalate_is_not_this(self) -> None:
+        other = ["sess-4", "e" * 24, "[TIMBRE] F7_turn_cut (proj-2): AO cortó el turno de sess-5"]
+        base, head = self._pair(head=self._dry(dry={"sends": [other]}))
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+    def test_a_duplicate_replacement_is_not_this(self) -> None:
+        base, head = self._pair(head=self._dry(dry={"sends": [self.SEND, self.SEND]}))
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+    def test_one_replacement_per_escalation_is_required(self) -> None:
+        two = ["sess-4", "f" * 24, "[TIMBRE] F7_turn_cut (proj-1): AO cortó el turno de sess-5"]
+        base, head = self._pair(
+            base=self._dry(dry={"escalations": ["proj-1", "proj-1"]}),
+            head=self._dry(dry={"sends": [self.SEND]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+        base, head = self._pair(
+            base=self._dry(dry={"escalations": ["proj-1", "proj-1"]}),
+            head=self._dry(dry={"sends": [self.SEND, two]}),
+        )
+        self.assertEqual(
+            replay_diff.declared_difference(base, head, self._evidence()), "dry_run_after_wake"
+        )
+
+    def test_an_escalation_without_a_replacement_is_not_this(self) -> None:
+        # Two projects escalated, one replacement: the missing one is not explained.
+        base, head = self._pair(
+            base=self._dry(dry={"escalations": ["proj-1", "proj-2"]}),
+            head=self._dry(dry={"sends": [self.SEND]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+    def test_a_difference_in_the_telegrams_is_not_this(self) -> None:
+        base, head = self._pair(
+            head=self._dry(dry={"sends": [self.SEND]}, telegrams=[self.TELEGRAM, self.TELEGRAM])
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+    def test_a_base_without_an_escalation_is_not_this(self) -> None:
+        base, head = self._pair(base=self._dry(dry={"sends": []}))
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+    def test_a_head_that_still_escalates_is_not_this(self) -> None:
+        base, head = self._pair(
+            head=self._dry(dry={"sends": [self.SEND], "escalations": ["proj-1"]})
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+    def test_a_second_differing_tick_is_not_this(self) -> None:
+        base, head = self._pair()
+        base.append({"tick": 2, "at": "2026-12-04T13:05:00Z", "status": "ok", "hechos": 1})
+        head.append({"tick": 2, "at": "2026-12-04T13:05:00Z", "status": "ok", "hechos": 2})
+        evidence = ([[], [self.WOKEN], []], [[], [self.WOKEN], []])
+        self.assertIsNone(replay_diff.declared_difference(base, head, evidence))
+
+    def test_a_lost_announcement_of_the_base_is_not_this(self) -> None:
+        old = ["sess-1", "d" * 24, "[TIMBRE] F7_turn_cut (proj-9): AO cortó el turno de sess-7"]
+        base, head = self._pair(base=self._dry(dry={"sends": [old]}))
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+    def test_a_send_added_to_a_real_send_list_is_not_this(self) -> None:
+        base, head = self._pair(head=self._dry(sends=[self.SEND], dry={"sends": [self.SEND]}))
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+    def test_a_real_tick_that_gained_a_send_is_not_this(self) -> None:
+        base, head = self._pair(head=self._dry(dry={"sends": [self.SEND]}, status="busy"))
+        self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
 
 
 if __name__ == "__main__":
