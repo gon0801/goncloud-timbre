@@ -115,6 +115,22 @@ def unreadable(machine: str, project_id: str, since: datetime) -> str:
     return f"unreadable:{machine}:{project_id}:{format_utc_timestamp(since)}"
 
 
+def parse_f1(fact_key: str) -> tuple[str, str, str] | None:
+    """`(project_id, session_id, idle_at)` of an F1 key, or None if it is not one."""
+    parts = fact_key.split(":", 3)
+    if len(parts) != 4 or parts[0] != "f1":
+        return None
+    return parts[1], parts[2], parts[3]
+
+
+def parse_f9(fact_key: str) -> tuple[str, str] | None:
+    """`(project_id, session_id)` of an F9 key, or None if it is not one."""
+    parts = fact_key.split(":", 2)
+    if len(parts) != 3 or parts[0] != "f9":
+        return None
+    return parts[1], parts[2]
+
+
 def client_message_id(notice_key: str) -> str:
     """The deterministic 24-hex idempotency key `ao send` gets for a notice."""
     return hashlib.sha256(notice_key.encode("utf-8")).hexdigest()[:24]

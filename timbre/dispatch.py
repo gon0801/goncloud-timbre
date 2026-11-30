@@ -13,7 +13,7 @@ import socket
 from typing import Any, Literal
 
 from timbre import keys as timbre_keys
-from timbre.detector import detect_with_held
+from timbre.detector import detect
 from timbre.guard import (
     _REMOTE_TG_SCRIPT,
     CmdResult,
@@ -23,7 +23,13 @@ from timbre.guard import (
     execute_guarded,
     run_guarded,
 )
-from timbre.ledger import Ledger, QueuedAlert, WakeCheck
+from timbre.ledger import (
+    F1Anchor,
+    Ledger,
+    QueuedAlert,
+    WakeCheck,
+    resolve_anchors,
+)
 from timbre.lector import (
     read_foto,
     resolve_ao_binary,
@@ -40,7 +46,6 @@ from timbre.models import (
     FotoOk,
     GapScope,
     Hecho,
-    PrSnapshot,
     ReadGap,
     SessionSnapshot,
     TurnSnapshot,
@@ -68,8 +73,6 @@ from timbre.state import (
     StateCorruptionError,
     append_jsonl,
     atomic_write_json,
-    load_last_foto,
-    save_last_foto,
 )
 from timbre.source import code_commit
 
@@ -1033,102 +1036,6 @@ def _finalize_quota_backs(
         )
 
 
-def _merge_last_foto(
-    prev_foto: Foto | None,
-    curr_foto: Foto,
-    *,
-    only_projects: frozenset[str] | None,
-    deferred_ci_prs: set[tuple[str, int]],
-    failed_gh_repos: set[str],
-    paused_project_ids: frozenset[str] = frozenset(),
-    unannounced_worker_ids: frozenset[str] = frozenset(),
-) -> Foto:
-    if prev_foto is None:
-        return curr_foto
-
-    project_repo_lower: dict[str, str] = {
-        p.id: p.github_repo.lower()
-        for p in (*prev_foto.projects, *curr_foto.projects)
-        if p.github_repo
-    }
-    failed_project_ids: set[str] = {
-        pid
-        for pid, repo_lower in project_repo_lower.items()
-        if repo_lower in failed_gh_repos
-    }
-
-    def keep_prev_for_project(pid: str) -> bool:
-        if only_projects is not None and pid not in only_projects:
-            return True
-        if pid in paused_project_ids:
-            return True
-        return pid in failed_project_ids
-
-    # A known session stays known while its project cannot be read: a gap may name it,
-    # or its id may be the unreadable part, so the project's gap alone must keep it.
-    current_ids = {s.id for s in curr_foto.sessions}
-    unread_projects = curr_foto.unread_projects()
-    unread_known = {
-        s.id
-        for s in prev_foto.sessions
-        if s.id not in current_ids
-        and (s.id in curr_foto.unreadable_session_ids() or s.project_id in unread_projects)
-    }
-
-    prev_prs_by_key: dict[tuple[str, int], PrSnapshot] = {
-        (pr.project_id, pr.number): pr for pr in prev_foto.open_prs
-    }
-
-    merged_prs: list[PrSnapshot] = []
-    seen_keys: set[tuple[str, int]] = set()
-
-    for pr in prev_foto.open_prs:
-        if keep_prev_for_project(pr.project_id):
-            key = (pr.project_id, pr.number)
-            if key not in seen_keys:
-                merged_prs.append(pr)
-                seen_keys.add(key)
-
-    for pr in curr_foto.open_prs:
-        if keep_prev_for_project(pr.project_id):
-            continue
-        key = (pr.project_id, pr.number)
-        if key in seen_keys:
-            continue
-        if key in deferred_ci_prs and key in prev_prs_by_key:
-            # Keep the pending -> done edge alive on the head that exists now, so a
-            # head pushed while the notice waited is discarded instead of reported.
-            merged_prs.append(replace(pr, ci_state=prev_prs_by_key[key].ci_state))
-        else:
-            merged_prs.append(pr)
-        seen_keys.add(key)
-
-    return Foto(
-        schema_version=curr_foto.schema_version,
-        machine=curr_foto.machine,
-        ao_version=curr_foto.ao_version,
-        captured_at=curr_foto.captured_at,
-        projects=curr_foto.projects,
-        # A new worker whose F9 notice has not gone out stays out of the Foto, so
-        # the next tick still sees it as new instead of losing the notice. A known
-        # session whose item could not be read this tick stays known, so reading it
-        # again is not a new worker.
-        sessions=tuple(
-            session
-            for session in curr_foto.sessions
-            if session.id not in unannounced_worker_ids
-        )
-        + tuple(session for session in prev_foto.sessions if session.id in unread_known),
-        reviews=curr_foto.reviews,
-        open_prs=tuple(merged_prs),
-        gh_errors=curr_foto.gh_errors,
-        failed_gh_repos=curr_foto.failed_gh_repos,
-        pending_reports=curr_foto.pending_reports,
-        reports_error=curr_foto.reports_error,
-        gaps=curr_foto.gaps,
-    )
-
-
 def _retry_pending_david_alerts(
     *,
     state: Ledger,
@@ -1229,253 +1136,48 @@ def _retry_pending_david_alerts(
     return changed
 
 
-def _idle_spell_for(
+def _spoken_for_keys(
     notice: Notice,
     sessions_by_id: Mapping[str, SessionSnapshot],
-) -> dict[str, str]:
-    """Return the idle spell each cut in this notice speaks for, at send time."""
-    spell: dict[str, str] = {}
+) -> tuple[str, ...]:
+    """The F1 keys a cut in this notice speaks for, at send time."""
+    spoken: list[str] = []
     for hecho in notice.facts:
         if hecho.kind != "F7_turn_cut" or not hecho.session_id:
             continue
         session = sessions_by_id.get(hecho.session_id)
         if session is not None:
-            spell[hecho.session_id] = format_utc_timestamp(session.last_activity_at)
-    return spell
+            spoken.append(
+                timbre_keys.f1(
+                    hecho.project_id,
+                    hecho.session_id,
+                    format_utc_timestamp(session.last_activity_at),
+                )
+            )
+    return tuple(spoken)
 
 
-def _f1_baseline_for(
+def _anchors_for(
     notice: Notice,
     sessions_by_id: Mapping[str, SessionSnapshot],
     orch: SessionSnapshot,
-) -> dict[str, dict[str, str]]:
-    """Return, per F9 key, the idle spell it found and the coordinator before the wake."""
-    baseline: dict[str, dict[str, str]] = {}
+    at: datetime,
+) -> dict[str, F1Anchor]:
+    """The F1 anchor of each F9 in this notice: the idle spell it found and the coordinator."""
+    anchors: dict[str, F1Anchor] = {}
     for hecho in notice.facts:
         if hecho.kind != "F9_worker_new" or not hecho.session_id:
             continue
         worker = sessions_by_id.get(hecho.session_id)
         if worker is not None and worker.activity == "idle":
-            baseline[hecho.fact_key] = {
-                "idle_at": format_utc_timestamp(worker.last_activity_at),
-                "orch_last_at": format_utc_timestamp(orch.last_activity_at),
-            }
-    return baseline
-
-
-def _f1_baselines(
-    state: Ledger,
-    sessions: Sequence[SessionSnapshot],
-) -> dict[str, datetime]:
-    """Measure F1 from before the F9 wake while the wake is all that moved the coordinator.
-
-    The wake moves the coordinator past a worker that was already idle, which would
-    end that spell's F1 episode before it ever sounded. The baseline holds only for
-    the coordinator that heard the F9, and only until it begins a turn other than
-    the first one after the notice; that wake turn is pinned in the F9 record.
-    """
-    baselines: dict[str, datetime] = {}
-    marks = state.marks
-    for session in sessions:
-        if session.role != "worker":
-            continue
-        key = timbre_keys.f9(session.project_id, session.id)
-        mark = marks.get(key)
-        found = marks.f1_baseline(key)
-        if mark is None or mark.status != "sent" or not isinstance(found, dict):
-            continue
-        if found.get("idle_at") != format_utc_timestamp(session.last_activity_at):
-            continue
-        orch = _find_live_orchestrator(sessions, session.project_id)
-        if orch is not None and orch.id != mark.orch_id:
-            marks.drop_f1_baseline(key)
-        if orch is None or orch.id != mark.orch_id:
-            continue
-        try:
-            sent_at = parse_utc_timestamp(str(mark.updated_at))
-            orch_last_at = parse_utc_timestamp(str(found.get("orch_last_at")))
-        except ValueError:
-            continue
-        turns_after = sorted(
-            {
-                (turn.started_at, turn.id)
-                for turn in (
-                    orch.last_turn,
-                    orch.open_turn,
-                    *orch.completed_turns,
-                    *orch.failed_turns,
-                )
-                if turn is not None and turn.started_at >= sent_at
-            }
-        )
-        if turns_after and "wake_turn_id" not in found:
-            marks.pin_wake_turn(key, turns_after[0][1])
-        if any(turn_id != found.get("wake_turn_id") for _, turn_id in turns_after):
-            marks.drop_f1_baseline(key)
-            continue
-        baselines[session.id] = orch_last_at
-    return baselines
-
-
-def _unannounced_workers(
-    prev_foto: Foto | None,
-    curr_foto: Foto,
-    state: Ledger,
-) -> frozenset[str]:
-    """Live workers new since the previous Foto whose F9 has not gone out.
-
-    Whatever held the notice back (a busy or missing coordinator, a quota wait, a
-    failed send), the worker stays new until it is announced or it ends.
-    """
-    if prev_foto is None:
-        return frozenset()
-    known = {session.id for session in prev_foto.sessions}
-    return frozenset(
-        session.id
-        for session in curr_foto.sessions
-        if session.role == "worker"
-        and not session.is_terminated
-        and session.id not in known
-        and not state.marks.delivered(timbre_keys.f9(session.project_id, session.id))
-    )
-
-
-def _is_covered_idle(state: Ledger, hecho: Hecho) -> bool:
-    """Return True when a delivered cut already spoke for this idle spell."""
-    if hecho.kind != "F1_worker_idle" or not hecho.session_id:
-        return False
-    covered = state.covered_spell(hecho.session_id)
-    if not covered:
-        return False
-    return hecho.fact_key == timbre_keys.f1(hecho.project_id, hecho.session_id, covered)
-
-
-def _remember_cuts(
-    hechos: Sequence[Hecho],
-    *,
-    state: Ledger,
-    sessions: Sequence[SessionSnapshot],
-    captured_at: datetime,
-    config: TickConfig,
-    only_projects: frozenset[str] | None,
-    record_event: Callable[[dict[str, Any]], None],
-) -> tuple[Hecho, ...]:
-    """Keep a cut alive until it is delivered, even if AO's window scrolls past it.
-
-    A cut seen while the coordinator is busy is deferred, and by the next tick the
-    transcript window may already omit that turn. The fact is remembered by key and
-    re-emitted until it is sent or it is no longer recent.
-    """
-    captured_str = format_utc_timestamp(captured_at)
-    seen_keys: set[str] = set()
-    for hecho in hechos:
-        if hecho.kind != "F7_turn_cut":
-            continue
-        seen_keys.add(hecho.fact_key)
-        if state.pending_cut(hecho.fact_key) is not None:
-            continue
-        state.remember_cut(
-            hecho.fact_key,
-            {
-                "project_id": hecho.project_id,
-                "orchestrator_id": hecho.orchestrator_id,
-                "session_id": hecho.session_id,
-                "summary": hecho.summary,
-                "detected_at": format_utc_timestamp(hecho.detected_at),
-                "cut_at": format_utc_timestamp(
-                    hecho.event_at if hecho.event_at is not None else hecho.detected_at
-                ),
-            },
-        )
-        record_event(
-            {
-                "ts": captured_str,
-                "event": "cut_pending",
-                "project_id": hecho.project_id,
-                "kind": hecho.kind,
-                "fact_key": hecho.fact_key,
-            }
-        )
-
-    replayed: list[Hecho] = []
-    for key, entry in state.cuts_items():
-        if state.marks.delivered(key):
-            state.drop_cut(key)
-            continue
-        if key in seen_keys:
-            continue
-        pid = entry.get("project_id")
-        summary = entry.get("summary")
-        observed_raw = entry.get("detected_at")
-        if not isinstance(pid, str) or not isinstance(summary, str):
-            state.drop_cut(key)
-            continue
-        cut_raw = entry.get("cut_at", observed_raw)
-        try:
-            cut_at = parse_utc_timestamp(str(cut_raw))
-        except ValueError:
-            state.drop_cut(key)
-            continue
-        if (captured_at - cut_at).total_seconds() > config.cut_fresh_seconds:
-            state.drop_cut(key)
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "cut_expired",
-                    "project_id": pid,
-                    "fact_key": key,
-                }
+            anchors[hecho.fact_key] = F1Anchor(
+                project_id=hecho.project_id,
+                idle_at=format_utc_timestamp(worker.last_activity_at),
+                orch_last_at=format_utc_timestamp(orch.last_activity_at),
+                orch_id=orch.id,
+                sent_at=at,
             )
-            continue
-        if only_projects is not None and pid not in only_projects:
-            continue
-        live_orch = _find_live_orchestrator(sessions, pid)
-        if live_orch is None:
-            # Nobody to wake right now; the memo waits for the next tick.
-            continue
-        session_id = entry.get("session_id")
-        replayed.append(
-            Hecho(
-                kind="F7_turn_cut",
-                project_id=pid,
-                target="orchestrator",
-                orchestrator_id=live_orch.id,
-                fact_key=key,
-                detected_at=captured_at,
-                summary=summary,
-                session_id=session_id if isinstance(session_id, str) else None,
-            )
-        )
-    if not replayed:
-        return tuple(hechos)
-
-    # A replayed cut already explains the session, so its F1 would be a second send
-    # for the same stop.
-    cut_sessions = {hecho.session_id for hecho in replayed if hecho.session_id}
-    kept: list[Hecho] = []
-    for hecho in hechos:
-        if hecho.kind == "F1_worker_idle" and hecho.session_id in cut_sessions:
-            # The cut is this episode's notice. Its key is covered only when the cut
-            # is actually delivered (see _cover_idle_spell), so a cut that never
-            # arrives cannot swallow the F1 as well.
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "f1_replaced_by_cut",
-                    "project_id": hecho.project_id,
-                    "fact_key": hecho.fact_key,
-                }
-            )
-            continue
-        kept.append(hecho)
-    record_event(
-        {
-            "ts": captured_str,
-            "event": "cut_replayed",
-            "fact_keys": [hecho.fact_key for hecho in replayed],
-        }
-    )
-    return tuple([*kept, *replayed])
+    return anchors
 
 
 _GAP_REASONS: dict[str, str] = {
@@ -1665,6 +1367,62 @@ def _alert_unreadable_projects(
         record_event(event)
 
 
+def _alert_remigrated_v1(
+    *,
+    state: Ledger,
+    state_dir: Path,
+    notifier: Notifier,
+    machine: str,
+    now_dt: datetime,
+    config: TickConfig,
+    record_event: Callable[[dict[str, Any]], None],
+) -> None:
+    """Sound once per file fingerprint when a v1 state comes back after a migration.
+
+    The tell is a `respaldos/last_foto.v1.*.json`: only a complete migration writes
+    one. A cut between the v1 copy and the v2 write leaves no such file, so it never
+    earns a false alert (plan §17 note 3).
+    """
+    fingerprint = state.remigrated_fingerprint or ""
+    marker_path = state_dir / ".remigrated_v1_notified.json"
+    friendly = _friendly_machine_name(machine)
+    text = (
+        f"Timbre en {friendly}.\n"
+        "El estado interno volvió a la versión 1 después de haberse migrado, así que "
+        "Timbre lo migrará otra vez.\n"
+        "Qué significa: algún clon o proceso viejo escribió en esa carpeta; no se "
+        "repetirán los avisos que ya se entregaron.\n"
+        "Si no lo hiciste tú, revisa qué versión de Timbre corre en esa máquina."
+    )
+    notified = False
+    deduped = False
+    if not config.dry_run:
+        if _read_corruption_marker(marker_path) == fingerprint:
+            deduped = True
+        else:
+            res = notifier(text)
+            notified = res.ok
+            if notified:
+                atomic_write_json(
+                    marker_path,
+                    {
+                        "fingerprint": fingerprint,
+                        "path": str(state_dir / "state.json"),
+                        "notified_at": format_utc_timestamp(now_dt),
+                    },
+                )
+    record_event(
+        {
+            "ts": format_utc_timestamp(now_dt),
+            "event": "remigrated_v1",
+            "machine": machine,
+            "fingerprint": fingerprint,
+            "notified": notified,
+            "deduped": deduped,
+        }
+    )
+
+
 def run_tick(
     *,
     state_dir: Path,
@@ -1687,7 +1445,6 @@ def run_tick(
     lock_path = state_dir / "timbre.lock"
     state_path = state_dir / "state.json"
     silence_path = state_dir / "silence.json"
-    last_foto_path = state_dir / "last_foto.json"
     repo_cache_path = state_dir / "repo_cache.json"
     events_path = state_dir / "events.jsonl"
 
@@ -1771,16 +1528,17 @@ def run_tick(
             except OSError:
                 pass
 
-        if state.source_version > 1:
-            record_event(
-                {
-                    "ts": format_utc_timestamp(now_dt),
-                    "event": "state_version_ahead",
-                    "version": state.source_version,
-                }
+        state.event_sink = record_event
+        if state.remigrated_v1:
+            _alert_remigrated_v1(
+                state=state,
+                state_dir=state_dir,
+                notifier=active_notifier,
+                machine=resolved_machine,
+                now_dt=now_dt,
+                config=config,
+                record_event=record_event,
             )
-
-        prev_foto = load_last_foto(last_foto_path)
 
         # 1. Retry David alerts that do not depend on the current quota state.
         _retry_pending_david_alerts(
@@ -2051,29 +1809,34 @@ def run_tick(
                     }
                 )
 
-        # 5. Run pure detector and apply project filter
-        detection = detect_with_held(
-            prev_foto,
+        # 5. Run pure detector on the real Foto and the edge baseline
+        all_project_ids = {project.id for project in curr_foto.projects} | {
+            session.project_id for session in curr_foto.sessions
+        }
+        processed = frozenset(
+            pid
+            for pid in all_project_ids
+            if config.only_projects is None or pid in config.only_projects
+        )
+        f1_baselines, surviving_anchors = resolve_anchors(
+            state.f1_anchors, curr_foto, state.marks
+        )
+        state.f1_anchors = surviving_anchors
+        detection = detect(
             curr_foto,
+            baseline=state.baseline,
+            projects=processed,
+            f1_anchors=f1_baselines,
             config=DetectorConfig(
                 worker_idle_seconds=config.idle_seconds,
                 worker_stall_seconds=config.stall_seconds,
                 cut_turn_fresh_seconds=config.cut_fresh_seconds,
             ),
-            f1_baselines=_f1_baselines(state, curr_foto.sessions),
         )
+        state.baseline, cut_events = state.baseline.remember_cuts(detection.hechos)
+        for cut_event in cut_events:
+            record_event(cut_event)
         hechos = detection.hechos
-        if config.only_projects is not None:
-            hechos = tuple(h for h in hechos if h.project_id in config.only_projects)
-        hechos = _remember_cuts(
-            hechos,
-            state=state,
-            sessions=curr_foto.sessions,
-            captured_at=captured_at,
-            config=config,
-            only_projects=config.only_projects,
-            record_event=record_event,
-        )
         if blocked_pids:
             kept: list[Hecho] = []
             for hecho in hechos:
@@ -2092,11 +1855,7 @@ def run_tick(
             hechos = tuple(kept)
         hechos = hechos + tuple(quota_back)
 
-        deferred_ci_prs: set[tuple[str, int]] = {
-            pr
-            for pr in detection.held_ci_prs
-            if config.only_projects is None or pr[0] in config.only_projects
-        }
+        deferred_ci_prs: set[tuple[str, int]] = set(detection.held_ci)
         nonstandard_pids = {
             session.project_id
             for session in curr_foto.sessions
@@ -2153,20 +1912,10 @@ def run_tick(
                     }
                 )
                 continue
-            if _is_covered_idle(state, hecho):
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "f1_covered_by_cut",
-                        "project_id": hecho.project_id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
-                    }
-                )
+            if state.marks.delivered(hecho.fact_key):
+                # Already sent, or the F1 this cut already spoke for when it was sent.
                 continue
             prior = state.marks.get(hecho.fact_key)
-            if prior is not None and prior.status == "sent":
-                continue
             if prior is not None and prior.status == "pending_send":
                 recovery_cids[hecho.fact_key] = (
                     prior.client_message_id or fact_client_message_id(hecho.fact_key)
@@ -2330,13 +2079,12 @@ def run_tick(
                     )
                     continue
 
-                recorded = state.marks.covered_spell(keys[0])
                 res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
                 if res.returncode == 0:
                     state.marks.confirm(
                         covered, cid=cid, orch_id=orch.id, at=captured_at
                     )
-                    state.cover_spells(recorded)
+                    state.absorb_anchors(covered, at=captured_at)
                     counts = (
                         notice.counts_toward_streak
                         and pid not in streak_incremented_this_tick
@@ -2464,23 +2212,23 @@ def run_tick(
                 continue
 
             # Write-ahead pending_send before invoking `ao send`
-            spell = _idle_spell_for(notice, sessions_by_id)
-            baseline = _f1_baseline_for(notice, sessions_by_id, orch)
+            spoken_for = _spoken_for_keys(notice, sessions_by_id)
+            anchors = _anchors_for(notice, sessions_by_id, orch, captured_at)
             state.marks.begin(
                 keys,
                 cid=cid,
                 orch_id=orch.id,
                 at=captured_at,
                 covered=keys,
-                covered_idle=spell,
-                baselines=baseline,
+                spoken_for=spoken_for,
+                anchors=anchors,
             )
             state.save(state_path)
 
             res = run_guarded(runner, argv, AO_SEND_TIMEOUT_SECONDS, scope="send")
             if res.returncode == 0:
                 state.marks.confirm(keys, cid=cid, orch_id=orch.id, at=captured_at)
-                state.cover_spells(spell)
+                state.absorb_anchors(keys, at=captured_at)
                 counts = (
                     notice.counts_toward_streak
                     and pid not in streak_incremented_this_tick
@@ -2527,16 +2275,28 @@ def run_tick(
                 captured_str,
                 only_projects=config.only_projects,
             )
-            merged_foto = _merge_last_foto(
-                prev_foto,
-                curr_foto,
-                only_projects=config.only_projects,
-                deferred_ci_prs=deferred_ci_prs,
-                failed_gh_repos={repo.lower() for repo in curr_foto.failed_gh_repos},
-                paused_project_ids=frozenset(blocked_pids),
-                unannounced_worker_ids=_unannounced_workers(prev_foto, curr_foto, state),
+            failed_repos = {repo.lower() for repo in curr_foto.failed_gh_repos}
+            failed_project_ids = {
+                project.id
+                for project in curr_foto.projects
+                if project.github_repo and project.github_repo.lower() in failed_repos
+            }
+            pr_frozen = (
+                frozenset(blocked_pids)
+                | failed_project_ids
+                | curr_foto.unread_projects()
             )
-            save_last_foto(last_foto_path, merged_foto)
+            state.baseline, baseline_events = state.baseline.advance(
+                curr_foto,
+                processed=processed,
+                pr_frozen=pr_frozen,
+                kept_ci=frozenset(deferred_ci_prs),
+                delivered=state.marks.delivered,
+                cut_fresh_seconds=config.cut_fresh_seconds,
+                now=captured_at,
+            )
+            for baseline_event in baseline_events:
+                record_event(baseline_event)
             state.save(state_path)
 
         return TickReport(
