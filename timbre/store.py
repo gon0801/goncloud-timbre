@@ -121,11 +121,14 @@ class OsLock:
         # Anything that fails to open is a visible error, not a silent `busy`.
         fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR, 0o644)
         try:
-            self._make_one_byte(fd)
+            # Take the lock first: on Windows a byte-range lock already held by
+            # another handle blocks a write to that byte, so initialising the
+            # file before locking would turn a contender's `busy` into an error.
             if not self._take(fd):
                 os.close(fd)
                 self.acquired = False
                 return False
+            self._keep_a_byte(fd)
         except BaseException:
             try:
                 os.close(fd)
@@ -137,9 +140,11 @@ class OsLock:
         return True
 
     @staticmethod
-    def _make_one_byte(fd: int) -> None:
-        # `msvcrt.locking` locks a byte at the current position, so Windows needs a
-        # byte to lock and the position at zero on both lock and unlock.
+    def _keep_a_byte(fd: int) -> None:
+        # Only called while this descriptor holds byte zero, so the write cannot
+        # race another contender. The lock itself already covers the empty file:
+        # Windows allows locking a range beyond end-of-file.
+        os.lseek(fd, 0, os.SEEK_SET)
         if os.fstat(fd).st_size == 0:
             os.write(fd, b"\0")
         os.lseek(fd, 0, os.SEEK_SET)

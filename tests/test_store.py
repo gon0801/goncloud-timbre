@@ -192,3 +192,36 @@ class TestOsLock(unittest.TestCase):
                     runner=AoWorld(),
                     ao_bin="ao",
                 )
+
+    @unittest.skipUnless(sys.platform.startswith("win"), "msvcrt byte-range locks")
+    def test_an_empty_lock_file_held_elsewhere_is_busy_not_an_error(self) -> None:
+        # First Windows contender: holds byte zero of a still-empty file, exactly
+        # the state after locking a fresh file. A contender that initialises the
+        # file before locking would now fail on the write instead of saying busy.
+        import msvcrt
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            lock_path = state_dir / LOCK_NAME
+            lock_path.write_bytes(b"")
+
+            holder = os.open(str(lock_path), os.O_RDWR)
+            try:
+                os.lseek(holder, 0, os.SEEK_SET)
+                msvcrt.locking(holder, msvcrt.LK_NBLCK, 1)
+
+                contender = store.OsLock(lock_path)
+                self.assertFalse(contender.acquire())
+                self.assertEqual(os.fstat(holder).st_size, 0)
+
+                out = io.StringIO()
+                code = main(
+                    ["silence", "add", "proj-x", "--state-dir", td, "--json"],
+                    stdout=out,
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(out.getvalue())["status"], "busy")
+            finally:
+                os.lseek(holder, 0, os.SEEK_SET)
+                msvcrt.locking(holder, msvcrt.LK_UNLCK, 1)
+                os.close(holder)
