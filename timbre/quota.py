@@ -1,4 +1,4 @@
-"""Provider stops: one classifier, the quota state machine, and the text it promises.
+"""Provider stops: one classifier and the quota state machine.
 
 A turn can fail because a paid provider ran out of quota, which returns at an hour
 the error prints, or because it ran out of balance, which returns only when
@@ -6,7 +6,8 @@ someone tops the account up. Both can arrive flagged `provider.quota`, so the ki
 comes from the error text and from nowhere else.
 
 The kind is what the notice may promise: an hour (quota), no hour (balance), or
-that Timbre does not know (anything unrecognised).
+that Timbre does not know (anything unrecognised). What that notice prints lives in
+`timbre.texts`.
 
 `step` and `after_probes` are the whole machine and they are pure: they read a
 `QuotaBook` and a `Foto`, never mutate either, never send and never read AO. A

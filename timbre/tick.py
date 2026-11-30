@@ -50,7 +50,7 @@ from timbre.models import (
     format_utc_timestamp,
 )
 from timbre.quota import after_probes
-from timbre.texts import contract_text, state_corruption_text
+from timbre.texts import stopped_contract_text, state_corruption_text
 from timbre.source import code_commit
 from timbre.store import (
     OsLock,
@@ -304,13 +304,11 @@ class TickEnv:
     def _contract_error(self, outcome: CliContractError) -> None:
         """A global command broke its contract: one alert per machine, version and template."""
         drift_key = timbre_keys.drift(self.machine, outcome.ao_version, outcome.command)
-        text = contract_text(
+        text = stopped_contract_text(
             machine=self.machine,
             ao_version=outcome.ao_version,
             project_id=outcome.project_id,
             session_id=outcome.session_id,
-            stopped=True,
-            follow_up="Significa que ese ciclo no pudo revisar el estado; los demás ciclos siguen.",
         )
         alert = DavidAlert(
             fact_key=drift_key, text=text, kind="cli_contract_error"

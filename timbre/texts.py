@@ -141,6 +141,24 @@ def gap_contract_text(gap: ReadGap, machine: str, ao_version: str) -> str:
     )
 
 
+def stopped_contract_text(
+    *,
+    machine: str,
+    ao_version: str,
+    project_id: str | None,
+    session_id: str | None,
+) -> str:
+    """The «Contrato roto…» of a global read that stopped this cycle."""
+    return contract_text(
+        machine=machine,
+        ao_version=ao_version,
+        project_id=project_id,
+        session_id=session_id,
+        stopped=True,
+        follow_up="Significa que ese ciclo no pudo revisar el estado; los demás ciclos siguen.",
+    )
+
+
 def unreadable_text(project_id: str, gap: ReadGap, since: datetime, machine: str) -> str:
     friendly = friendly_machine_name(machine)
     session = f" Sesión: {gap.session_id}." if gap.session_id else ""

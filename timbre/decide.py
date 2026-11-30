@@ -751,6 +751,56 @@ def _wake_events(
     return tuple(planned)
 
 
+def _retention_outputs(
+    retention: Retention, ledger: Ledger, foto: Foto
+) -> tuple[tuple[tuple[tuple[str, int], HoldReason], ...], tuple[PlannedNotice | DavidAlert, ...]]:
+    """The CI edges a hold keeps and the notices this tick sends."""
+    ci_holds = tuple(
+        (edge, item.reason) for item in retention.held
+        if (edge := ci_edge(item.hecho)) is not None and ci_kept_by(item.reason, [edge])
+    )
+    sessions_by_id = {session.id: session for session in foto.sessions}
+    recovery_cids: dict[str, str] = {}
+    for hecho in retention.kept:
+        prior = ledger.marks.get(hecho.fact_key)
+        if prior is not None and prior.status == "pending_send":
+            cid = prior.client_message_id or fact_client_message_id(hecho.fact_key)
+            recovery_cids[hecho.fact_key] = cid
+
+    notices: list[PlannedNotice | DavidAlert] = []
+    for notice, recovery_cid in plan_notices(retention.kept, recovery_cids):
+        if notice.target == "david":
+            notices.append(
+                DavidAlert(
+                    fact_key=notice.fact_key,
+                    text=david_hecho_message(notice.lead, foto.machine),
+                    kind=notice.kind_label,
+                    project_id=notice.project_id,
+                )
+            )
+            continue
+        keys = tuple(hecho.fact_key for hecho in notice.facts)
+        keys += tuple(
+            key for hecho in notice.facts if KINDS[hecho.kind].covers_reports
+            for key in retention.covered_f8.get(hecho.session_id or "", ())
+        )
+        orch = sessions_by_id.get(notice.orchestrator_id or "")
+        notices.append(
+            PlannedNotice(
+                notice=notice,
+                recovery_cid=recovery_cid,
+                keys=keys,
+                spoken_for=_spoken_for_keys(notice, sessions_by_id),
+                anchors=(
+                    _anchors_for(notice, sessions_by_id, orch, foto.captured_at)
+                    if orch is not None
+                    else {}
+                ),
+            )
+        )
+    return ci_holds, tuple(notices)
+
+
 def decide(
     foto: Foto,
     ledger: Ledger,
@@ -810,54 +860,7 @@ def decide(
         quota_back=quota.probes,
     )
 
-    ci_holds: list[tuple[tuple[str, int], HoldReason]] = []
-    for item in retention.held:
-        edge = ci_edge(item.hecho)
-        if edge is not None and ci_kept_by(item.reason, [edge]):
-            ci_holds.append((edge, item.reason))
-
-    sessions_by_id = {session.id: session for session in foto.sessions}
-    recovery_cids: dict[str, str] = {}
-    for hecho in retention.kept:
-        prior = ledger.marks.get(hecho.fact_key)
-        if prior is not None and prior.status == "pending_send":
-            recovery_cids[hecho.fact_key] = (
-                prior.client_message_id or fact_client_message_id(hecho.fact_key)
-            )
-
-    notices: list[PlannedNotice | DavidAlert] = []
-    for notice, recovery_cid in plan_notices(retention.kept, recovery_cids):
-        if notice.target == "david":
-            notices.append(
-                DavidAlert(
-                    fact_key=notice.fact_key,
-                    text=david_hecho_message(notice.lead, foto.machine),
-                    kind=notice.kind_label,
-                    project_id=notice.project_id,
-                )
-            )
-            continue
-        keys: tuple[str, ...] = tuple(hecho.fact_key for hecho in notice.facts)
-        keys += tuple(
-            key
-            for hecho in notice.facts
-            if KINDS[hecho.kind].covers_reports
-            for key in retention.covered_f8.get(hecho.session_id or "", ())
-        )
-        orch = sessions_by_id.get(notice.orchestrator_id or "")
-        notices.append(
-            PlannedNotice(
-                notice=notice,
-                recovery_cid=recovery_cid,
-                keys=keys,
-                spoken_for=_spoken_for_keys(notice, sessions_by_id),
-                anchors=(
-                    _anchors_for(notice, sessions_by_id, orch, foto.captured_at)
-                    if orch is not None
-                    else {}
-                ),
-            )
-        )
+    ci_holds, notices = _retention_outputs(retention, ledger, foto)
 
     return Plan(
         view=view,
