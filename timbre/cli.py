@@ -647,9 +647,13 @@ def _handle_state(args: argparse.Namespace, out: TextIO) -> int:
             return _emit_state_error(exc, as_json=args.as_json, out=out)
         state_v1, foto = ledger.export_v1()
         state_dir.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(state_path, state_v1)
+        # `last_foto.json` goes first: a failure there leaves `state.json` v2 with its
+        # baseline, so a retry exports again and loses nothing. The other order would
+        # leave a v1 file without a baseline and no `last_foto.json`, and the retry
+        # would read that v1 and drop `sessions` and `pr_ci` for good.
         if foto is not None:
             atomic_write_json(last_foto_path, foto)
+        atomic_write_json(state_path, state_v1)
     if args.as_json:
         _write_json(
             out,

@@ -975,6 +975,154 @@ class TestTheMigrationOrder(unittest.TestCase):
             self.assertFalse(Ledger.load(state_dir / "state.json").remigrated_v1)
 
 
+# -- the loader an emergency rollback lands on --------------------------------------
+
+
+class _Pr4State:
+    """What PR4's loader reads out of a `state.json`, field by field.
+
+    A live mirror of the merge `a5235b0`: `version` 1 and 2 are known, a v2 mark keeps
+    `status` and `covered_idle` and drops `spoken_for`, `sticky` and `anchor`, and the
+    only coverage the old code can see is `covered_idle`, at the top level
+    (`Ledger.covered_spell`) and on a pending mark (`Marks.covered_spell`).
+    `action` is the filter chain of its `run_tick`: coverage first, then a delivered
+    mark, then a pending one that becomes a `--recover-only`.
+    """
+
+    def __init__(self, payload: dict) -> None:
+        self.version = payload.get("version", 1)
+        self.marks: dict[str, dict] = {}
+        for key, raw in (payload.get("sent_keys") or {}).items():
+            if not isinstance(raw, dict):
+                continue
+            covered = raw.get("covered_idle")
+            self.marks[key] = {
+                "status": raw.get("status"),
+                "covered_idle": dict(covered) if isinstance(covered, dict) else {},
+            }
+        root = payload.get("covered_idle")
+        self.covered = dict(root) if isinstance(root, dict) else {}
+
+    def covered_spell(self, session_id: str) -> str | None:
+        return self.covered.get(session_id)
+
+    def action(self, project_id: str, session_id: str, spell: str) -> str:
+        """`send`, `recover` or `skip` for one F1 fact, as PR4 decides it."""
+        fact_key = keys.f1(project_id, session_id, spell)
+        if self.covered_spell(session_id) == spell:
+            return "skip"  # `_is_covered_idle`: a delivered notice already said it
+        mark = self.marks.get(fact_key)
+        if mark is not None and mark["status"] == "sent":
+            return "skip"
+        if mark is not None and mark["status"] == "pending_send":
+            return "recover"
+        return "send"
+
+    def recover(self, fact_key: str) -> dict[str, str]:
+        """A recovery that succeeds: `confirm` drops the lists, `cover_spells` keeps
+        the spells the recovered notice spoke for in the top-level map."""
+        recorded = dict((self.marks.get(fact_key) or {}).get("covered_idle") or {})
+        self.marks[fact_key] = {"status": "sent", "covered_idle": {}}
+        self.covered.update(recorded)
+        return recorded
+
+
+class TestTheEmergencyRollbackToPr4(unittest.TestCase):
+    """A checkout of `a5235b0` without `export-v1` must not resend or recover an F1.
+
+    The v2 file keeps the `covered_idle` compatibility fields for exactly this: PR4
+    drops `spoken_for`, so it only knows a coverage through `covered_idle`.
+    """
+
+    def test_a_pending_f1_a_cut_already_covered_is_not_recovered_by_pr4(self) -> None:
+        spell = "2026-11-29T11:50:00Z"
+        f1_key = keys.f1("proj-1", "worker-1", spell)
+        state = {
+            "version": 1,
+            "sent_keys": {
+                keys.f9("proj-1", "worker-1"): {
+                    "status": "sent",
+                    "updated_at": "2026-11-29T11:55:00Z",
+                    "target": "orchestrator",
+                    "kind": "F9_worker_new",
+                },
+                f1_key: {
+                    "status": "pending_send",
+                    "updated_at": "2026-11-29T11:55:00Z",
+                    "client_message_id": "a" * 24,
+                    "orch_id": "orch-1",
+                    "covered_idle": {},
+                },
+                "f7:proj-1:worker-1:turn-1": {
+                    "status": "sent",
+                    "updated_at": "2026-11-29T11:55:00Z",
+                    "target": "orchestrator",
+                    "kind": "F7_turn_cut",
+                    "client_message_id": "b" * 24,
+                },
+            },
+            "covered_idle": {"worker-1": spell},
+        }
+        foto = _foto_payload(sessions=[("proj-1", "worker-1")])
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            atomic_write_json(state_dir / "state.json", state)
+            atomic_write_json(state_dir / "last_foto.json", foto)
+            world = _world()
+
+            report = _run(state_dir, world, T0)
+
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(world.sends, [])
+            saved = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["version"], 2)
+            # The mark itself stays pending, as v2 stored it; the coverage is what
+            # PR4 needs to leave it alone, and `spoken_for` alone is not enough.
+            self.assertEqual(saved["sent_keys"][f1_key]["status"], "pending_send")
+            pr4 = _Pr4State(saved)
+            self.assertEqual(pr4.covered_spell("worker-1"), spell)
+            self.assertEqual(pr4.action("proj-1", "worker-1", spell), "skip")
+
+    def test_a_pending_cut_keeps_what_pr4_needs_to_finish_recovering_it(self) -> None:
+        spell = "2026-11-29T09:50:00Z"
+        f7_key = "f7:proj-1:worker-1:turn-1"
+        state = {
+            "version": 1,
+            "sent_keys": {
+                f7_key: {
+                    "status": "pending_send",
+                    "updated_at": "2026-11-29T11:55:00Z",
+                    "client_message_id": "b" * 24,
+                    "orch_id": "orch-1",
+                    "covered_idle": {"worker-1": spell},
+                },
+            },
+        }
+        foto = _foto_payload(sessions=[("proj-1", "worker-1")])
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            atomic_write_json(state_dir / "state.json", state)
+            atomic_write_json(state_dir / "last_foto.json", foto)
+            ledger = Ledger.load(state_dir / "state.json")
+            mark = ledger.marks.get(f7_key)
+            self.assertIsNotNone(mark)
+            self.assertEqual(mark.spoken_for, (keys.f1("proj-1", "worker-1", spell),))
+
+            ledger.save(state_dir / "state.json")
+
+            saved = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["version"], 2)
+            self.assertEqual(saved["sent_keys"][f7_key]["status"], "pending_send")
+            pr4 = _Pr4State(saved)
+            self.assertEqual(pr4.marks[f7_key]["covered_idle"], {"worker-1": spell})
+            # The recovery confirms: PR4 records the spells the notice spoke for, and
+            # the F1 of that spell is covered instead of going out again.
+            recorded = pr4.recover(f7_key)
+            self.assertEqual(recorded, {"worker-1": spell})
+            self.assertEqual(pr4.covered_spell("worker-1"), spell)
+            self.assertEqual(pr4.action("proj-1", "worker-1", spell), "skip")
+
+
 class TestExportV1Cli(unittest.TestCase):
     def test_export_v1_refuses_while_a_tick_holds_the_lock(self) -> None:
         import io
@@ -1018,6 +1166,54 @@ class TestExportV1Cli(unittest.TestCase):
             payload = json.loads(out.getvalue())
             self.assertEqual(payload["status"], "ok")
             self.assertEqual(payload["version"], 1)
+
+    def test_a_failed_export_keeps_the_v2_state_and_a_retry_restores_both_files(self) -> None:
+        import io
+
+        from timbre.cli import main
+        from timbre.ledger import atomic_write_json as real_write
+
+        for failing in ("last_foto.json", "state.json"):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as td:
+                state_dir = Path(td)
+                ledger = Ledger()
+                ledger.baseline = Baseline(
+                    sessions=frozenset({("proj-1", "worker-1")}),
+                    pr_ci={("proj-1", 10): "pending"},
+                )
+                atomic_write_json(state_dir / "state.json", ledger.to_dict())
+
+                def fail_on_target(path, payload):
+                    if Path(path).name == failing:
+                        raise OSError("disk full")
+                    return real_write(path, payload)
+
+                with mock.patch("timbre.cli.atomic_write_json", side_effect=fail_on_target):
+                    with self.assertRaises(OSError):
+                        main(
+                            ["state", "export-v1", "--state-dir", str(state_dir), "--json"],
+                            stdout=io.StringIO(),
+                        )
+
+                # The v2 file and its baseline are untouched, so nothing is lost.
+                saved = json.loads((state_dir / "state.json").read_text())
+                self.assertEqual(saved["version"], 2)
+                self.assertEqual(saved["baseline"]["sessions"], [["proj-1", "worker-1"]])
+                self.assertEqual(saved["baseline"]["pr_ci"], [["proj-1", 10, "pending"]])
+
+                out = io.StringIO()
+                code = main(
+                    ["state", "export-v1", "--state-dir", str(state_dir), "--json"],
+                    stdout=out,
+                )
+
+                self.assertEqual(code, 0)
+                exported = json.loads((state_dir / "state.json").read_text())
+                self.assertEqual(exported["version"], 1)
+                self.assertNotIn("baseline", exported)
+                foto = json.loads((state_dir / "last_foto.json").read_text())
+                self.assertEqual([s["id"] for s in foto["sessions"]], ["worker-1"])
+                self.assertEqual([pr["number"] for pr in foto["open_prs"]], [10])
 
 
 if __name__ == "__main__":

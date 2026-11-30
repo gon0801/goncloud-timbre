@@ -8,7 +8,9 @@ memory and never touches disk: only the first save of a real tick copies the old
 file, writes v2 and moves `last_foto.json` out of the way, in that fixed order.
 
 `export_v1` is the way back: it writes the v1 shape the older code expects, including
-a `last_foto.json` built from the baseline.
+a `last_foto.json` built from the baseline. A v2 file also carries the v1
+`covered_idle` map, derived from `spoken_for`, so an emergency rollback to PR4 does
+not recover or resend an F1 a cut already covered (plan §4.4).
 """
 
 from __future__ import annotations
@@ -97,6 +99,17 @@ def _entry_timestamp(mark: Mark) -> datetime | None:
         if parsed is not None:
             return parsed
     return None
+
+
+def _spoken_spells(mark: Mark) -> dict[str, str]:
+    """The `covered_idle` map a mark's `spoken_for` stands for, as v1 wrote it."""
+    spells: dict[str, str] = {}
+    for fact_key in mark.spoken_for:
+        parsed = keys.parse_f1(fact_key)
+        if parsed is not None:
+            _, session_id, spell = parsed
+            spells[session_id] = spell
+    return spells
 
 
 # -- edge memory -------------------------------------------------------------------
@@ -509,7 +522,12 @@ class Mark:
             F1Anchor.from_dict(anchor_raw) if isinstance(anchor_raw, Mapping) else None
         )
         extra = {
-            key: value for key, value in data.items() if key not in _MARK_FIELDS
+            key: value
+            for key, value in data.items()
+            # `covered_idle` is the v1 compatibility mirror of `spoken_for` that a v2
+            # file also carries until PR11 (see `Ledger.to_dict`): it is derived on
+            # every write, never read back as if it were a field of its own.
+            if key not in _MARK_FIELDS and key != "covered_idle"
         }
         return cls(
             status=data.get("status") if isinstance(data.get("status"), str) else None,
@@ -1181,9 +1199,21 @@ class Ledger:
         )
 
     def to_dict(self) -> dict[str, Any]:
+        sent: dict[str, Any] = self.marks.to_dict()
+        # Compatibility until PR11, like `notified_nonstandard`: an emergency rollback
+        # without `export-v1` lands on PR4's loader, which decides coverage from
+        # `covered_idle` and drops `spoken_for` (plan §4.4). So a pending cut also
+        # writes the spells it speaks for on its own mark, and the top-level map
+        # carries every coverage v2 already counts as delivered.
+        for key, mark in self.marks.items():
+            if mark.status != "pending_send":
+                continue
+            spells = _spoken_spells(mark)
+            if spells:
+                sent[key]["covered_idle"] = spells
         payload: dict[str, Any] = {
             "version": STATE_VERSION,
-            "sent_keys": self.marks.to_dict(),
+            "sent_keys": sent,
             "pending_david_alerts": self.alerts.to_list(),
             "last_alert_check": self.attention.to_checks(),
             "unanswered_streak": self.attention.to_streaks(),
@@ -1196,6 +1226,9 @@ class Ledger:
             },
             "notified_nonstandard": dict(self.notified_nonstandard),
         }
+        covered_spells = self._v1_covered_idle()
+        if covered_spells:
+            payload["covered_idle"] = covered_spells
         if self.unreadable_since:
             payload["unreadable_since"] = dict(self.unreadable_since)
         return payload
@@ -1390,12 +1423,7 @@ class Ledger:
             payload["orch_id"] = mark.orch_id
         if mark.covered:
             payload["covered"] = list(mark.covered)
-        covered_idle = {
-            session_id: spell
-            for fact_key in mark.spoken_for
-            if (parsed := keys.parse_f1(fact_key)) is not None
-            for _, session_id, spell in (parsed,)
-        }
+        covered_idle = _spoken_spells(mark)
         if covered_idle or mark.status == "pending_send":
             payload["covered_idle"] = covered_idle
         anchor = mark.anchor
