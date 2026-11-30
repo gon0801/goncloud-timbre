@@ -612,6 +612,9 @@ def f2b_silence(
     - the notice's project was silenced after an earlier tick and is not silenced after
       the tick the notice sounds in. That silence — a `silence add`, or the one an
       escalation leaves behind — is the hold that ate the edge in the base;
+    - the exact key was held in **both** runs on an earlier tick, before it sounded:
+      the base derived that completion and held it (then lost it), the head derived the
+      same one. A notice for a key neither run ever held is not this difference;
     - while the edge waits, the head derives the fact again each tick, so a silenced
       tick counts one fact more per kept key, the same way an F9 or F7 edge waits; the
       streak of a project carries the notices it received and nothing else.
@@ -653,10 +656,11 @@ def f2b_silence(
         if added is None:
             return False
         base_marks = before.get("sent+") or {}
-        marks = {
-            key: value for key, value in (after.get("sent+") or {}).items()
-            if base_marks.get(key) != value
-        }
+        head_marks = after.get("sent+") or {}
+        if base_marks.keys() - head_marks.keys():
+            return False  # a delivery mark the base wrote and the head lost
+        marks = {key: value for key, value in head_marks.items()
+                 if base_marks.get(key) != value}
         keys_now: list[str] = []
         for send in added:
             if not isinstance(send, list) or len(send) != 3:
@@ -680,6 +684,11 @@ def f2b_silence(
                 return False
             silenced_before = any(project in _silenced_after(tick) for tick in head[:index])
             if not silenced_before or project in _silenced_after(h):
+                return False
+            # The key itself was derived and held by both runs before it sounded: the
+            # base held that completion and lost it, the head held the same one.
+            if not any(key in (base_held[i] or {}) and key in (head_held[i] or {})
+                       for i in range(index)):
                 return False
             sounds.add(key)
             keys_now.append(key)

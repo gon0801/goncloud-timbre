@@ -621,6 +621,28 @@ class TestOnlyAProvenF2bAfterASilenceIsDeclared(unittest.TestCase):
             "seguía en silencio cuando sonó",
         )
 
+    def test_the_notice_needs_the_exact_key_held_before_it(self) -> None:
+        """Correctly sized evidence that never held that key explains nothing."""
+        other = "f2b:proj-2:pr233:sha-1:failing"
+        for name, base_held, head_held in (
+            ("nobody held it", [{}, {other: "suppressed_silenced"}, {}, {}],
+             [{}, {other: "suppressed_silenced"}, {other: "suppressed_silenced"}, {}]),
+            ("only the head held it", [{}, {}, {}, {}],
+             [{}, {self.KEY: "suppressed_silenced"}, {self.KEY: "suppressed_silenced"}, {}]),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(replay_diff.declared_difference(
+                    self._base(), self._head(), None, (base_held, head_held)))
+
+    def test_a_delivery_mark_the_head_lost_is_not_this(self) -> None:
+        base = self._base()
+        base[3] = json.loads(json.dumps(base[3]))
+        base[3]["state"]["sent+"] = {"f3a:proj-2:pr232:run-1": ["sent", "d" * 24]}
+        self.assertIsNone(
+            replay_diff.declared_difference(base, self._head(), None, self._evidence()),
+            "la cabeza perdió una marca que la base escribió",
+        )
+
     def test_anything_else_that_moves_is_not_this(self) -> None:
         for name, mutate in (
             ("a telegram", lambda tick: tick.setdefault("telegrams", []).append("Timbre en m.")),
