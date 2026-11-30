@@ -683,29 +683,34 @@ def _held_before(base_held: list[Any], head_held: list[Any], key: str, index: in
 
 
 def sticky_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
-    """True only when the one difference is the sticky nonstandard marks the base pruned.
+    """True only when every difference is the sticky nonstandard marks the base pruned.
 
     PR11 keeps a sticky mark forever, so after a clock jump over the 7-day TTL the
-    base's `sent-` lists the `nonstd:` keys it dropped and the head's does not. Every
-    other field of that tick, and every other tick, is identical.
+    base's `sent-` lists the `nonstd:` keys it dropped and the head's does not. The
+    marks of two sessions may expire on different ticks, so every differing tick is
+    checked, not only the first: each one must remove only `nonstd:` keys and add
+    none, and every other field and tick must be identical.
     """
-    at = first_difference(base, head)
-    if at is None or len(base) != len(head):
+    if len(base) != len(head):
         return False
-    if any(base[i] != head[i] for i in range(len(base)) if i != at):
+    differing = [index for index in range(len(base)) if base[index] != head[index]]
+    if not differing:
         return False
-    b, h = base[at], head[at]
-    if any(b.get(field) != h.get(field) for field in (set(b) | set(h)) - {"state"}):
-        return False
-    before, after = b.get("state") or {}, h.get("state") or {}
-    if any(before.get(field) != after.get(field) for field in (set(before) | set(after))
-           if field != "sent-"):
-        return False
-    removed = set(before.get("sent-") or []) - set(after.get("sent-") or [])
-    added = set(after.get("sent-") or []) - set(before.get("sent-") or [])
-    if not removed or added:
-        return False
-    return all(key.startswith("nonstd:") for key in removed)
+    removed_any = False
+    for index in differing:
+        b, h = base[index], head[index]
+        if any(b.get(field) != h.get(field) for field in (set(b) | set(h)) - {"state"}):
+            return False
+        before, after = b.get("state") or {}, h.get("state") or {}
+        if any(before.get(field) != after.get(field) for field in (set(before) | set(after))
+               if field != "sent-"):
+            return False
+        removed = set(before.get("sent-") or []) - set(after.get("sent-") or [])
+        added = set(after.get("sent-") or []) - set(before.get("sent-") or [])
+        if added or not removed or not all(key.startswith("nonstd:") for key in removed):
+            return False
+        removed_any = True
+    return removed_any
 
 
 def _newly_held_keys(base_held: list[Any], head_held: list[Any]) -> set[str]:

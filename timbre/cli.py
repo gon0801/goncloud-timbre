@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import socket
 import sys
 from typing import Any, TextIO
 
@@ -20,7 +21,7 @@ from timbre.autostart import (
 from timbre.detector import detect
 from timbre.tick import TickConfig, TickEnv, TickReport, run_tick
 from timbre.delivery import Notifier, execute, make_ssh_telegram_notifier
-from timbre.decide import decide
+from timbre.decide import decide, remigrated_alert
 from timbre.guard import CommandRunner, format_cmdline
 from timbre.lector import read_foto
 from timbre.models import (
@@ -39,7 +40,7 @@ from timbre.rules import (
     load_rules_bundle,
     sync_project_rules,
 )
-from timbre.ledger import Baseline, Ledger
+from timbre.ledger import Baseline, Ledger, QueuedAlert
 from timbre.report_text import (
     _format_detect_human,
     _format_human,
@@ -53,6 +54,7 @@ from timbre.store import (
     SilenceStore,
     StateCorruptionError,
     Telemetry,
+    append_jsonl,
     default_state_dir,
 )
 
@@ -530,6 +532,38 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
                     if state_path.is_file():
                         ledger = Ledger.load(state_path)
                         ledger.attention.reset(args.project_id)
+                        now_dt = datetime.now(timezone.utc)
+                        # A version 1 file is rewritten as version 2 here, without a
+                        # tick to warn first: queue the same warning the tick would
+                        # send, so the next `early()` delivers it once.
+                        alert = remigrated_alert(ledger, socket.gethostname())
+                        if (
+                            alert is not None
+                            and not ledger.marks.delivered(alert.fact_key)
+                            and not ledger.alerts.queued(alert.fact_key)
+                        ):
+                            ledger.alerts.push(
+                                QueuedAlert(
+                                    fact_key=alert.fact_key,
+                                    text=alert.text,
+                                    queued_at=now_dt,
+                                    kind="remigrated_v1",
+                                    project_id=None,
+                                )
+                            )
+                            append_jsonl(
+                                state_dir / "events.jsonl",
+                                {
+                                    "ts": format_utc_timestamp(now_dt),
+                                    "event": "remigrated_v1",
+                                    "machine": alert.machine,
+                                    "fingerprint": alert.fingerprint,
+                                    "fact_key": alert.fact_key,
+                                    "notified": False,
+                                    "queued": True,
+                                    "deduped": False,
+                                },
+                            )
                     store.save(silence_path)
                     if ledger is not None:
                         ledger.save(state_path)

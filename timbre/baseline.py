@@ -133,7 +133,7 @@ class Baseline:
 
     @classmethod
     def from_foto(cls, foto: Foto | None) -> Baseline:
-        """The baseline a Foto implies, for `timbre detect --prev-foto` and migration."""
+        """The baseline a Foto implies, for `timbre detect --prev-foto`."""
         if foto is None:
             return cls()
         sessions = frozenset((session.project_id, session.id) for session in foto.sessions)

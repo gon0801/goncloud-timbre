@@ -70,7 +70,7 @@ Poner en marcha, in order, on each machine:
 4. Check the next tick: `commit=<sha>` in the tick registry must equal
    `git -C <production> rev-parse HEAD`, and `status=ok`.
 
-Desde la ola 2, el CLI operativo (`silence`, `state`, `rules`) se corre siempre desde la
+Desde la ola 2, el CLI operativo (`silence`, `rules`) se corre siempre desde la
 carpeta de producción, nunca desde la de construcción (que puede estar en otra rama).
 
 ## Rules and what enforces them
