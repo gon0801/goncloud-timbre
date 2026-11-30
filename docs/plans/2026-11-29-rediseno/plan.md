@@ -821,6 +821,19 @@ desconocidas, pero 1 y 2 son conocidas para todo el código desde el PR4.
 **v2 sigue escribiendo `notified_nonstandard`** (además de las marcas sticky) hasta el PR11 de limpieza (§7). Es barato y
 hace que ni la reversión de emergencia repita un aviso ya entregado.
 
+**v2 sigue escribiendo `covered_idle`** (además de `spoken_for`) hasta el PR11, por la misma razón: el cargador del
+PR4 decide la cobertura con `covered_idle` y descarta `spoken_for`. Se escriben dos piezas derivadas: el mapa de la
+raíz con las coberturas que v2 ya cuenta como entregadas, y —en una marca `pending_send` con `spoken_for`— los spells
+que esa marca cubre. Sin ellas, una reversión de emergencia sin `export-v1` recuperaba o reenviaba un F1 que un F7 ya
+había cubierto y perdía la cobertura de un F7 en vuelo al confirmarlo (hallazgo P1 de la auditoría del 2026-11-29).
+El cargador v2 no lee esos campos: los deriva en cada escritura desde `spoken_for` y las marcas
+(`tests/test_ledger.py::TestTheEmergencyRollbackToPr4`).
+
+**Orden de `export-v1`**: primero `last_foto.json`, después `state.json` v1. Un corte entre ambos deja el v2 intacto
+con su `baseline` y el reintento exporta limpio; al revés quedaba un v1 sin `baseline` y sin foto, y el reintento
+perdía `sessions` y `pr_ci` para siempre (hallazgo P1 de la auditoría del 2026-11-29,
+`tests/test_ledger.py::TestExportV1Cli::test_a_failed_export_keeps_the_v2_state_and_a_retry_restores_both_files`).
+
 **`last_foto.json` sale del camino al migrar** (nota 5 de la ronda 1), una vez que el v2 ya está escrito (orden
 fijo de §4.3). Se mueve a `respaldos/last_foto.v1.<ts>.json`. Así un clon con código viejo que toque el `state_dir`, o una reversión de
 emergencia, arranca en frío (sin F9 ni F2b ese tick, sin duplicados) en lugar de leer una foto congelada que, pasados
