@@ -57,6 +57,14 @@ contains:
     more projects; the head applies it and announces their ordinary sends instead, one
     distinct notice per escalation and no other project touched. Real ticks never
     differ, and the base's other announcements are kept, in order.
+  - F2b-silencio (PR-F2b), through `f2b_silence`: every differing tick is an F2b notice
+    whose edge outlived a silence or an escalation (the `F2_ci_done` row keeps its edge
+    like F9's and F7's), the base never delivered that key, the notice names the same
+    head and CI state its mark carries, its project was silenced after an earlier tick
+    and is free when it sounds, and nothing but those notices, their marks, the streak
+    they count and the fact a waiting edge is derived again moves. The F2b edges each
+    run kept travel as evidence (`held_f2b` in `tests/replay/harness.py`); without it
+    nothing is declared. `F2b-silencio+textos` when PR-ES's text is the other half.
   `--strict` turns all of them off.
 
 Standard library only. Exit codes: 0 same, 1 differences, 2 usage, 3 needs a later PR.
@@ -67,6 +75,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -501,10 +510,235 @@ def dry_run_after_wake(
     return all(project in woken for project in escalated)
 
 
+# PR-F2b (§11 #5): the F2b edge survives a silence and an escalation, like F9's and
+# F7's. One key: `keys.f2b`, and one notice: the solo `F2_ci_done` summary PR-ES
+# writes in Spanish.
+_F2B_KEY = re.compile(r"^f2b:(?P<pid>[^:]+):pr(?P<pr>\d+):(?P<head>[^:]+):(?P<state>passing|failing)$")
+
+
+def _notice_cid(key: str) -> str:
+    """`keys.client_message_id`: the id `ao send` receives for a notice key."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+
+
+def _solo_f2b_notice(message: Any) -> tuple[str, int, str, str] | None:
+    """(project, PR, head as printed, CI state) when the notice is one F2_ci_done fact."""
+    if not isinstance(message, str):
+        return None
+    notice = _NOTICE.fullmatch(message)
+    if notice is None or notice["label"] != "F2_ci_done":
+        return None
+    for state, pattern in _SPANISH_SUMMARIES["F2_ci_done"].items():
+        found = pattern.fullmatch(notice["body"])
+        if found is not None:
+            return notice["pid"], int(found["pr"]), found["sha"], state
+    return None
+
+
+def _delivered_keys(trace: list[dict[str, Any]]) -> set[str]:
+    """Every fact key the trace shows delivered, or delivered and later pruned."""
+    keys: set[str] = set()
+    for tick in trace:
+        state = tick.get("state") or {}
+        keys.update(state.get("sent+") or {})
+        keys.update(state.get("sent-") or [])
+    return keys
+
+
+def _silenced_after(tick: dict[str, Any]) -> set[str]:
+    """The projects silenced when the tick ended: the trace keeps the whole map."""
+    return set((tick.get("state") or {}).get("silence") or {})
+
+
+def _notice_projects(trace: list[dict[str, Any]]) -> list[set[str]] | None:
+    """The project each tick sent a counted coordinator notice to, per tick.
+
+    The streak of a project grows once per tick in which it received a notice, never
+    more, so this is what an extra F2b notice may move. A notice made only of quota
+    probes is exempt; a send this cannot read is never guessed.
+    """
+    per_tick: list[set[str]] = []
+    for tick in trace:
+        found: set[str] = set()
+        for send in tick.get("sends") or []:
+            if not isinstance(send, list) or len(send) != 3 or not isinstance(send[2], str):
+                return None
+            notice = _NOTICE.fullmatch(send[2])
+            if notice is None:
+                return None
+            if notice["label"].split("+") != ["Q_quota_back"]:
+                found.add(notice["pid"])
+        per_tick.append(found)
+    return per_tick
+
+
+def _added_sends(old: Any, new: Any) -> list[Any] | None:
+    """The sends the head added, keeping the base's in order; None when one was lost."""
+    old_sends = old if isinstance(old, list) else []
+    new_sends = new if isinstance(new, list) else []
+    added: list[Any] = []
+    index = 0
+    for send in new_sends:
+        if index < len(old_sends) and send == old_sends[index]:
+            index += 1
+        else:
+            added.append(send)
+    if index != len(old_sends):
+        return None
+    return added
+
+
+def f2b_silence(
+    base: list[dict[str, Any]],
+    head: list[dict[str, Any]],
+    evidence: tuple[list[Any], list[Any]] | None = None,
+) -> bool:
+    """True only when every difference is an F2b edge that outlived a silence.
+
+    PR-F2b (§11 #5): the `F2_ci_done` row keeps its edge under every hold and deferral,
+    exactly like F9's and F7's, so a CI that finished while the project was silenced —
+    or in the tick that escalated it — is still news once the silence is gone. That,
+    and nothing else, is what this proves, tick by tick:
+
+    - a differing tick moves only `sends`, `state.sent+`, `state.streak` and `hechos`.
+      No send is lost, and no Telegram, recover, silence, violation, status, queued
+      alert or provider wait changes;
+    - every send the head gained carries exactly one `F2_ci_done` fact, and the mark it
+      leaves agrees with it: `f2b:<project>:pr<N>:<head>:<state>` delivered under the
+      client_message_id of the send, with the head the notice prints a prefix of the
+      one stored, so it is the same head and the same CI state the CI finished on;
+    - the base never delivered that key in any tick, so the base is the one that lost
+      the edge;
+    - the notice's project was silenced after an earlier tick and is not silenced after
+      the tick the notice sounds in. That silence — a `silence add`, or the one an
+      escalation leaves behind — is the hold that ate the edge in the base;
+    - the exact key was held in **both** runs on an earlier tick, before it sounded or
+      before it only waited: the base derived that completion and held it (then lost
+      it), the head derived the same one. A key neither run ever held is not this
+      difference, and neither is a fact only the head derived while a project waits;
+    - while the edge waits, the head derives the fact again each tick, so a silenced
+      tick counts one fact more per kept key, the same way an F9 or F7 edge waits; the
+      streak of a project carries the notices it received and nothing else.
+
+    `evidence` is `(base_held, head_held)`, one list per tick with the F2b keys each run
+    kept under a silence or an escalation (`replay.harness.held_f2b`). Without it
+    nothing is declared: the fact a silenced tick counted is not in the trace, which
+    keeps no telemetry.
+    """
+    if evidence is None or base == head or len(base) != len(head):
+        return False
+    base_held, head_held = evidence
+    if not isinstance(base_held, list) or not isinstance(head_held, list):
+        return False
+    if len(base_held) != len(base) or len(head_held) != len(head):
+        return False
+    delivered = _delivered_keys(base)
+    base_notices, head_notices = _notice_projects(base), _notice_projects(head)
+    if base_notices is None or head_notices is None:
+        return False
+    sounds: set[str] = set()
+    offset: Counter[str] = Counter()
+    base_offset: Counter[str] = Counter()
+    for index, (b, h) in enumerate(zip(base, head)):
+        for project in base_notices[index]:
+            base_offset[project] += 1
+        for project in head_notices[index]:
+            offset[project] += 1
+        if b == h:
+            continue
+        if any(b.get(field) != h.get(field) for field in (set(b) | set(h))
+               if field not in ("hechos", "sends", "state")):
+            return False
+        before, after = b.get("state") or {}, h.get("state") or {}
+        if any(before.get(field) != after.get(field) for field in (set(before) | set(after))
+               if field not in ("sent+", "streak")):
+            return False
+        added = _added_sends(b.get("sends"), h.get("sends"))
+        if added is None:
+            return False
+        base_marks = before.get("sent+") or {}
+        head_marks = after.get("sent+") or {}
+        if base_marks.keys() - head_marks.keys():
+            return False  # a delivery mark the base wrote and the head lost
+        marks = {key: value for key, value in head_marks.items()
+                 if base_marks.get(key) != value}
+        keys_now: list[str] = []
+        for send in added:
+            if not isinstance(send, list) or len(send) != 3:
+                return False
+            _session, cid, message = send
+            fact = _solo_f2b_notice(message)
+            if fact is None:
+                return False
+            project, number, printed, state = fact
+            found = [
+                key for key, mark in marks.items()
+                if (parsed := _F2B_KEY.fullmatch(key)) is not None
+                and (parsed["pid"], int(parsed["pr"]), parsed["state"]) == (project, number, state)
+                and parsed["head"].startswith(printed)
+                and mark == ["sent", cid] and cid == _notice_cid(key)
+            ]
+            if len(found) != 1:
+                return False
+            key = found[0]
+            if key in delivered or key in sounds or index == 0:
+                return False
+            silenced_before = any(project in _silenced_after(tick) for tick in head[:index])
+            if not silenced_before or project in _silenced_after(h):
+                return False
+            # The key itself was derived and held by both runs before it sounded.
+            if not _held_before(base_held, head_held, key, index):
+                return False
+            sounds.add(key)
+            keys_now.append(key)
+        if set(marks) != set(keys_now):
+            return False
+        held_head = set(head_held[index] or {})
+        held_base = set(base_held[index] or {})
+        if held_base - held_head:
+            return False  # a kept edge the base held must still be kept
+        newly_held = held_head - held_base
+        for key in sorted(newly_held):
+            parsed = _F2B_KEY.fullmatch(key)
+            if parsed is None or key in delivered:
+                return False
+            if parsed["pid"] not in _silenced_after(h):
+                return False
+            # An edge that only waits (no notice yet) is evidence both runs held it on
+            # an earlier tick: a fact only the head derived is no deferred completion.
+            if not _held_before(base_held, head_held, key, index):
+                return False
+        counted = newly_held | set(keys_now)
+        if (h.get("hechos") or 0) - (b.get("hechos") or 0) != len(counted):
+            return False
+        old = before.get("streak") or {}
+        new = after.get("streak") or {}
+        for project in set(old) | set(new):
+            if (new.get(project, 0) - old.get(project, 0)) != offset[project] - base_offset[project]:
+                return False
+    return bool(sounds or _newly_held_keys(base_held, head_held))
+
+
+def _held_before(base_held: list[Any], head_held: list[Any], key: str, index: int) -> bool:
+    """True when both runs held this exact key on a tick before `index`."""
+    return any(key in (base_held[i] or {}) and key in (head_held[i] or {}) for i in range(index))
+
+
+def _newly_held_keys(base_held: list[Any], head_held: list[Any]) -> set[str]:
+    """The F2b keys the head kept that the base did not, over the whole run."""
+    return {
+        key
+        for index, held in enumerate(head_held)
+        for key in (held or {})
+        if key not in (base_held[index] or {})
+    }
+
+
 def declared_difference(
     base: list[dict[str, Any]],
     head: list[dict[str, Any]],
     wake_evidence: tuple[list[Any], list[Any]] | None = None,
+    ci_evidence: tuple[list[Any], list[Any]] | None = None,
 ) -> str | None:
     """Name what explains every difference between two traces, or None.
 
@@ -512,7 +746,9 @@ def declared_difference(
     base itself; `B4` when `b4_difference` holds; `B4+textos` when B4 holds once the
     text is given back; `dry_run_after_wake` when the one differing tick is a rehearsal
     that now announces the send the tick makes instead of the escalation the base's
-    rehearsal showed, with the confirmed wake of that tick as evidence (plan §3.3).
+    rehearsal showed, with the confirmed wake of that tick as evidence (plan §3.3);
+    `F2b-silencio` when every difference is an F2b notice whose edge outlived a
+    silence or an escalation, with the F2b edges each run kept as evidence (§11 #5).
     """
     if base == head:
         return None
@@ -524,6 +760,8 @@ def declared_difference(
         return "B4+textos" if texts else "B4"
     if dry_run_after_wake(base, restored, wake_evidence):
         return "dry_run_after_wake"
+    if f2b_silence(base, restored, ci_evidence):
+        return "F2b-silencio+textos" if texts else "F2b-silencio"
     return None
 
 
@@ -545,7 +783,8 @@ def resolve_commit(rev: str) -> str | None:
 
 
 def write_golden(path: Path, seed: int, base_sha: str, scenario: str, base: list[dict[str, Any]],
-                 head: list[dict[str, Any]] | None, label: str | None) -> None:
+                 head: list[dict[str, Any]] | None, label: str | None,
+                 ci_evidence: tuple[Any, Any] | None = None) -> None:
     sys.path.insert(0, str(ROOT / "tests"))
     from replay.harness import dump_trace
 
@@ -555,6 +794,9 @@ def write_golden(path: Path, seed: int, base_sha: str, scenario: str, base: list
     parts.append(f'"ticks": {dump_trace(base)}')
     if label and head is not None:
         parts.append(f'"head_ticks": {dump_trace(head)}')
+    if label and head is not None and "F2b" in label and ci_evidence is not None:
+        held_base, held_head = ci_evidence
+        parts.append(f'"ci_held": {json.dumps({"base": held_base, "head": held_head}, sort_keys=True)}')
     path.write_text("{\n" + ",\n".join(parts) + "\n}\n", encoding="utf-8")
 
 
@@ -639,12 +881,13 @@ def main(argv: list[str] | None = None) -> int:
 
         def one(seed: int) -> tuple[int, str, list[dict[str, Any]], list[dict[str, Any]],
                                      tuple[str, str], str | None, str | None,
+                                     tuple[list[Any], list[Any]] | None,
                                      tuple[list[Any], list[Any]] | None]:
             if args.state_bytes:
                 ref = run_full(base_tree, seed, include_gaps=args.include_gaps, state_json=True)
                 got = run_full(head, seed, include_gaps=args.include_gaps, state_json=True)
                 return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
-                        ref.get("state_json"), got.get("state_json"), None)
+                        ref.get("state_json"), got.get("state_json"), None, None)
             if args.cut_migration is not None:
                 k = args.cut_migration
                 offline = k if args.no_write_first else None
@@ -652,7 +895,8 @@ def main(argv: list[str] | None = None) -> int:
                 n = len(ref["ticks"])
                 got = run_chain([(base_tree, 0, k, False), (head, k, n, False)], seed,
                                 include_gaps=args.include_gaps, offline_at=offline)
-                return seed, ref["scenario"], ref["ticks"], got, ("base", f"base<{k}+cabeza"), None, None, None
+                return (seed, ref["scenario"], ref["ticks"], got, ("base", f"base<{k}+cabeza"),
+                        None, None, None, None)
             if args.reverse is not None:
                 k = args.reverse
                 if args.variant == "d":
@@ -662,7 +906,7 @@ def main(argv: list[str] | None = None) -> int:
                     got = run_chain([(head, 0, k, False), (pr4_tree, k, mid, False), (head, mid, n, False)],
                                     seed, include_gaps=args.include_gaps)
                     return (seed, ref["scenario"], ref["ticks"], got, ("cabeza", "cabeza>PR4>cabeza"),
-                            None, None, None)
+                            None, None, None, None)
                 ref = run_full(base_tree, seed, include_gaps=args.include_gaps)
                 n = len(ref["ticks"])
                 older = pr4_tree if args.variant == "c" else base_tree
@@ -674,17 +918,18 @@ def main(argv: list[str] | None = None) -> int:
                     segments = [(head, 0, k, True), (older, k, n, False)]
                 got = run_chain(segments, seed, include_gaps=args.include_gaps)
                 return (seed, ref["scenario"], ref["ticks"], got,
-                        ("base", f"cabeza<{k}+{args.variant}"), None, None, None)
+                        ("base", f"cabeza<{k}+{args.variant}"), None, None, None, None)
             ref = run_full(base_tree, seed, include_gaps=args.include_gaps)
             got = run_full(head, seed, include_gaps=args.include_gaps)
             return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
-                    None, None, (ref.get("wakes"), got.get("wakes")))
+                    None, None, (ref.get("wakes"), got.get("wakes")),
+                    (ref.get("ci_held"), got.get("ci_held")))
 
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             results = list(pool.map(one, seeds))
 
         unexpected = 0
-        for seed, scenario, ref, got, names, ref_state, got_state, wakes in results:
+        for seed, scenario, ref, got, names, ref_state, got_state, wakes, ci in results:
             at = first_difference(ref, got)
             if args.state_bytes:
                 mismatch = state_json_mismatch(ref_state, got_state)
@@ -701,7 +946,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if args.write_golden is not None:
                 args.write_golden.mkdir(parents=True, exist_ok=True)
-                label = declared_difference(ref, got, wakes) if at is not None else None
+                label = declared_difference(ref, got, wakes, ci) if at is not None else None
                 if at is not None and label is None:
                     unexpected += 1
                     print(f"semilla {seed}: DISTINTA en el tick {at} y ni B4 ni textos la explican entera; "
@@ -709,7 +954,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(describe(ref[at] if at < len(ref) else None, got[at] if at < len(got) else None, names))
                     continue
                 write_golden(args.write_golden / f"seed-{seed:03d}.json", seed, args.base_label or args.base,
-                             scenario, ref, got if at is not None else None, label)
+                             scenario, ref, got if at is not None else None, label, ci)
                 print(f"semilla {seed}: grabada" + (f" (expected_diff: {label}, tick {at})" if label else ""))
                 continue
             if at is None:
@@ -729,7 +974,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(describe(recorded[again] if again < len(recorded) else None,
                                    got[again] if again < len(got) else None, ("grabada", names[1])))
                 continue
-            label = None if args.strict else declared_difference(ref, got, wakes)
+            label = None if args.strict else declared_difference(ref, got, wakes, ci)
             if label is not None:
                 print(f"semilla {seed}: distinta desde el tick {at} (diferencia esperada: {label}; "
                       f"probada en los {len(got)} ticks)")

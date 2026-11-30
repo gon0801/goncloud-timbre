@@ -149,8 +149,8 @@ def ci_kept_by(
 ) -> frozenset[tuple[str, int]]:
     """The CI edges a hold or deferral keeps alive, decided by the `KINDS` row.
 
-    PR-F2b only has to add the reason to `F2_ci_done.keeps_edge_on`; no caller has a
-    second copy of the rule.
+    PR-F2b added `SILENCED` and `ESCALATED` to `F2_ci_done.keeps_edge_on`; no caller
+    has a second copy of the rule.
     """
     if reason in KINDS["F2_ci_done"].keeps_edge_on:
         return frozenset(prs)
@@ -227,6 +227,7 @@ def retain(
     for item in held:
         # The quota hold freezes the project's PR baseline through `pr_frozen`, so it
         # needs no separate keep; only the two holds the old code kept edges for do.
+        # The F2b row decides: since PR-F2b a silence keeps it too, like F9 and F7.
         if item.reason not in (HoldReason.NONSTANDARD, HoldReason.SILENCED):
             continue
         edge = ci_edge(item.hecho)

@@ -490,6 +490,207 @@ class TestOnlyProvenTextsAreDeclared(unittest.TestCase):
         self.assertIsNone(replay_diff.declared_difference(base, head))
 
 
+class TestOnlyAProvenF2bAfterASilenceIsDeclared(unittest.TestCase):
+    """`f2b_silence` accepts the F2b the silence ate and nothing riding along with it."""
+
+    KEY = "f2b:proj-2:pr232:sha-1:failing"
+    MESSAGE = "[TIMBRE] F2_ci_done (proj-2): PR #232 en sha-1: CI terminó con fallo"
+    QUIET = {"tick": 0, "at": "2026-12-04T13:03:00Z", "status": "ok", "hechos": 1,
+             "state": {"streak": {"proj-2": 0}}}
+    # The CI finished while proj-2 was silenced: both ticks hold it and count it.
+    HELD = {"tick": 1, "at": "2026-12-04T13:04:00Z", "status": "ok", "hechos": 2,
+            "state": {"silence": {"proj-2": "manual"}, "streak": {"proj-2": 0}}}
+    # Still silenced: the head derives the fact again, the base's edge is already gone.
+    REPEAT = {"tick": 2, "at": "2026-12-04T13:05:00Z", "status": "ok", "hechos": 2,
+              "state": {"silence": {"proj-2": "manual"}, "streak": {"proj-2": 0}}}
+    REPEAT_HEAD = {**REPEAT, "hechos": 3}
+
+    def _send(self, cid: str | None = None, message: str | None = None,
+              session: str = "sess-3") -> list:
+        return [session, cid or replay_diff._notice_cid(self.KEY), message or self.MESSAGE]
+
+    def _sounds(self, send: list | None = None, **fields: object) -> dict:
+        tick = {
+            "tick": 3,
+            "at": "2026-12-04T13:06:00Z",
+            "status": "ok",
+            "hechos": 1,
+            "sends": [send if send is not None else self._send()],
+            "state": {"sent+": {self.KEY: ["sent", replay_diff._notice_cid(self.KEY)]},
+                      "streak": {"proj-2": 1}},
+        }
+        tick.update(fields)
+        return tick
+
+    def _base(self) -> list[dict]:
+        return [self.QUIET, self.HELD, self.REPEAT,
+                {"tick": 3, "at": "2026-12-04T13:06:00Z", "status": "ok", "hechos": 0,
+                 "state": {"streak": {"proj-2": 0}}}]
+
+    def _head(self, sounds: dict | None = None) -> list[dict]:
+        return [self.QUIET, self.HELD, self.REPEAT_HEAD, sounds or self._sounds()]
+
+    def _evidence(self, head_held: list[dict] | None = None) -> tuple[list, list]:
+        base_held = [{}, {self.KEY: "suppressed_silenced"}, {}, {}]
+        return base_held, head_held if head_held is not None else [
+            {}, {self.KEY: "suppressed_silenced"}, {self.KEY: "suppressed_silenced"}, {}
+        ]
+
+    def test_the_f2b_that_outlived_a_silence_is_declared(self) -> None:
+        self.assertEqual(
+            replay_diff.declared_difference(self._base(), self._head(), None, self._evidence()),
+            "F2b-silencio",
+        )
+
+    def test_the_fact_a_waiting_edge_derives_again_is_explained(self) -> None:
+        # Nothing is sent: the head keeps counting the fact its kept edge derives and
+        # the base stopped deriving it. That, and only that, may move.
+        late = {"tick": 3, "at": "2026-12-04T13:06:00Z", "status": "ok", "hechos": 1,
+                "state": {"silence": {"proj-2": "manual"}, "streak": {"proj-2": 0}}}
+        base = [self.QUIET, self.HELD, self.REPEAT, late]
+        head = [self.QUIET, self.HELD, self.REPEAT_HEAD, {**late, "hechos": 2}]
+        held = {self.KEY: "suppressed_silenced"}
+        self.assertEqual(
+            replay_diff.declared_difference(
+                base, head, None, ([{}, held, {}, {}], [{}, held, held, held])
+            ),
+            "F2b-silencio",
+        )
+        self.assertIsNone(
+            replay_diff.declared_difference(base, head, None, ([{}, held, {}, {}], [{}, held, {}, {}])),
+            "un tick que no conserva el borde no explica su hecho",
+        )
+        # Waiting-only: a fact only the head derived, that both runs never held.
+        spurious = "f2b:proj-2:pr999:sha-1:passing"
+        self.assertIsNone(
+            replay_diff.declared_difference(
+                base, head, None,
+                ([{}, held, {}, {}],
+                 [{}, held, {spurious: "suppressed_silenced"}, {spurious: "suppressed_silenced"}]),
+            ),
+            "una clave que la base nunca retuvo no es un borde que esperaba",
+        )
+
+    def test_without_the_kept_edges_nothing_is_declared(self) -> None:
+        self.assertIsNone(replay_diff.declared_difference(self._base(), self._head()))
+        self.assertIsNone(
+            replay_diff.declared_difference(self._base(), self._head(), None, ([], []))
+        )
+
+    def test_a_notice_that_is_not_one_f2b_fact_is_not_this(self) -> None:
+        other = "[TIMBRE] F3_review_cancelled (proj-2): La revisión run-1 del PR #232 falló."
+        grouped = "[TIMBRE] F1_worker_idle+F2_ci_done (proj-2): 345s sin actividad.; " \
+                  "F2_ci_done: PR #232 en sha-1: CI terminó con fallo"
+        for name, send in (("another fact", self._send(message=other)),
+                           ("a grouped notice", self._send(message=grouped))):
+            with self.subTest(name=name):
+                self.assertIsNone(
+                    replay_diff.declared_difference(
+                        self._base(), self._head(self._sounds(send=send)), None, self._evidence()
+                    )
+                )
+
+    def test_the_notice_must_name_the_head_and_state_its_mark_carries(self) -> None:
+        for name, send in (
+            ("another head", self._send(message=self.MESSAGE.replace("sha-1", "sha-12"))),
+            ("another state", self._send(message=self.MESSAGE.replace("con fallo", "con éxito"))),
+            ("another PR", self._send(message=self.MESSAGE.replace("#232", "#233"))),
+            ("another project", self._send(message=self.MESSAGE.replace("(proj-2)", "(proj-3)"))),
+            ("another cid", self._send(cid="0" * 24)),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(
+                    replay_diff.declared_difference(
+                        self._base(), self._head(self._sounds(send=send)), None, self._evidence()
+                    )
+                )
+
+    def test_the_base_must_be_the_one_that_lost_the_edge(self) -> None:
+        base = self._base()
+        base[0] = {**self.QUIET, "state": {"sent+": {self.KEY: ["sent", "c" * 24]},
+                                          "streak": {"proj-2": 1}}}
+        self.assertIsNone(
+            replay_diff.declared_difference(base, self._head(), None, self._evidence())
+        )
+
+    def test_a_project_that_was_not_silenced_or_still_is_not_this(self) -> None:
+        base = self._base()
+        for index in (1, 2):
+            base[index] = {**base[index], "state": {"streak": {"proj-2": 0}}}
+        head = [self.QUIET, {**self.HELD, "state": {"streak": {"proj-2": 0}}},
+                {**self.REPEAT_HEAD, "state": {"streak": {"proj-2": 0}}}, self._sounds()]
+        self.assertIsNone(
+            replay_diff.declared_difference(base, head, None, self._evidence()),
+            "nunca estuvo en silencio",
+        )
+        still = {**self._sounds(), "state": {
+            "sent+": {self.KEY: ["sent", replay_diff._notice_cid(self.KEY)]},
+            "silence": {"proj-2": "manual"}, "streak": {"proj-2": 1}}}
+        self.assertIsNone(
+            replay_diff.declared_difference(self._base(), self._head(still), None, self._evidence()),
+            "seguía en silencio cuando sonó",
+        )
+
+    def test_the_notice_needs_the_exact_key_held_before_it(self) -> None:
+        """Correctly sized evidence that never held that key explains nothing."""
+        other = "f2b:proj-2:pr233:sha-1:failing"
+        for name, base_held, head_held in (
+            ("nobody held it", [{}, {other: "suppressed_silenced"}, {}, {}],
+             [{}, {other: "suppressed_silenced"}, {other: "suppressed_silenced"}, {}]),
+            ("only the head held it", [{}, {}, {}, {}],
+             [{}, {self.KEY: "suppressed_silenced"}, {self.KEY: "suppressed_silenced"}, {}]),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(replay_diff.declared_difference(
+                    self._base(), self._head(), None, (base_held, head_held)))
+
+    def test_a_delivery_mark_the_head_lost_is_not_this(self) -> None:
+        base = self._base()
+        base[3] = json.loads(json.dumps(base[3]))
+        base[3]["state"]["sent+"] = {"f3a:proj-2:pr232:run-1": ["sent", "d" * 24]}
+        self.assertIsNone(
+            replay_diff.declared_difference(base, self._head(), None, self._evidence()),
+            "la cabeza perdió una marca que la base escribió",
+        )
+
+    def test_anything_else_that_moves_is_not_this(self) -> None:
+        for name, mutate in (
+            ("a telegram", lambda tick: tick.setdefault("telegrams", []).append("Timbre en m.")),
+            ("a recover", lambda tick: tick.setdefault("recovers", []).append(["sess-3", "c" * 24])),
+            ("the status", lambda tick: tick.__setitem__("status", "busy")),
+            ("a second fact counted", lambda tick: tick.__setitem__("hechos", 4)),
+            ("the streak by two", lambda tick: tick["state"].__setitem__("streak", {"proj-2": 2})),
+            ("the streak lost", lambda tick: tick["state"].__setitem__("streak", {"proj-2": 0})),
+            ("a silence added", lambda tick: tick["state"].__setitem__(
+                "silence", {"proj-2": "manual", "proj-3": "manual"})),
+        ):
+            with self.subTest(name=name):
+                sounds = self._sounds()
+                mutate(sounds)
+                self.assertIsNone(
+                    replay_diff.declared_difference(
+                        self._base(), self._head(sounds), None, self._evidence()
+                    )
+                )
+
+    def test_a_lost_or_duplicated_send_is_not_this(self) -> None:
+        base = self._base()
+        lost = self._head()
+        lost[3] = {**lost[3], "sends": [], "state": {"streak": {"proj-2": 0}}}
+        self.assertIsNone(replay_diff.declared_difference(base, lost, None, self._evidence()))
+        twice = self._sounds()
+        twice["sends"] = [self._send(), self._send()]
+        self.assertIsNone(
+            replay_diff.declared_difference(base, self._head(twice), None, self._evidence())
+        )
+
+    def test_a_delivery_mark_without_its_notice_is_not_this(self) -> None:
+        sounds = {**self._sounds(), "sends": []}
+        self.assertIsNone(
+            replay_diff.declared_difference(self._base(), self._head(sounds), None, self._evidence())
+        )
+
+
 def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "tick.py") -> Path:
     """A copy of this checkout's timbre/ with one edit: a head that regresses on purpose."""
     import shutil
@@ -511,16 +712,29 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
             code = replay_diff.main(["--base-tree", str(ROOT), "--head", str(head), *extra])
         return code, out.getvalue()
 
-    def test_the_lost_f2b_of_seed_169_is_an_undeclared_difference(self) -> None:
-        # Seed 169 has a PR whose CI finishes while its project waits for a provider:
-        # the frozen PR baseline keeps that edge for the tick the wait ends. Without the
-        # freeze the edge is consumed silently and the tick reports one fact more.
+    def test_an_f2b_the_edge_rule_loses_is_an_undeclared_difference(self) -> None:
+        """The pre-PR-F2b row loses the fact the silence ate, and the net says so.
+
+        Seed 25 leaves the edge waiting under a silence and seed 327 hears it once the
+        silence is gone; with the old row both are lost. Neither is declared.
+        """
+        row = (
+            '            kind="F2_ci_done",\n'
+            '            targets=_TO_ORCH,\n'
+            '            edge="baseline_ci",\n'
+        )
+        old_row = (
+            row
+            + '            keeps_edge_on=frozenset({HoldReason.QUOTA, HoldReason.NONSTANDARD,\n'
+              '                                     Deferral.ORCH_BUSY, Deferral.SEND_ERROR,\n'
+              '                                     Deferral.RECOVER_TRANSIENT}),'
+        )
         with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "pr_frozen=plan.view.pr_frozen | frozenset(plan.quota.blocked),",
-                                 "pr_frozen=plan.view.pr_frozen | frozenset(),")
-            code, output = self._diff(head, "--seed-list", "169")
-        self.assertEqual(code, replay_diff.EXIT_DIFF)
-        self.assertIn("semilla 169: DISTINTA en el tick 12", output)
+            old = _mutated_tree(Path(tmp), row + "            keeps_edge_on=_EDGE_KEPT_ALWAYS,",
+                                old_row, module="models.py")
+            code, output = self._diff(old, "--seed-list", "25,327")
+        self.assertEqual(code, replay_diff.EXIT_DIFF, output)
+        self.assertIn("2 semillas, 2 con diferencias no declaradas", output)
         self.assertNotIn("esperada", output)
 
     def test_a_23_hex_cid_after_a_cut_migration_is_undeclared_in_every_seed(self) -> None:
@@ -542,6 +756,60 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
             )
         self.assertEqual(code, replay_diff.EXIT_DIFF)
         self.assertIn("semilla 17: DISTINTA", output)
+
+    def test_the_f2b_that_outlived_a_silence_is_declared_and_a_leak_is_not(self) -> None:
+        # The base is this checkout with PR-F2b's row given back: the same two seeds
+        # then differ exactly by the F2b the silence ate (seed 25 keeps it waiting,
+        # seed 327 hears it once the silence is gone).
+        new_row = (
+            '            kind="F2_ci_done",\n'
+            '            targets=_TO_ORCH,\n'
+            '            edge="baseline_ci",\n'
+            '            keeps_edge_on=_EDGE_KEPT_ALWAYS,\n'
+        )
+        old_row = (
+            '            kind="F2_ci_done",\n'
+            '            targets=_TO_ORCH,\n'
+            '            edge="baseline_ci",\n'
+            '            keeps_edge_on=frozenset({HoldReason.QUOTA, HoldReason.NONSTANDARD,\n'
+            '                                     Deferral.ORCH_BUSY, Deferral.SEND_ERROR,\n'
+            '                                     Deferral.RECOVER_TRANSIENT}),\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            base = _mutated_tree(Path(tmp), new_row, old_row, module="models.py")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = replay_diff.main(["--base-tree", str(base), "--head", str(ROOT),
+                                         "--seed-list", "25,327"])
+            self.assertEqual(code, replay_diff.EXIT_SAME, out.getvalue())
+            for seed in (25, 327):
+                self.assertRegex(out.getvalue(),
+                                 rf"semilla {seed}: distinta desde el tick \d+ "
+                                 rf"\(diferencia esperada: F2b-silencio;")
+
+        # A head that wakes a silenced project with it is not the change we declared:
+        # the fact escapes the silence hold and the delivery check both.
+        with tempfile.TemporaryDirectory() as tmp:
+            leak = _mutated_tree(
+                Path(tmp), "        if silenced(hecho.project_id):",
+                '        if silenced(hecho.project_id) and hecho.kind != "F2_ci_done":',
+                module="decide.py",
+            )
+            delivery = leak / "timbre" / "delivery.py"
+            text = delivery.read_text(encoding="utf-8")
+            old = 'if self.outlet.silenced(pid or ""):'
+            self.assertEqual(text.count(old), 1)
+            delivery.write_text(
+                text.replace(old, 'if self.outlet.silenced(pid or "") '
+                                  'and "F2_ci_done" not in kind_label:'),
+                encoding="utf-8",
+            )
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = replay_diff.main(["--base-tree", str(ROOT), "--head", str(leak),
+                                         "--seed-list", "25,327"])
+            self.assertEqual(code, replay_diff.EXIT_DIFF, out.getvalue())
+            self.assertIn("2 semillas, 2 con diferencias no declaradas", out.getvalue())
 
     def test_the_spanish_f2b_is_declared_and_a_bent_one_is_not(self) -> None:
         spanish = 'f"PR #{num} en {pr.head_sha[:8]}: CI terminó {_CI_DONE[pr.ci_state]}"'

@@ -246,13 +246,15 @@ def run_segment(
     *,
     export_after: bool = False,
     wakes: list[list[dict[str, Any]]] | None = None,
+    ci_held: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Run ticks [start, stop) of the scenario on the workspace, resuming its world.
 
     `wakes` is the evidence a declared rehearsal difference needs: when it is given,
     one entry per tick with the wake confirmations that tick announced (project and the
-    coordinator it woke). It stays outside the trace, so every recorded trace keeps its
-    bytes.
+    coordinator it woke). `ci_held` is the evidence PR-F2b's declared difference needs:
+    one entry per tick with the F2b keys that tick kept under a silence or an
+    escalation. Both stay outside the trace, so every recorded trace keeps its bytes.
     """
     import timbre
     import timbre.cli
@@ -302,9 +304,11 @@ def run_segment(
                 if action.get("event") == "wake_confirmed"
             ]
             dry = _dry_actions(report.actions)
+            held = held_f2b(report.actions)
         except Exception as exc:  # the trace shows the crash instead of hiding the rest
             entry["error"] = f"{type(exc).__name__}: {exc}"
             dry = {}
+            held = {}
         sends, recovers = _split_sends(world.sends[marks[0]:])
         current = project_state(workspace.state_dir)
         entry.update({
@@ -321,6 +325,8 @@ def run_segment(
         traces.append(_compact(entry))
         if wakes is not None:
             wakes.append(confirmed)
+        if ci_held is not None:
+            ci_held.append(held)
     if export_after:
         timbre.cli.main(["state", "export-v1", "--state-dir", str(workspace.state_dir), "--json"],
                         stdout=io.StringIO())
@@ -334,6 +340,29 @@ def _state_delta(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
     delta = {"sent+": changed, "sent-": removed}
     delta.update({name: current[name] for name in ("streak", "silence", "quota", "queue")})
     return {k: v for k, v in delta.items() if v not in ([], {})}
+
+
+def held_f2b(actions: tuple[dict[str, Any], ...]) -> dict[str, str]:
+    """The F2b keys this tick kept under a silence or an escalation, and the event.
+
+    A `suppressed_silenced` or `escalated_unresponsive` event names the fact or the
+    notice it held; the F2b keys inside it are the edges PR-F2b keeps alive. This is
+    evidence for `tools/replay_diff.py::f2b_silence`, so it travels beside the trace
+    and never inside it: a recorded trace keeps its bytes.
+    """
+    held: dict[str, str] = {}
+    for action in actions:
+        name = str(action.get("event", ""))
+        key = action.get("fact_key")
+        kind = str(action.get("kind") or "")
+        if name not in ("suppressed_silenced", "escalated_unresponsive"):
+            continue
+        if not isinstance(key, str) or "F2_ci_done" not in kind:
+            continue
+        for part in key.split("|"):
+            if part.startswith("f2b:"):
+                held[part] = name
+    return held
 
 
 def run_scenario(scenario: Scenario, root: Path) -> list[dict[str, Any]]:

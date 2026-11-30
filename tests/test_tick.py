@@ -9,19 +9,23 @@ in all three phases and assert the exact order of the Telegrams and the discards
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import io
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 
+from timbre import keys as timbre_keys
 from timbre import run_tick
-from timbre.ledger import AlertPhase, Ledger, PHASE_BY_KIND, QueuedAlert
+from timbre.cli import main
+from timbre.ledger import AlertPhase, Ledger, PHASE_BY_KIND, QueuedAlert, WakeCheck
+from timbre.store import SilenceStore
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from support.ao_world import AoWorld, WorldProject, WorldSession  # noqa: E402
+from support.ao_world import AoWorld, WorldPr, WorldProject, WorldSession  # noqa: E402
 
 
 def _utc(hour: int, minute: int, second: int = 0) -> datetime:
@@ -261,6 +265,128 @@ class TestEveryRetriedAlertLeavesTheQueueAtOnce(unittest.TestCase):
             after = Ledger.load(state_dir / "state.json")
             self.assertTrue(after.marks.delivered(second))
             self.assertFalse(after.alerts)
+
+
+class TestAF2bSurvivesASilence(unittest.TestCase):
+    """PR-F2b (§11 #5): an F2b edge outlives a silence or an escalation, like F9's and F7's.
+
+    The PR is pending on the first tick; its CI finishes while the project is silenced
+    (or in the very tick that escalates the project). Removing the silence brings it
+    back as news, one `f2b:` notice with the same head and CI state, and it sounds once.
+    """
+
+    SHA = "sha-13"
+    KEY = "f2b:proj-a:pr13:sha-13:passing"
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state_dir = Path(temp.name)
+        self.world = AoWorld()
+        self.world.projects["proj-a"] = WorldProject(
+            id="proj-a", repo="https://github.com/owner/repo-1"
+        )
+        self.world.sessions["orch-a"] = WorldSession(
+            id="orch-a",
+            project_id="proj-a",
+            role="orchestrator",
+            activity="idle",
+            last_activity_at=_stamp(_utc(9, 0)),
+            updated_at=_stamp(_utc(9, 0)),
+        )
+        # Settled (idle for 180 s, older than the coordinator) so F1 stays quiet and
+        # F2b does not wait for a worker that could still push.
+        self.world.sessions["w-a"] = WorldSession(
+            id="w-a",
+            project_id="proj-a",
+            role="worker",
+            activity="idle",
+            last_activity_at=_stamp(_utc(8, 57)),
+            updated_at=_stamp(_utc(8, 58)),
+            prs=[13],
+        )
+        self.world.prs.append(
+            WorldPr(
+                repo="owner/repo-1",
+                number=13,
+                head_sha=self.SHA,
+                ci="pending",
+                updated_at=_stamp(_utc(8, 57)),
+            )
+        )
+
+    def tick(self, at: datetime) -> object:
+        return run_tick(
+            state_dir=self.state_dir,
+            machine="gon-pc",
+            runner=self.world,
+            notifier=self.world.notifier,
+            ao_bin="ao",
+            gh_bin="gh",
+            now=lambda: at,
+        )
+
+    def silence(self, *argv: str) -> None:
+        code = main([*argv, "--state-dir", str(self.state_dir)], stdout=io.StringIO())
+        self.assertEqual(code, 0, f"timbre {' '.join(argv)} had to succeed")
+
+    def finish_ci(self, at: datetime) -> None:
+        pr = self.world.prs[0]
+        pr.ci, pr.updated_at = "passing", _stamp(at)
+
+    def streak(self, count: int) -> None:
+        """The coordinator already ignored `count` notices of the project."""
+        ledger = Ledger.load(self.state_dir / "state.json")
+        for _ in range(count):
+            ledger.attention.note_sent(
+                "proj-a", WakeCheck(orch_id=None, fact_key=None, sent_at=None)
+            )
+        ledger.save(self.state_dir / "state.json")
+
+    def assert_one_f2b_send(self) -> None:
+        self.assertEqual(len(self.world.sends), 1, f"sends: {self.world.sends}")
+        argv = self.world.sends[0]
+        self.assertEqual(argv[argv.index("--session") + 1], "orch-a")
+        self.assertEqual(
+            argv[argv.index("--client-message-id") + 1],
+            timbre_keys.client_message_id(self.KEY),
+        )
+        self.assertIn(
+            "[TIMBRE] F2_ci_done (proj-a): PR #13 en sha-13: CI terminó con éxito",
+            argv[argv.index("--message") + 1],
+        )
+        self.assertTrue(Ledger.load(self.state_dir / "state.json").marks.delivered(self.KEY))
+
+    def test_a_ci_done_during_silence_sounds_after_silence_rm(self) -> None:
+        self.tick(_utc(9, 0))  # The PR is pending: the baseline adopts it.
+        self.silence("silence", "add", "proj-a", "--reason", "manual")
+        self.finish_ci(_utc(9, 2))
+        self.tick(_utc(9, 2))
+        self.assertEqual(self.world.sends, [], "un proyecto silenciado no despierta al coordinador")
+
+        self.silence("silence", "rm", "proj-a")
+        self.tick(_utc(9, 4))
+        self.assert_one_f2b_send()
+
+        self.tick(_utc(9, 6))  # Once per episode: the same edge never sounds twice.
+        self.assertEqual(len(self.world.sends), 1)
+
+    def test_a_ci_done_in_the_escalation_tick_sounds_after_silence_rm(self) -> None:
+        self.tick(_utc(9, 0))  # The PR is pending: the baseline adopts it.
+        self.streak(2)
+        self.finish_ci(_utc(9, 2))
+        report = self.tick(_utc(9, 2))
+        self.assertEqual(self.world.sends, [], "la escalada silencia el tick, no lo entrega")
+        self.assertIn("escalated_unresponsive", [a["event"] for a in report.actions])
+        self.assertEqual(len(self.world.telegrams), 1)
+        self.assertTrue(
+            SilenceStore.load(self.state_dir / "silence.json").is_silenced("proj-a"),
+            "la escalada deja el proyecto en silencio",
+        )
+
+        self.silence("silence", "rm", "proj-a")
+        self.tick(_utc(9, 4))
+        self.assert_one_f2b_send()
 
 
 if __name__ == "__main__":
