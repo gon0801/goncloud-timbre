@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -837,6 +838,77 @@ class TestReadFoto(unittest.TestCase):
                 sum(1 for c in r4.calls if len(c) > 2 and c[1] == "project" and c[2] == "get"),
                 1,
             )
+
+    def test_repo_cache_keeps_production_bytes_sorted_ascii_and_ordered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = Path(tmpdir) / "repo_cache.json"
+            t0 = datetime(2026, 11, 22, 20, 0, 0, tzinfo=timezone.utc)
+            runner = FakeRunner(
+                {
+                    ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
+                    ("/bin/ao", "--version"): _ao_version_ok(),
+                    ("/bin/ao", "project", "ls", "--json"): _ok(
+                        {"projects": [{"id": "café"}]}
+                    ),
+                    ("/bin/ao", "project", "get", "café", "--json"): _ok(
+                        {
+                            "status": "ok",
+                            "project": {
+                                "id": "café",
+                                "repo": "https://github.com/gon0801/repo-cafe",
+                            },
+                        }
+                    ),
+                    (
+                        "/bin/ao",
+                        "session",
+                        "ls",
+                        "-a",
+                        "--include-terminated",
+                        "--json",
+                    ): _ok({"data": []}),
+                    (
+                        "/bin/gh",
+                        "pr",
+                        "list",
+                        "--repo",
+                        "gon0801/repo-cafe",
+                        "--state",
+                        "open",
+                        "--limit",
+                        "200",
+                        "--json",
+                        "number,state,headRefOid,updatedAt,statusCheckRollup",
+                    ): _ok([]),
+                }
+            )
+
+            outcome = read_foto(
+                runner=runner,
+                ao_bin="/bin/ao",
+                gh_bin="/bin/gh",
+                repo_cache_path=cache_path,
+                cache_ttl_seconds=900,
+                now=lambda: t0,
+            )
+            self.assertIsInstance(outcome, FotoOk)
+
+            # Byte for byte what `0f310c2` wrote: root keys sorted (`entries`
+            # before `version`), the non-ASCII project id escaped, two-space indent
+            # and a trailing newline. The base opened the file in text mode, so the
+            # newlines are the platform's.
+            expected = (
+                "{\n"
+                '  "entries": {\n'
+                '    "caf\\u00e9": {\n'
+                '      "cached_at": "2026-11-22T20:00:00Z",\n'
+                '      "github_repo": "gon0801/repo-cafe"\n'
+                "    }\n"
+                "  },\n"
+                '  "version": 1\n'
+                "}\n"
+            ).replace("\n", os.linesep)
+            self.assertEqual(cache_path.read_bytes(), expected.encode("utf-8"))
 
     def test_terminated_orchestrator_project_still_fetches_open_prs_for_f4(self) -> None:
         runner = FakeRunner(

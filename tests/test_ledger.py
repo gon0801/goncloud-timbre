@@ -15,7 +15,7 @@ from unittest import mock
 from timbre import keys
 from timbre.ledger import Baseline, Ledger
 from timbre.models import format_utc_timestamp
-from timbre.state import PidLock, atomic_write_json
+from timbre.store import OsLock, atomic_write_json
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
@@ -1158,7 +1158,7 @@ class TestExportV1Cli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             atomic_write_json(state_dir / "state.json", {"version": 1})
-            lock = PidLock(state_dir / "timbre.lock")
+            lock = OsLock(state_dir / "timbre.tick.lock")
             self.assertTrue(lock.acquire())
             try:
                 out = io.StringIO()

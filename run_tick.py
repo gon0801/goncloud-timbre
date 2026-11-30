@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from timbre.cli import main  # noqa: E402
-from timbre.state import default_state_dir  # noqa: E402
+from timbre.store import default_state_dir  # noqa: E402
 
 
 def _resolve_state_dir(argv: list[str]) -> Path:

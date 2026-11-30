@@ -20,7 +20,6 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import json
-import os
 from pathlib import Path
 import shutil
 from typing import Any, Callable, Mapping
@@ -34,10 +33,11 @@ from timbre.models import (
     parse_utc_timestamp,
 )
 from timbre.quota import QuotaBook, QuotaWait
-from timbre.state import (
+from timbre.store import (
     StateCorruptionError,
     atomic_write_json,
     load_last_foto,
+    move_file,
 )
 
 STATE_VERSION = 2
@@ -1378,8 +1378,7 @@ class Ledger:
         backups = path.parent / "respaldos"
         target = backups / f"last_foto.v1.{self._stamp()}.json"
         try:
-            backups.mkdir(parents=True, exist_ok=True)
-            os.replace(source, target)
+            move_file(source, target)
         except OSError as exc:
             self._emit(
                 {

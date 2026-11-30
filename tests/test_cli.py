@@ -20,7 +20,7 @@ from timbre.cli import EXIT_CLI_CONTRACT_ERROR, main
 from timbre.ledger import Ledger, Mark
 from timbre.lector import read_foto
 from timbre.quota import ProviderStopKind, QuotaWait
-from timbre.state import atomic_write_json
+from timbre.store import atomic_write_json
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:

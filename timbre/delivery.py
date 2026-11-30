@@ -58,7 +58,7 @@ from timbre.ledger import (
 )
 from timbre.models import Deferral, HoldReason, SessionSnapshot, format_utc_timestamp
 from timbre.quota import ack_notice
-from timbre.state import SilenceStore
+from timbre.store import SilenceStore
 from timbre.store import Telemetry
 
 if TYPE_CHECKING:  # the tick owns the config and imports this module

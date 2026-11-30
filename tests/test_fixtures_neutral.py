@@ -16,7 +16,7 @@ import unittest
 
 from timbre.decide import fact_client_message_id
 from timbre.ledger import Ledger
-from timbre.state import load_last_foto
+from timbre.store import load_last_foto
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE_FIXTURES = ROOT / "tests" / "fixtures" / "state"

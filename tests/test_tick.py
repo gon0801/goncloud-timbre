@@ -133,7 +133,7 @@ class TestTheThreeAlertPhases(unittest.TestCase):
         self.assertEqual(AlertPhase.AFTER_QUOTA.value, 3)
 
         # proj-b is silenced, so its F5 waits for AFTER_QUOTA and is discarded there.
-        from timbre.state import SilenceStore
+        from timbre.store import SilenceStore
 
         silence = SilenceStore.load(self.state_dir / "silence.json")
         silence.add("proj-b", "prueba", self.at(9, 0))

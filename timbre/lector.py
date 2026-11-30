@@ -36,7 +36,6 @@ from timbre.guard import (
     is_valid_github_repo,
     run_guarded,
 )
-
 from timbre.models import (
     SCHEMA_VERSION,
     QUIET_REPORT_STATES,
@@ -62,6 +61,7 @@ from timbre.models import (
     format_utc_timestamp,
     parse_utc_timestamp,
 )
+from timbre.store import atomic_write_json
 
 MACOS_AO_FALLBACK = "/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao"
 WINDOWS_GH_FALLBACK = r"C:\Program Files\GitHub CLI\gh.exe"
@@ -312,21 +312,9 @@ def _save_repo_cache(path: Path, entries: Mapping[str, tuple[str | None, datetim
             for project_id, (repo, cached_at) in sorted(entries.items())
         },
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    try:
-        with tmp_path.open("w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+    # The cache predates the shared writer: production stored it with the root keys
+    # sorted and every non-ASCII character escaped. Keep those bytes as they were.
+    atomic_write_json(path, payload, sort_keys=True, ensure_ascii=True)
 
 
 @dataclass(frozen=True, slots=True)

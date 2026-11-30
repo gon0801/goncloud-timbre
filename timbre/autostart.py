@@ -11,7 +11,7 @@ import sys
 from typing import Any
 
 from timbre.guard import CommandRunner, run_guarded
-from timbre.state import default_state_dir
+from timbre.store import default_state_dir
 
 DEFAULT_MACOS_LABEL = "ai.goncloud.timbre"
 DEFAULT_WINDOWS_TASK = "GoncloudTimbre"

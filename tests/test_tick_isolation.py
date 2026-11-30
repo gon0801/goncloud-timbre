@@ -17,7 +17,7 @@ import unittest
 
 from timbre import CmdResult, NotifyResult, read_foto, run_tick
 from timbre.models import DaemonOffline, FotoOk
-from timbre.state import SilenceStore
+from timbre.store import SilenceStore
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
 MACHINE = "mac.lan"

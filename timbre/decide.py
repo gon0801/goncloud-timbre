@@ -46,7 +46,7 @@ from timbre.quota import QuotaStep, is_quota_error, step as quota_step
 
 if TYPE_CHECKING:  # no runtime import: the tick owns the config and imports this module
     from timbre.tick import TickConfig
-    from timbre.state import SilenceStore
+    from timbre.store import SilenceStore
 
 ProviderLookup = Callable[[str, str], str | None]
 

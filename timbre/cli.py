@@ -40,14 +40,14 @@ from timbre.rules import (
     sync_project_rules,
 )
 from timbre.ledger import Baseline, Ledger
-from timbre.state import (
-    PidLock,
+from timbre.store import (
+    OsLock,
     SilenceStore,
     StateCorruptionError,
+    Telemetry,
     atomic_write_json,
     default_state_dir,
 )
-from timbre.store import Telemetry
 
 EXIT_OK = 0
 EXIT_DAEMON_OFFLINE = 2
@@ -156,7 +156,7 @@ def _build_parser() -> argparse.ArgumentParser:
     tick_parser.add_argument(
         "--state-dir",
         default=None,
-        help="Directory for timbre.lock, state.json, silence.json, last_foto.json, events.jsonl.",
+        help="Directory for timbre.tick.lock, state.json, silence.json, last_foto.json, events.jsonl.",
     )
     tick_parser.add_argument(
         "--machine",
@@ -690,7 +690,7 @@ def _emit_state_error(exc: StateCorruptionError, *, as_json: bool, out: TextIO) 
 def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
     state_dir = Path(args.state_dir) if args.state_dir is not None else default_state_dir()
     silence_path = state_dir / "silence.json"
-    lock_path = state_dir / "timbre.lock"
+    lock_path = state_dir / "timbre.tick.lock"
 
     if args.silence_cmd == "ls":
         try:
@@ -708,7 +708,7 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_OK
 
     if args.silence_cmd == "add":
-        with PidLock(lock_path) as lock:
+        with OsLock(lock_path) as lock:
             if not lock.acquired:
                 return _emit_silence_busy(args, state_dir, out)
             try:
@@ -732,7 +732,7 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_OK
 
     if args.silence_cmd == "rm":
-        with PidLock(lock_path) as lock:
+        with OsLock(lock_path) as lock:
             if not lock.acquired:
                 return _emit_silence_busy(args, state_dir, out)
             try:
@@ -771,8 +771,8 @@ def _handle_state(args: argparse.Namespace, out: TextIO) -> int:
         return 1
     state_path = state_dir / "state.json"
     last_foto_path = state_dir / "last_foto.json"
-    lock_path = state_dir / "timbre.lock"
-    with PidLock(lock_path) as lock:
+    lock_path = state_dir / "timbre.tick.lock"
+    with OsLock(lock_path) as lock:
         if not lock.acquired:
             if args.as_json:
                 _write_json(
