@@ -1,0 +1,407 @@
+"""Turn and progress reading of one `ao session get` window.
+
+AO 0.15.3 omits `turns` when the window does not cross a turn boundary; a wider
+window retries once. The entries still date the worker's newest output, and an entry
+we cannot date must never be read as silence (plan §6.2). `_read_transcript` is the
+single entry point `read_foto` calls.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+import re
+from typing import Any
+
+from timbre.ao import AoClient, AoError, AoFault
+from timbre.models import (
+    VALID_TURN_STATES,
+    ProgressSnapshot,
+    SessionSnapshot,
+    TurnSnapshot,
+    parse_utc_timestamp,
+)
+
+# Measured 2026-11-24: one message or activity expands to several entries, and a
+# 20-message window ended exactly on two injected prompts, hiding the worker's last
+# command 17 s earlier. 60 covered the whole 119 minute turn. The window is only one
+# half of the fix: `progress_covers_turn` says when it did not reach the turn's start.
+TURN_TRANSCRIPT_ENTRIES = 60
+TURN_TRANSCRIPT_RETRY_ENTRIES = 120
+# The provider quota error that carries "reset at" measured 320 characters on
+# 2026-11-24. At cap 200 the CLI omitted the middle, which is where the reset time
+# lives, so the reader never saw it. Cap 400 keeps the whole error with headroom.
+TURN_TRANSCRIPT_CAP = 400
+TURN_TRANSCRIPT_FULL_CAP = 0
+_TRUNCATED_FIELD_RE = re.compile(r"\[\.\.\. \d+ chars omitted \.\.\.\]")
+_FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed", "recovered"})
+_RUNNING_TURN_STATES: frozenset[str] = frozenset({"running"})
+_NO_TRANSCRIPT_MARKERS: tuple[str, ...] = (
+    "no durable transcript",
+    "terminal ui",
+)
+# A session read that fails with these stops the tick even when it says "no transcript".
+_STOP_FAULTS: frozenset[AoFault] = frozenset({AoFault.OFFLINE, AoFault.TRANSIENT})
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptRead:
+    """What one `ao session get` tells us: turns plus the newest durable entry."""
+
+    last_turn: TurnSnapshot | None
+    open_turn: TurnSnapshot | None
+    progress: ProgressSnapshot | None
+    failed_turns: tuple[TurnSnapshot, ...] = ()
+    progress_readable: bool = True
+    progress_covers_turn: bool = True
+    completed_turns: tuple[TurnSnapshot, ...] = ()
+
+
+def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
+    """Return the newest output the harness produced, and whether we could look.
+
+    "No readable output" and "no output" lead to different notices: the first is
+    silence of ours, the second the worker's. Only a readable window with either
+    no entry or a dated one justifies a claim about the worker.
+    """
+    if not isinstance(payload, dict):
+        return None, False
+    transcript = payload.get("transcript")
+    if not isinstance(transcript, dict):
+        return None, False
+    raw_entries = transcript.get("entries")
+    if not isinstance(raw_entries, list):
+        return None, False
+
+    newest_at: datetime | None = None
+    newest_entry: Mapping[str, Any] | None = None
+    newest_sequence: int | None = None
+    undated_sequences: list[int] = []
+    undated_unordered = False
+    for item in raw_entries:
+        if not isinstance(item, Mapping):
+            continue
+        if _is_model_input(item):
+            continue
+        sequence = _entry_sequence(item)
+        raw_at = item.get("createdAt")
+        entry_at: datetime | None = None
+        if isinstance(raw_at, str) and raw_at:
+            try:
+                entry_at = parse_utc_timestamp(raw_at)
+            except ValueError:
+                entry_at = None
+        if entry_at is None:
+            if sequence is None:
+                undated_unordered = True
+            else:
+                undated_sequences.append(sequence)
+            continue
+        if newest_at is None or entry_at > newest_at:
+            newest_at = entry_at
+            newest_entry = item
+            newest_sequence = sequence
+
+    if newest_at is None or newest_entry is None:
+        # Output exists but carries no usable date: we cannot claim the worker is
+        # silent, only that we cannot tell.
+        return None, not (undated_sequences or undated_unordered)
+
+    # An entry we cannot date may still be the newest output. Its sequence settles
+    # that: anything past the dated entry we found means we cannot time the window,
+    # and without a sequence on the dated entry we cannot prove the order at all.
+    if undated_unordered:
+        return None, False
+    if undated_sequences:
+        if newest_sequence is None or max(undated_sequences) > newest_sequence:
+            return None, False
+
+    raw_turn_id = newest_entry.get("turnId")
+    turn_id = raw_turn_id if isinstance(raw_turn_id, str) and raw_turn_id else None
+    return (
+        ProgressSnapshot(
+            last_entry_at=newest_at,
+            last_step=_describe_entry(newest_entry),
+            turn_id=turn_id,
+        ),
+        True,
+    )
+
+
+def _entry_sequence(entry: Mapping[str, Any]) -> int | None:
+    """Return the transcript sequence AO assigns to an entry, when it is readable."""
+    raw = entry.get("sequence")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.strip().isdecimal():
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+    return None
+
+
+def _is_model_input(entry: Mapping[str, Any]) -> bool:
+    """Return True for an entry that carries a prompt into the session."""
+    if entry.get("role") == "user":
+        return True
+    return entry.get("origin") in ("human", "automation")
+
+
+def _describe_entry(entry: Mapping[str, Any]) -> str:
+    """Name the last step in plain words for the coordinator's alert."""
+    kind = entry.get("activityKind") or entry.get("kind")
+    label = kind if isinstance(kind, str) and kind else "entrada"
+    summary = entry.get("summary")
+    if not isinstance(summary, str):
+        summary = entry.get("text")
+    detail = " ".join(summary.split()) if isinstance(summary, str) else ""
+    if not detail:
+        return label
+    return f"{label}: {detail[:120]}"
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedTurns:
+    """Turns worth acting on, each with the order the coordinator reasons about."""
+
+    last_finished: TurnSnapshot | None
+    running: TurnSnapshot | None
+    failed: tuple[TurnSnapshot, ...]
+    completed: tuple[TurnSnapshot, ...] = ()
+
+
+def _parse_turns(payload: Any) -> ParsedTurns | str:
+    """Pick the newest finished and running turns, and retain all failures and completions."""
+    if not isinstance(payload, dict):
+        return "session get payload is not a JSON object"
+    transcript = payload.get("transcript")
+    if not isinstance(transcript, dict):
+        return "session get payload is missing the 'transcript' object"
+    if "turns" not in transcript or transcript.get("turns") is None:
+        return ParsedTurns(last_finished=None, running=None, failed=())
+    raw_turns = transcript.get("turns")
+    if not isinstance(raw_turns, list):
+        return "field 'turns' must be a list"
+
+    finished: list[TurnSnapshot] = []
+    running: list[TurnSnapshot] = []
+    unknown_positions: list[datetime] = []
+    unorderable_unknown = False
+    for item in raw_turns:
+        if not isinstance(item, dict):
+            return "turn item is not an object"
+        turn_id = item.get("id")
+        if not isinstance(turn_id, str) or not turn_id:
+            return "turn item missing string 'id'"
+        state = item.get("state")
+        if not isinstance(state, str) or state not in VALID_TURN_STATES:
+            unknown_raw = item.get("requestedAt") or item.get("startedAt")
+            if isinstance(unknown_raw, str) and unknown_raw:
+                try:
+                    unknown_positions.append(parse_utc_timestamp(unknown_raw))
+                except ValueError:
+                    unorderable_unknown = True
+            else:
+                unorderable_unknown = True
+            continue
+        if state in _RUNNING_TURN_STATES:
+            # A running turn is timed from when it started, not when it was asked
+            # for: the real successor was requested at 00:49:25Z and started at
+            # 01:03:06Z, and using the request time hides 14 minutes of silence.
+            started_raw = item.get("startedAt") or item.get("requestedAt")
+        else:
+            started_raw = item.get("requestedAt") or item.get("startedAt")
+        if not isinstance(started_raw, str) or not started_raw:
+            if state in _FINISHED_TURN_STATES:
+                return "finished turn missing 'requestedAt'"
+            # An undated in-flight turn cannot place itself on the timeline. Skip it
+            # rather than abort the tick: one bad turn must not stop the whole cycle.
+            continue
+        try:
+            started_at = parse_utc_timestamp(started_raw)
+        except ValueError as exc:
+            if state in _FINISHED_TURN_STATES:
+                return f"turn invalid 'requestedAt': {exc}"
+            # Same for an in-flight turn with a date we cannot read: the tick keeps
+            # running for every other project.
+            continue
+        completed_at: datetime | None = None
+        completed_raw = item.get("completedAt")
+        if isinstance(completed_raw, str) and completed_raw:
+            try:
+                completed_at = parse_utc_timestamp(completed_raw)
+            except ValueError as exc:
+                if state in _FINISHED_TURN_STATES:
+                    return f"turn invalid 'completedAt': {exc}"
+                completed_at = None
+        raw_error = item.get("errorMessage")
+        if raw_error is not None and not isinstance(raw_error, str):
+            return "turn 'errorMessage' must be a string or null"
+        snapshot = TurnSnapshot(
+            id=turn_id,
+            state=state,  # type: ignore[arg-type]
+            started_at=started_at,
+            completed_at=completed_at,
+            error=raw_error or None,
+        )
+        if state in _FINISHED_TURN_STATES:
+            finished.append(snapshot)
+        elif state in _RUNNING_TURN_STATES:
+            running.append(snapshot)
+
+    newest_finished: TurnSnapshot | None = None
+    if finished:
+        if unorderable_unknown:
+            newest_finished = None
+        else:
+            newest_finished = max(finished, key=lambda turn: (turn.started_at, turn.id))
+            if unknown_positions and max(unknown_positions) >= newest_finished.started_at:
+                newest_finished = None
+
+    newest_running: TurnSnapshot | None = None
+    if running:
+        if unorderable_unknown:
+            newest_running = None
+        else:
+            newest_running = max(running, key=lambda turn: (turn.started_at, turn.id))
+            if unknown_positions and max(unknown_positions) >= newest_running.started_at:
+                newest_running = None
+
+    failed = tuple(
+        sorted(
+            (turn for turn in finished if turn.state == "failed"),
+            key=lambda turn: (turn.started_at, turn.id),
+            reverse=True,
+        )
+    )
+    return ParsedTurns(
+        last_finished=newest_finished,
+        running=newest_running,
+        failed=failed,
+        completed=tuple(turn for turn in finished if turn.state == "completed"),
+    )
+
+
+def _window_covers_turn(payload: Mapping[str, Any], open_turn: TurnSnapshot | None) -> bool:
+    """Return True when the window reaches back to the open turn's first instant.
+
+    The notice may only claim "no output since the turn started" when this is True.
+    The window counts messages, not entries, so it can start after the turn did.
+    """
+    if open_turn is None:
+        return True
+    transcript = payload.get("transcript")
+    if not isinstance(transcript, Mapping):
+        return False
+    has_more = transcript.get("hasMoreBefore")
+    if has_more is False:
+        return True
+    # A missing flag is drift, not proof that the window reached the beginning.
+    raw_entries = transcript.get("entries")
+    if not isinstance(raw_entries, list):
+        return False
+    earliest: datetime | None = None
+    for item in raw_entries:
+        if not isinstance(item, Mapping):
+            continue
+        raw_at = item.get("createdAt")
+        if not isinstance(raw_at, str) or not raw_at:
+            continue
+        try:
+            entry_at = parse_utc_timestamp(raw_at)
+        except ValueError:
+            continue
+        if earliest is None or entry_at < earliest:
+            earliest = entry_at
+    if earliest is None:
+        return False
+    return earliest <= open_turn.started_at
+
+
+def _quota_error_lost_its_middle(parsed: ParsedTurns) -> bool:
+    """Return True when a failed turn's error came back elided by the CLI cap."""
+    for turn in (*parsed.failed,):
+        if isinstance(turn.error, str) and _TRUNCATED_FIELD_RE.search(turn.error):
+            return True
+    return False
+
+
+def _read_transcript(
+    client: AoClient,
+    session: SessionSnapshot,
+) -> TranscriptRead | None | AoError:
+    """Read the newest transcript window: turns plus the newest entry that dates it.
+
+    AO 0.15.3 omits `turns` when the requested entry window does not cross a turn
+    boundary. That is not a contract error: retry once with a wider window, then
+    keep the turns unknown while still using the entries of the widest window.
+    """
+    windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
+    progress: ProgressSnapshot | None = None
+    progress_readable = True
+
+    for window in windows:
+        template = (
+            f"ao session get <session> --transcript {window} --cap {TURN_TRANSCRIPT_CAP} --json"
+        )
+        turn_payload = client.read(template, [session.id], item_scoped=True, want_object=True)
+        if isinstance(turn_payload, AoError):
+            if turn_payload.fault not in _STOP_FAULTS and turn_payload.mentions(
+                _NO_TRANSCRIPT_MARKERS
+            ):
+                return None
+            return turn_payload
+        transcript = turn_payload.get("transcript")
+        if not isinstance(transcript, dict):
+            return client.shape_error(
+                template, [session.id], "session get payload is missing the 'transcript' object"
+            )
+        parsed_progress, entries_readable = _parse_progress(turn_payload)
+        if not entries_readable:
+            progress_readable = False
+        elif parsed_progress is not None:
+            progress = parsed_progress
+        if "turns" not in transcript or transcript.get("turns") is None:
+            continue
+        parsed_turns = _parse_turns(turn_payload)
+        if isinstance(parsed_turns, str):
+            return client.shape_error(template, [session.id], parsed_turns)
+        if _quota_error_lost_its_middle(parsed_turns):
+            # The cap elided the one field the quota wait needs. Re-read the same
+            # window with no cap: only the number changes, the read stays the same.
+            full_payload = client.read(
+                f"ao session get <session> --transcript {window} "
+                f"--cap {TURN_TRANSCRIPT_FULL_CAP} --json",
+                [session.id],
+                item_scoped=True,
+                want_object=True,
+                counted=False,
+            )
+            if not isinstance(full_payload, AoError):
+                full_turns = _parse_turns(full_payload)
+                if not isinstance(full_turns, str):
+                    full_progress, full_readable = _parse_progress(full_payload)
+                    parsed_turns = full_turns
+                    turn_payload = full_payload
+                    if full_readable and full_progress is not None:
+                        progress = full_progress
+                        progress_readable = True
+        return TranscriptRead(
+            last_turn=parsed_turns.last_finished,
+            open_turn=parsed_turns.running,
+            progress=progress,
+            failed_turns=parsed_turns.failed,
+            completed_turns=parsed_turns.completed,
+            progress_readable=progress_readable,
+            progress_covers_turn=_window_covers_turn(turn_payload, parsed_turns.running),
+        )
+    return TranscriptRead(
+        last_turn=None,
+        open_turn=None,
+        progress=progress,
+        progress_readable=progress_readable,
+    )
