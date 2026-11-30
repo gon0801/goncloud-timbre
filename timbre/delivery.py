@@ -375,6 +375,29 @@ class _Delivery:
 
     # -- the notices ---------------------------------------------------------------
 
+    def notice_event(
+        self,
+        event: str,
+        project_id: str,
+        orch_id: str,
+        kind: str,
+        fact_key: str,
+        *,
+        client_message_id: str | None = None,
+        **extra: Any,
+    ) -> None:
+        """Emit a notice event with the fields every one of them carries, in order."""
+        fields: dict[str, Any] = {
+            "project_id": project_id,
+            "orch_id": orch_id,
+            "kind": kind,
+            "fact_key": fact_key,
+        }
+        if client_message_id is not None:
+            fields["client_message_id"] = client_message_id
+        fields.update(extra)
+        self.tel.emit(event, ts=self.ts, **fields)
+
     def held_events(self) -> None:
         for item in self.plan.held:
             self.tel.emit(
@@ -417,15 +440,8 @@ class _Delivery:
             return
         if orch.activity != "idle":
             event_name = "deferred_active" if orch.activity == "active" else "deferred_not_idle"
-            fields: dict[str, Any] = {
-                "project_id": pid,
-                "orch_id": orch.id,
-                "kind": kind_label,
-                "fact_key": notice_key,
-            }
-            if event_name == "deferred_not_idle":
-                fields["activity"] = orch.activity
-            self.tel.emit(event_name, ts=self.ts, **fields)
+            activity = {"activity": orch.activity} if event_name == "deferred_not_idle" else {}
+            self.notice_event(event_name, pid, orch.id, kind_label, notice_key, **activity)
             self.defer_notice(item, Deferral.ORCH_BUSY)
             return
         if item.recovery_cid is not None and self.recover(item, orch, kind_label, notice_key):
@@ -457,23 +473,21 @@ class _Delivery:
         out = self.outlet.send(orch.id, "", client_message_id=cid, recover_only=True, meta=meta)
         if out.ok:
             self.confirm(item, orch, notice_key, cid=cid, covered=covered)
-            self.tel.emit(
+            self.notice_event(
                 "recovered",
-                ts=self.ts,
-                project_id=item.notice.project_id,
-                orch_id=orch.id,
-                kind=kind_label,
-                fact_key=notice_key,
+                item.notice.project_id,
+                orch.id,
+                kind_label,
+                notice_key,
                 client_message_id=cid,
             )
             return True
-        self.tel.emit(
+        self.notice_event(
             "recover_error",
-            ts=self.ts,
-            project_id=item.notice.project_id,
-            orch_id=orch.id,
-            kind=kind_label,
-            fact_key=notice_key,
+            item.notice.project_id,
+            orch.id,
+            kind_label,
+            notice_key,
             client_message_id=cid,
             returncode=out.returncode,
             detail=out.detail,
@@ -525,13 +539,12 @@ class _Delivery:
         )
         self.outlet.silence(pid, reason, self.at)
         self.outlet.checkpoint()
-        self.tel.emit(
+        self.notice_event(
             "escalated_unresponsive",
-            ts=self.ts,
-            project_id=pid,
-            orch_id=orch.id,
-            kind=kind_label,
-            fact_key=notice_key,
+            pid,
+            orch.id,
+            kind_label,
+            notice_key,
             reason=reason,
             notified=bool(out is not None and out.ok),
         )
@@ -572,23 +585,16 @@ class _Delivery:
         )
         if out.ok:
             self.confirm(item, orch, notice_key, cid=cid, keys=item.keys)
-            self.tel.emit(
-                "sent",
-                ts=self.ts,
-                project_id=pid,
-                orch_id=orch.id,
-                kind=kind_label,
-                fact_key=notice_key,
-                client_message_id=cid,
+            self.notice_event(
+                "sent", pid, orch.id, kind_label, notice_key, client_message_id=cid
             )
             return
-        self.tel.emit(
+        self.notice_event(
             "send_error",
-            ts=self.ts,
-            project_id=pid,
-            orch_id=orch.id,
-            kind=kind_label,
-            fact_key=notice_key,
+            pid,
+            orch.id,
+            kind_label,
+            notice_key,
             client_message_id=cid,
             returncode=out.returncode,
             detail=out.detail,

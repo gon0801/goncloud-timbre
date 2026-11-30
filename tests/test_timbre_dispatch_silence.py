@@ -147,6 +147,19 @@ class TestDispatchFlows(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 22, 10, 7, 0),
             )
             self.assertEqual([a["event"] for a in r3.actions], ["escalated_unresponsive"])
+            self.assertEqual(
+                list(r3.actions[0]),
+                [
+                    "ts",
+                    "event",
+                    "project_id",
+                    "orch_id",
+                    "kind",
+                    "fact_key",
+                    "reason",
+                    "notified",
+                ],
+            )
             self.assertTrue(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
 
     def test_silence_rm_resets_unanswered_streak_and_allows_dispatch(self) -> None:
@@ -399,6 +412,10 @@ class TestDispatchFlows(unittest.TestCase):
                 now=lambda: t_tick,
             )
             self.assertEqual([a["event"] for a in rep.actions], ["deferred_not_idle"])
+            self.assertEqual(
+                list(rep.actions[0]),
+                ["ts", "event", "project_id", "orch_id", "kind", "fact_key", "activity"],
+            )
             self.assertEqual(rep.actions[0]["activity"], "exited")
             self.assertEqual(world.send_calls, [])
 
@@ -497,6 +514,20 @@ class TestDispatchFlows(unittest.TestCase):
                 now=lambda: t_tick1,
             )
             self.assertEqual([a["event"] for a in r1.actions], ["send_error"])
+            self.assertEqual(
+                list(r1.actions[0]),
+                [
+                    "ts",
+                    "event",
+                    "project_id",
+                    "orch_id",
+                    "kind",
+                    "fact_key",
+                    "client_message_id",
+                    "returncode",
+                    "detail",
+                ],
+            )
             self.assertEqual(Ledger.load(state_dir / "state.json").marks.status(fk), "pending_send")
 
             r2 = run_tick(
@@ -509,6 +540,20 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertTrue(delivered_to_daemon)
             self.assertEqual([a["event"] for a in r2.actions], ["recover_error", "sent"])
+            self.assertEqual(
+                list(r2.actions[0]),
+                [
+                    "ts",
+                    "event",
+                    "project_id",
+                    "orch_id",
+                    "kind",
+                    "fact_key",
+                    "client_message_id",
+                    "returncode",
+                    "detail",
+                ],
+            )
             self.assertEqual(Ledger.load(state_dir / "state.json").marks.status(fk), "sent")
             # Both recover-only and fallback normal send used the exact same deterministic cid
             self.assertIn(cid, world.send_calls[1])

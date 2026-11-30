@@ -49,6 +49,25 @@ class StateCorruptionError(RuntimeError):
         super().__init__(f"corrupt state file {path}: {detail}")
 
 
+def read_json_object(path: Path) -> dict[str, Any] | None:
+    """Read a JSON object from `path`, or `None` when the file does not exist.
+
+    A file that exists but cannot be read or parsed, or whose top level is not an
+    object, raises `StateCorruptionError`: corruption is never read as an empty file.
+    """
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise StateCorruptionError(path, str(exc)) from exc
+    if not isinstance(payload, Mapping):
+        raise StateCorruptionError(
+            path, f"expected JSON object, got {type(payload).__name__}"
+        )
+    return dict(payload)
+
+
 def default_state_dir(
     *,
     env: Mapping[str, str] | None = None,
@@ -306,17 +325,8 @@ class SilenceStore:
 
     @classmethod
     def load(cls, path: Path) -> SilenceStore:
-        if not path.is_file():
-            return cls()
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise StateCorruptionError(path, str(exc)) from exc
-        if not isinstance(payload, Mapping):
-            raise StateCorruptionError(
-                path, f"expected JSON object, got {type(payload).__name__}"
-            )
-        return cls.from_dict(payload)
+        payload = read_json_object(path)
+        return cls() if payload is None else cls.from_dict(payload)
 
     def save(self, path: Path) -> None:
         atomic_write_json(path, self.to_dict())

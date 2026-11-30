@@ -109,6 +109,10 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertIn("--client-message-id", world.send_calls[0])
             self.assertIn(expected_cid, world.send_calls[0])
             self.assertEqual(r1.actions[0]["event"], "sent")
+            self.assertEqual(
+                list(r1.actions[0]),
+                ["ts", "event", "project_id", "orch_id", "kind", "fact_key", "client_message_id"],
+            )
 
             saved = Ledger.load(state_dir / "state.json")
             self.assertEqual(saved.marks.status(expected_fk), "sent")
@@ -221,6 +225,10 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertIn(cid, call)
             self.assertNotIn("--message", call)
             self.assertEqual(report.actions[0]["event"], "recovered")
+            self.assertEqual(
+                list(report.actions[0]),
+                ["ts", "event", "project_id", "orch_id", "kind", "fact_key", "client_message_id"],
+            )
 
             after = Ledger.load(state_dir / "state.json")
             self.assertEqual(after.marks.status(fk), "sent")
@@ -274,6 +282,10 @@ class TestDispatchFlows(unittest.TestCase):
             )
             self.assertEqual(len(world.send_calls), 0)
             self.assertEqual(r1.actions[0]["event"], "deferred_active")
+            self.assertEqual(
+                list(r1.actions[0]),
+                ["ts", "event", "project_id", "orch_id", "kind", "fact_key"],
+            )
             s1 = Ledger.load(state_dir / "state.json")
             self.assertEqual(s1.attention.streak("proj-a"), 0)
             self.assertEqual(len(s1.marks), 0)
