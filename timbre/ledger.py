@@ -29,8 +29,8 @@ from timbre.models import (
     format_utc_timestamp,
     parse_utc_timestamp,
 )
+from timbre.quota import QuotaBook, QuotaWait
 from timbre.state import (
-    QuotaWait,
     StateCorruptionError,
     atomic_write_json,
     load_last_foto,
@@ -804,56 +804,6 @@ class Attention:
 
     def to_streaks(self) -> dict[str, int]:
         return dict(self._streaks)
-
-
-class QuotaBook:
-    """Provider waits and the failures already answered (before `quota_wait`, `ignored_failed_turns`)."""
-
-    def __init__(
-        self,
-        waits: Mapping[str, QuotaWait] | None = None,
-        answered: Mapping[str, list[str]] | None = None,
-    ) -> None:
-        self._waits: dict[str, QuotaWait] = dict(waits or {})
-        self._answered: dict[str, list[str]] = {
-            pid: list(ids) for pid, ids in (answered or {}).items()
-        }
-
-    def __len__(self) -> int:
-        return len(self._waits)
-
-    def __contains__(self, project_id: object) -> bool:
-        return project_id in self._waits
-
-    def is_empty(self) -> bool:
-        return not self._waits
-
-    def items(self) -> tuple[tuple[str, QuotaWait], ...]:
-        return tuple(self._waits.items())
-
-    def projects(self) -> tuple[str, ...]:
-        return tuple(self._waits)
-
-    def get(self, project_id: str) -> QuotaWait | None:
-        return self._waits.get(project_id)
-
-    def put(self, project_id: str, wait: QuotaWait) -> None:
-        self._waits[project_id] = wait
-
-    def remove(self, project_id: str) -> None:
-        self._waits.pop(project_id, None)
-
-    def answered_for(self, project_id: str) -> frozenset[str]:
-        return frozenset(self._answered.get(project_id, ()))
-
-    def set_answered(self, project_id: str, turn_ids: list[str]) -> None:
-        self._answered[project_id] = list(turn_ids)
-
-    def to_waits(self) -> dict[str, Any]:
-        return {pid: wait.to_dict() for pid, wait in self._waits.items()}
-
-    def to_answered(self) -> dict[str, list[str]]:
-        return {pid: list(ids) for pid, ids in self._answered.items()}
 
 
 # -- migration v1 -> v2 ------------------------------------------------------------

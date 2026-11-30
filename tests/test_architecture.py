@@ -227,6 +227,144 @@ class TestOnlyTheLedgerTouchesPersistentMaps(unittest.TestCase):
             )
 
 
+QUOTA_MODULE = "quota.py"
+# Methods that change a list or set in place: `wait.seen_turn_ids.extend(...)` is a
+# mutation of the wait even though no attribute is assigned.
+_LIST_MUTATORS = frozenset(
+    {
+        "append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse",
+        "update", "add", "discard", "setdefault", "popitem",
+    }
+)
+
+
+def _field_written(target: ast.expr, fields: frozenset[str]) -> str | None:
+    """The write into a `QuotaWait` field this assignment target performs, if any.
+
+    Covers `wait.kind = ...`, `state.quota.waits[pid].kind = ...` and the in-place
+    forms that assign through a field: `wait.seen_turn_ids[0] = ...` and
+    `seen_turn_ids[0] = ...`. It keys on the field name, never on the variable name.
+    """
+    if isinstance(target, ast.Attribute) and target.attr in fields:
+        return ast.unparse(target)
+    if isinstance(target, ast.Subscript):
+        base = target.value
+        if isinstance(base, ast.Attribute) and base.attr in fields:
+            return ast.unparse(target)
+        if isinstance(base, ast.Name) and base.id in fields:
+            return ast.unparse(target)
+    return None
+
+
+def _mutates_a_field(func: ast.Attribute, fields: frozenset[str]) -> bool:
+    """`wait.seen_turn_ids.extend(...)` and `seen_turn_ids.append(...)` both mutate."""
+    owner = func.value
+    if isinstance(owner, ast.Attribute):
+        return owner.attr in fields
+    if isinstance(owner, ast.Name):
+        return owner.id in fields
+    return False
+
+
+def _quota_wait_fields(root: Path = PACKAGE) -> frozenset[str]:
+    """The declared fields of `QuotaWait`, found where the tree keeps the class.
+
+    The class lived in `state.py` before PR6 and lives in `quota.py` from PR6 on, so
+    the lint reads whichever file declares it instead of importing the type.
+    """
+    for name in ("quota.py", "state.py"):
+        path = root / name
+        if not path.is_file():
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name == "QuotaWait":
+                return frozenset(
+                    statement.target.id
+                    for statement in node.body
+                    if isinstance(statement, ast.AnnAssign)
+                    and isinstance(statement.target, ast.Name)
+                )
+    return frozenset()
+
+
+def quota_wait_mutations(root: Path = PACKAGE) -> list[str]:
+    """Attribute writes of a `QuotaWait` outside `quota.py`, as `file:line:expr`."""
+    fields = _quota_wait_fields(root)
+    if not fields:
+        return []
+    found: set[tuple[str, int, str]] = set()
+    for path in sorted(root.glob("*.py")):
+        if path.name == QUOTA_MODULE:
+            continue
+        where = path.relative_to(root.parent).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                targets: list[ast.expr] = list(node.targets)
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                targets = [node.target]
+            else:
+                targets = []
+            for target in targets:
+                written = _field_written(target, fields)
+                if written is not None:
+                    found.add((where, node.lineno, written))
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _LIST_MUTATORS
+                and _mutates_a_field(node.func, fields)
+            ):
+                found.add((where, node.lineno, ast.unparse(node.func)))
+    return [f"{where}:{line}:{expr}" for where, line, expr in sorted(found)]
+
+
+class TestQuotaWaitChangesOnlyInQuota(unittest.TestCase):
+    def test_quota_wait_changes_only_in_quota(self) -> None:
+        self.assertEqual(
+            quota_wait_mutations(),
+            [],
+            "change a wait through quota.step/after_probes, never in place",
+        )
+
+    def test_the_lint_catches_a_wait_assigned_outside_quota(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "quota.py").write_text(
+                "class QuotaWait:\n"
+                "    kind: str\n"
+                "    seen_turn_ids: list[str]\n"
+                "\n"
+                "wait.kind = kind\n",
+                encoding="utf-8",
+            )
+            (pkg / "dispatch.py").write_text(
+                "wait.kind = kind\n"
+                "wait.seen_turn_ids[0] = turn_id\n"
+                "seen_turn_ids.append(turn_id)\n"
+                "other.kind = kind\n"
+                'book["proj"] = wait\n'
+                "ok = quota.step(book, foto)\n"
+                "total = len(waits)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                quota_wait_mutations(pkg),
+                [
+                    "timbre/dispatch.py:1:wait.kind",
+                    "timbre/dispatch.py:2:wait.seen_turn_ids[0]",
+                    "timbre/dispatch.py:3:seen_turn_ids.append",
+                    # The field name decides, not the variable: `other.kind` is a write
+                    # into the same declared field.
+                    "timbre/dispatch.py:4:other.kind",
+                ],
+            )
+
+
 class TestOneSourcePerNoticeFact(unittest.TestCase):
     def test_notice_prefix_has_one_source(self) -> None:
         found = prefix_literals()

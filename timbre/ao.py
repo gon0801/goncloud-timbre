@@ -15,8 +15,17 @@ import json
 import re
 from typing import Any
 
-from timbre.guard import CmdResult, CommandRunner, run_guarded
+from timbre.guard import CmdResult, CommandRunner, LockViolationError, run_guarded
 from timbre.models import CliContractError, DaemonOffline
+
+
+# A model id names its provider before the slash: `deepseek/deepseek-flash` bills to
+# DeepSeek. Only the providers seen on these machines get a display name; anything
+# else stays unnamed rather than guessed.
+_MODEL_PROVIDERS: dict[str, str] = {
+    "opencode": "OpenCode",
+    "deepseek": "DeepSeek",
+}
 
 
 # Command templates. A global command's template is the command itself.
@@ -239,6 +248,40 @@ class AoClient:
                     detail=f"{result.detail} ({TRANSIENT_ITEM_LIMIT} transient item reads this tick)",
                 )
         return result
+
+    def default_provider(self, project_id: str, role: str) -> str | None:
+        """Name the account a role runs by default, as context for a bare balance error.
+
+        A bare `402 - Insufficient Balance` names no provider, and a session can be
+        spawned with a model of its own, so this is what the project is configured
+        with, never a claim about which account is empty. A failed read leaves it
+        unnamed, which is what the notice did before this lookup existed: the read is
+        deliberate optimisation only on the happy path, so it never counts toward
+        the tick's TRANSIENT budget and never stops the tick.
+        """
+        try:
+            res = run_guarded(
+                self.runner,
+                [self.ao_bin, "project", "get", project_id, "--json"],
+                self.timeout,
+                scope="read",
+            )
+        except LockViolationError:
+            # A name is worth nothing next to a tick that stops: drop the label instead.
+            return None
+        if res.returncode != 0:
+            return None
+        payload, json_err = parse_json(res.stdout)
+        if json_err is not None or not isinstance(payload, dict):
+            return None
+        project = payload.get("project")
+        config = project.get("config") if isinstance(project, dict) else None
+        section = config.get(role) if isinstance(config, dict) else None
+        agent_config = section.get("agentConfig") if isinstance(section, dict) else None
+        model = agent_config.get("model") if isinstance(agent_config, dict) else None
+        if not isinstance(model, str) or "/" not in model:
+            return None
+        return _MODEL_PROVIDERS.get(model.split("/", 1)[0].strip().lower())
 
     def set_config(self, argv: list[str]) -> Any | AoError:
         """Run `ao project set-config <project> ... --json`, built and validated by `rules`."""

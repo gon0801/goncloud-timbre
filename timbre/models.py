@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -681,6 +681,30 @@ class Hecho:
             event_at=parse_utc_timestamp(event_raw) if isinstance(event_raw, str) else None,
             pr_number=pr_number,
         )
+
+
+def find_live_orchestrator(
+    sessions: Sequence[SessionSnapshot],
+    project_id: str,
+    preferred_id: str | None = None,
+) -> SessionSnapshot | None:
+    """The live orchestrator of a project: the preferred one, or the newest id.
+
+    Moved here from `dispatch` so the pure quota machine can name the coordinator a
+    probe is addressed to without importing the dispatcher.
+    """
+    live = [
+        s
+        for s in sessions
+        if s.project_id == project_id and s.role == "orchestrator" and not s.is_terminated
+    ]
+    if not live:
+        return None
+    if preferred_id is not None:
+        for session in live:
+            if session.id == preferred_id:
+                return session
+    return max(live, key=lambda s: (s.updated_at, s.id))
 
 
 @dataclass(frozen=True, slots=True)
