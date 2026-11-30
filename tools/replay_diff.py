@@ -612,9 +612,10 @@ def f2b_silence(
     - the notice's project was silenced after an earlier tick and is not silenced after
       the tick the notice sounds in. That silence — a `silence add`, or the one an
       escalation leaves behind — is the hold that ate the edge in the base;
-    - the exact key was held in **both** runs on an earlier tick, before it sounded:
-      the base derived that completion and held it (then lost it), the head derived the
-      same one. A notice for a key neither run ever held is not this difference;
+    - the exact key was held in **both** runs on an earlier tick, before it sounded or
+      before it only waited: the base derived that completion and held it (then lost
+      it), the head derived the same one. A key neither run ever held is not this
+      difference, and neither is a fact only the head derived while a project waits;
     - while the edge waits, the head derives the fact again each tick, so a silenced
       tick counts one fact more per kept key, the same way an F9 or F7 edge waits; the
       streak of a project carries the notices it received and nothing else.
@@ -685,10 +686,8 @@ def f2b_silence(
             silenced_before = any(project in _silenced_after(tick) for tick in head[:index])
             if not silenced_before or project in _silenced_after(h):
                 return False
-            # The key itself was derived and held by both runs before it sounded: the
-            # base held that completion and lost it, the head held the same one.
-            if not any(key in (base_held[i] or {}) and key in (head_held[i] or {})
-                       for i in range(index)):
+            # The key itself was derived and held by both runs before it sounded.
+            if not _held_before(base_held, head_held, key, index):
                 return False
             sounds.add(key)
             keys_now.append(key)
@@ -705,6 +704,10 @@ def f2b_silence(
                 return False
             if parsed["pid"] not in _silenced_after(h):
                 return False
+            # An edge that only waits (no notice yet) is evidence both runs held it on
+            # an earlier tick: a fact only the head derived is no deferred completion.
+            if not _held_before(base_held, head_held, key, index):
+                return False
         counted = newly_held | set(keys_now)
         if (h.get("hechos") or 0) - (b.get("hechos") or 0) != len(counted):
             return False
@@ -714,6 +717,11 @@ def f2b_silence(
             if (new.get(project, 0) - old.get(project, 0)) != offset[project] - base_offset[project]:
                 return False
     return bool(sounds or _newly_held_keys(base_held, head_held))
+
+
+def _held_before(base_held: list[Any], head_held: list[Any], key: str, index: int) -> bool:
+    """True when both runs held this exact key on a tick before `index`."""
+    return any(key in (base_held[i] or {}) and key in (head_held[i] or {}) for i in range(index))
 
 
 def _newly_held_keys(base_held: list[Any], head_held: list[Any]) -> set[str]:

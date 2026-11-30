@@ -560,6 +560,16 @@ class TestOnlyAProvenF2bAfterASilenceIsDeclared(unittest.TestCase):
             replay_diff.declared_difference(base, head, None, ([{}, held, {}, {}], [{}, held, {}, {}])),
             "un tick que no conserva el borde no explica su hecho",
         )
+        # Waiting-only: a fact only the head derived, that both runs never held.
+        spurious = "f2b:proj-2:pr999:sha-1:passing"
+        self.assertIsNone(
+            replay_diff.declared_difference(
+                base, head, None,
+                ([{}, held, {}, {}],
+                 [{}, held, {spurious: "suppressed_silenced"}, {spurious: "suppressed_silenced"}]),
+            ),
+            "una clave que la base nunca retuvo no es un borde que esperaba",
+        )
 
     def test_without_the_kept_edges_nothing_is_declared(self) -> None:
         self.assertIsNone(replay_diff.declared_difference(self._base(), self._head()))
