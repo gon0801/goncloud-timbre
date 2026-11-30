@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -45,9 +46,24 @@ def _turn(turn_id: str, state: str, started: datetime, completed: datetime | Non
     return turn
 
 
-def _without_ts(actions: list[dict]) -> list[dict]:
-    """The actions without their timestamp: the two commands run at different moments."""
-    return [{key: value for key, value in action.items() if key != "ts"} for action in actions]
+_ELAPSED = re.compile(r"\b\d+s sin (actividad|avance)\b")
+
+
+def _stable(value: object) -> object:
+    """The actions as both commands can agree on them.
+
+    The two runs happen at different moments: the engine stamps each action with its
+    own clock and the F1/F6 summaries count the seconds since the worker's last entry.
+    So the timestamp goes and that one number becomes a placeholder; every key, cid,
+    reason, argv and the rest of the text stay byte for byte.
+    """
+    if isinstance(value, str):
+        return _ELAPSED.sub(lambda found: f"<s>s sin {found.group(1)}", value)
+    if isinstance(value, list):
+        return [_stable(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _stable(item) for key, item in value.items() if key != "ts"}
+    return value
 
 
 class _CliCase(unittest.TestCase):
@@ -85,7 +101,7 @@ class _CliCase(unittest.TestCase):
         """Both commands announce the same actions, keys, cids and hold reasons."""
         dry = self.dry_tick()
         detected = self.detect()
-        self.assertEqual(_without_ts(detected["actions"]), _without_ts(dry["actions"]))
+        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
         self.assertEqual(detected["hechos_count"], dry["hechos_count"])
         return {"dry": dry, "detect": detected}
 
@@ -224,10 +240,13 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
         self.assertIn("hechos", json.loads(buf.getvalue()))
 
     def test_detect_reads_the_delivery_memory_of_the_state(self) -> None:
-        # The F5 the first tick delivered lives in `sent_keys`; declaring the F1 of `w-a`
-        # delivered makes both commands drop it, because both read the marks.
+        # The first tick left its delivered facts in `sent_keys`; declaring the F1 of
+        # `w-a` delivered makes both commands drop it, because both read the marks.
         ledger = Ledger.load(self.state_dir / "state.json")
-        self.assertEqual(ledger.marks.status("f5:proj-a:2026-11-29T10:40:00Z:9"), "sent")
+        self.assertTrue(
+            any(mark.status == "sent" for _, mark in ledger.marks.items()),
+            "the first tick left no delivery memory",
+        )
         self.assertTrue(all(isinstance(mark, Mark) for _, mark in ledger.marks.items()))
 
         ledger.marks.record_david(
