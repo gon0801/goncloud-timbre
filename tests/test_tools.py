@@ -514,8 +514,8 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
     def test_the_lost_f2b_of_seed_17_is_an_undeclared_difference(self) -> None:
         # Seed 17 had a full gh page at tick 4; the old tool called anything after it B7.
         with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "                frozenset(blocked_pids)\n                | failed_project_ids\n",
-                                 "                frozenset()\n                | failed_project_ids\n")
+            head = _mutated_tree(Path(tmp), "pr_frozen=view.pr_frozen | frozenset(blocked_pids),",
+                                 "pr_frozen=view.pr_frozen | frozenset(),")
             code, output = self._diff(head, "--seed-list", "17")
         self.assertEqual(code, replay_diff.EXIT_DIFF)
         self.assertIn("semilla 17: DISTINTA en el tick 13", output)

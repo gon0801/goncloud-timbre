@@ -15,8 +15,10 @@ not recover or resend an F1 a cut already covered (plan §4.4).
 
 from __future__ import annotations
 
+from collections.abc import Callable, Container, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 import json
 import os
 from pathlib import Path
@@ -727,6 +729,75 @@ class QueuedAlert:
         )
 
 
+class AlertPhase(Enum):
+    """When in the tick a queued alert may be tried again."""
+
+    EARLY = 1  # before reading AO: nothing it needs depends on the current state
+    AFTER_FOTO = 2  # quota_wait: only once a live coordinator of the project is known
+    AFTER_QUOTA = 3  # F5: dropped if the project is waiting for a provider
+
+
+# The phase each kind belongs to, and EARLY for everything else. This is what the
+# three calls with `skip_kinds`/`only_kinds` used to spell out at each site.
+PHASE_BY_KIND: dict[str, AlertPhase] = {
+    "quota_wait": AlertPhase.AFTER_FOTO,
+    "F5_stalled_2h": AlertPhase.AFTER_QUOTA,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class RetryContext:
+    """What the tick knows when it reaches one phase of the queue."""
+
+    only: Container[str] | None = None
+    unread: frozenset[str] = frozenset()
+    silenced: frozenset[str] = frozenset()
+    blocked: frozenset[str] = frozenset()
+    live_orchestrators: frozenset[str] = frozenset()
+
+    def allows(self, project_id: str) -> bool:
+        return project_id not in self.unread and (
+            self.only is None or project_id in self.only
+        )
+
+
+class RetryAction(str, Enum):
+    SEND = "send"
+    DROP = "drop"
+    WAIT = "wait"
+
+
+@dataclass(frozen=True, slots=True)
+class RetryDecision:
+    """What one phase does with one queued alert; `reason` is the discard event."""
+
+    alert: QueuedAlert
+    action: RetryAction
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RetryBatch:
+    """One phase of the queue, in queue order: what to send, discard and leave."""
+
+    decisions: tuple[RetryDecision, ...]
+
+    @property
+    def send(self) -> tuple[QueuedAlert, ...]:
+        return tuple(d.alert for d in self.decisions if d.action is RetryAction.SEND)
+
+    @property
+    def dropped(self) -> tuple[tuple[QueuedAlert, str], ...]:
+        return tuple(
+            (d.alert, d.reason) for d in self.decisions
+            if d.action is RetryAction.DROP and d.reason is not None
+        )
+
+    @property
+    def waiting(self) -> tuple[QueuedAlert, ...]:
+        return tuple(d.alert for d in self.decisions if d.action is RetryAction.WAIT)
+
+
 class AlertQueue:
     """The queued David alerts, with the one check every sender needs."""
 
@@ -753,6 +824,45 @@ class AlertQueue:
 
     def to_list(self) -> list[dict[str, Any]]:
         return [alert.to_dict() for alert in self._alerts]
+
+    def due(self, phase: AlertPhase, ctx: RetryContext) -> RetryBatch:
+        """Classify every queued alert for one phase of the tick.
+
+        Only the alerts whose kind maps to `phase` are candidates; the rest wait for
+        their own phase. An alert whose project this tick may not touch waits too;
+        one with no key or no text is discarded silently, as it always was. A
+        `quota_wait` waits for a live coordinator, then a project in a provider wait
+        or a silenced one discards its alert.
+        """
+        decisions: list[RetryDecision] = []
+        for alert in self._alerts:
+            if PHASE_BY_KIND.get(alert.kind or "", AlertPhase.EARLY) is not phase:
+                decisions.append(RetryDecision(alert, RetryAction.WAIT))
+                continue
+            pid = alert.project_id
+            if isinstance(pid, str) and not ctx.allows(pid):
+                decisions.append(RetryDecision(alert, RetryAction.WAIT))
+                continue
+            if alert.kind == "quota_wait" and (
+                not isinstance(pid, str) or pid not in ctx.live_orchestrators
+            ):
+                decisions.append(RetryDecision(alert, RetryAction.WAIT))
+                continue
+            if not alert.fact_key or not alert.text:
+                decisions.append(RetryDecision(alert, RetryAction.DROP))
+                continue
+            if isinstance(pid, str) and pid in ctx.blocked:
+                decisions.append(
+                    RetryDecision(alert, RetryAction.DROP, "david_alert_dropped_quota_wait")
+                )
+                continue
+            if isinstance(pid, str) and pid in ctx.silenced:
+                decisions.append(
+                    RetryDecision(alert, RetryAction.DROP, "david_alert_dropped_silenced")
+                )
+                continue
+            decisions.append(RetryDecision(alert, RetryAction.SEND))
+        return RetryBatch(tuple(decisions))
 
 
 @dataclass(frozen=True)

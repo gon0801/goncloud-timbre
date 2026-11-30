@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 import contextlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from timbre import keys as timbre_keys
 from timbre.ao import AoClient
+from timbre.decide import View, ci_edge as _ci_edge, ci_kept_by, retain
 from timbre.detector import detect
 from timbre.guard import (
     _REMOTE_TG_SCRIPT,
@@ -25,9 +26,12 @@ from timbre.guard import (
     run_guarded,
 )
 from timbre.ledger import (
+    AlertPhase,
     F1Anchor,
     Ledger,
     QueuedAlert,
+    RetryAction,
+    RetryContext,
     WakeCheck,
     resolve_anchors,
 )
@@ -71,6 +75,7 @@ from timbre.state import (
     atomic_write_json,
 )
 from timbre.source import code_commit
+from timbre.store import Telemetry
 
 AO_SEND_TIMEOUT_SECONDS = 15.0
 AO_READ_TIMEOUT_SECONDS = 10.0
@@ -294,7 +299,7 @@ def _alert_nonstandard_session(
     machine: str,
     now_dt: datetime,
     config: TickConfig,
-    record_event: Callable[[dict[str, Any]], None],
+    tel: Telemetry,
 ) -> None:
     key = timbre_keys.nonstandard(machine, session)
     if state.nonstandard_notified(key):
@@ -302,14 +307,12 @@ def _alert_nonstandard_session(
     text = _format_nonstandard_alert(session, machine)
     kind = f"{session.activity}_activity"
     if config.dry_run:
-        record_event(
-            {
-                "ts": format_utc_timestamp(now_dt),
-                "event": "dry_run_notify_david",
-                "fact_key": key,
-                "kind": kind,
-                "text": text,
-            }
+        tel.emit(
+            "dry_run_notify_david",
+            ts=format_utc_timestamp(now_dt),
+            fact_key=key,
+            kind=kind,
+            text=text,
         )
         return
     if _has_pending_alert(state, key):
@@ -325,16 +328,14 @@ def _alert_nonstandard_session(
         project_id=session.project_id,
         sticky=True,
     )
-    record_event(
-        {
-            "ts": format_utc_timestamp(now_dt),
-            "event": "nonstandard_session_activity",
-            "project_id": session.project_id,
-            "session_id": session.id,
-            "activity": session.activity,
-            "activity_detail": session.activity_detail,
-            "notified": res.ok,
-        }
+    tel.emit(
+        "nonstandard_session_activity",
+        ts=format_utc_timestamp(now_dt),
+        project_id=session.project_id,
+        session_id=session.id,
+        activity=session.activity,
+        activity_detail=session.activity_detail,
+        notified=res.ok,
     )
 
 
@@ -439,32 +440,14 @@ class TickConfig:
     idle_seconds: int = 120
     stall_seconds: int = 600
     cut_fresh_seconds: int = 900
-    # The projects this tick may act on; `None` is all of them. After the read,
-    # `run_tick` narrows it to the projects read whole (`_ProcessedProjects`).
+    # The projects this tick may act on; `None` is all of them. `decide.View.of` is the
+    # only reader: it intersects this with the projects read whole.
     only_projects: Container[str] | None = None
     dry_run: bool = False
 
 
 # A project left unread this long, for any reason, sounds once per episode (plan §3.4).
 UNREADABLE_ALERT_SECONDS = 600
-
-
-@dataclass(frozen=True, slots=True)
-class _ProcessedProjects:
-    """`--only-project` ∩ the projects read whole: the projects this tick acts on.
-
-    A project with a `PROJECT` gap is handled exactly like one outside
-    `--only-project`: no facts, its quota and wakes untouched, its queued alerts
-    waiting, its memory frozen.
-    """
-
-    only: Container[str] | None
-    unread: frozenset[str]
-
-    def __contains__(self, project_id: object) -> bool:
-        if project_id in self.unread:
-            return False
-        return self.only is None or project_id in self.only
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,27 +554,6 @@ def _read_corruption_marker(marker_path: Path) -> str | None:
     return None
 
 
-def _ci_edge(hecho: Hecho) -> tuple[str, int] | None:
-    """The PR whose CI edge this fact reports, if it reports one."""
-    if KINDS[hecho.kind].edge != "baseline_ci" or hecho.pr_number is None:
-        return None
-    return (hecho.project_id, hecho.pr_number)
-
-
-def ci_kept_by(
-    reason: HoldReason | Deferral,
-    prs: Iterable[tuple[str, int]],
-) -> frozenset[tuple[str, int]]:
-    """The CI edges a hold or deferral keeps alive, decided by the `KINDS` row.
-
-    PR-F2b only has to add the reason to `F2_ci_done.keeps_edge_on`; no caller has a
-    second copy of the rule.
-    """
-    if reason in KINDS["F2_ci_done"].keeps_edge_on:
-        return frozenset(prs)
-    return frozenset()
-
-
 def _deliver_entry_notice(
     *,
     notice: EntryNotice,
@@ -600,7 +562,7 @@ def _deliver_entry_notice(
     state_path: Path,
     notifier: Notifier,
     config: TickConfig,
-    record_event: Callable[[dict[str, Any]], None],
+    tel: Telemetry,
     silence: SilenceStore,
 ) -> None:
     """Announce one project entering a provider wait, acknowledging it first.
@@ -614,23 +576,19 @@ def _deliver_entry_notice(
     pid = notice.project_id
     captured_str = format_utc_timestamp(captured_at)
     if config.dry_run:
-        record_event(
-            {
-                "ts": captured_str,
-                "event": "dry_run_quota_notify_david",
-                "project_id": pid,
-                "kind": "quota_wait",
-                "text": notice.text,
-            }
+        tel.emit(
+            "dry_run_quota_notify_david",
+            ts=captured_str,
+            project_id=pid,
+            kind="quota_wait",
+            text=notice.text,
         )
     elif silence.is_silenced(pid):
-        record_event(
-            {
-                "ts": captured_str,
-                "event": "quota_notice_silenced",
-                "project_id": pid,
-                "kind": "quota_wait",
-            }
+        tel.emit(
+            "quota_notice_silenced",
+            ts=captured_str,
+            project_id=pid,
+            kind="quota_wait",
         )
     else:
         res = _send_or_queue_david(
@@ -644,27 +602,23 @@ def _deliver_entry_notice(
             project_id=pid,
         )
         if res.ok:
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "notified_david",
-                    "project_id": pid,
-                    "kind": "quota_wait",
-                }
+            tel.emit(
+                "notified_david",
+                ts=captured_str,
+                project_id=pid,
+                kind="quota_wait",
             )
         else:
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "notify_david_failed",
-                    "project_id": pid,
-                    "kind": "quota_wait",
-                    "detail": res.detail,
-                }
+            tel.emit(
+                "notify_david_failed",
+                ts=captured_str,
+                project_id=pid,
+                kind="quota_wait",
+                detail=res.detail,
             )
 
 
-def _quota_project_scope(foto: Foto, state: Ledger, config: TickConfig) -> frozenset[str]:
+def _quota_project_scope(foto: Foto, state: Ledger, view: View) -> frozenset[str]:
     """The projects the quota machine may touch this tick.
 
     The filter is whatever `--only-project` (narrowed by the projects read whole)
@@ -676,110 +630,70 @@ def _quota_project_scope(foto: Foto, state: Ledger, config: TickConfig) -> froze
         | {session.project_id for session in foto.sessions}
         | set(state.quota.projects())
     )
-    if config.only_projects is None:
-        return frozenset(candidates)
-    return frozenset(pid for pid in candidates if pid in config.only_projects)
+    return frozenset(pid for pid in candidates if view.allows(pid))
 
 
-
-def _retry_pending_david_alerts(
+def _retry_alerts(
     *,
+    phase: AlertPhase,
+    ctx: RetryContext,
     state: Ledger,
     state_path: Path,
     notifier: Notifier,
     now_dt: datetime,
     config: TickConfig,
-    record_event: Callable[[dict[str, Any]], None],
-    skip_kinds: frozenset[str] = frozenset(),
-    only_kinds: frozenset[str] | None = None,
-    blocked_pids: frozenset[str] = frozenset(),
-    quota_notice_projects: frozenset[str] = frozenset(),
-    silenced_pids: frozenset[str] = frozenset(),
-) -> bool:
-    """Retry queued David alerts, optionally split by kind and quota-blocked project."""
+    tel: Telemetry,
+) -> None:
+    """Try the queued alerts whose phase is `phase`, in queue order.
+
+    Every alert stays in its place in the queue unless it is sent or discarded, so
+    the order David sees never depends on which phase touched it.
+    """
     if config.dry_run or not state.alerts:
-        return False
+        return
+    batch = state.alerts.due(phase, ctx)
     remaining: list[QueuedAlert] = []
     changed = False
-    for item in state.alerts.entries():
-        item_pid = item.project_id
-        kind = item.kind
-        if (
-            config.only_projects is not None
-            and isinstance(item_pid, str)
-            and item_pid not in config.only_projects
-        ):
-            remaining.append(item)
+    for decision in batch.decisions:
+        item = decision.alert
+        if decision.action is not RetryAction.SEND:
+            if decision.action is RetryAction.DROP:
+                changed = True
+                if decision.reason is not None:
+                    tel.emit(
+                        decision.reason,
+                        ts=format_utc_timestamp(now_dt),
+                        fact_key=item.fact_key,
+                        project_id=item.project_id,
+                        kind=item.kind,
+                    )
+            else:
+                remaining.append(item)
             continue
-        if kind in skip_kinds:
-            remaining.append(item)
-            continue
-        if only_kinds is not None and kind not in only_kinds:
-            remaining.append(item)
-            continue
-        if kind == "quota_wait" and (
-            not isinstance(item_pid, str) or item_pid not in quota_notice_projects
-        ):
-            remaining.append(item)
-            continue
-        fk = item.fact_key
-        text = item.text
-        if not fk or not text:
-            changed = True
-            continue
-        if isinstance(item_pid, str) and item_pid in blocked_pids:
-            changed = True
-            record_event(
-                {
-                    "ts": format_utc_timestamp(now_dt),
-                    "event": "david_alert_dropped_quota_wait",
-                    "fact_key": fk,
-                    "project_id": item_pid,
-                    "kind": kind,
-                }
-            )
-            continue
-        if isinstance(item_pid, str) and item_pid in silenced_pids:
-            changed = True
-            record_event(
-                {
-                    "ts": format_utc_timestamp(now_dt),
-                    "event": "david_alert_dropped_silenced",
-                    "fact_key": fk,
-                    "project_id": item_pid,
-                    "kind": kind,
-                }
-            )
-            continue
-        res = notifier(text)
+        res = notifier(item.text)
         if res.ok:
             state.record_david_alert(
-                fk, kind=kind or "retry", at=now_dt, sticky=item.sticky
+                item.fact_key, kind=item.kind or "retry", at=now_dt, sticky=item.sticky
             )
             changed = True
-            record_event(
-                {
-                    "ts": format_utc_timestamp(now_dt),
-                    "event": "david_retry_sent",
-                    "fact_key": fk,
-                    "project_id": item_pid,
-                }
+            tel.emit(
+                "david_retry_sent",
+                ts=format_utc_timestamp(now_dt),
+                fact_key=item.fact_key,
+                project_id=item.project_id,
             )
         else:
             remaining.append(item)
-            record_event(
-                {
-                    "ts": format_utc_timestamp(now_dt),
-                    "event": "david_retry_failed",
-                    "fact_key": fk,
-                    "project_id": item_pid,
-                    "detail": res.detail,
-                }
+            tel.emit(
+                "david_retry_failed",
+                ts=format_utc_timestamp(now_dt),
+                fact_key=item.fact_key,
+                project_id=item.project_id,
+                detail=res.detail,
             )
     if changed:
         state.alerts.replace(remaining)
         state.save(state_path)
-    return changed
 
 
 def _spoken_for_keys(
@@ -859,7 +773,7 @@ def _alert_read_gaps(
     notifier: Notifier,
     foto: Foto,
     config: TickConfig,
-    record_event: Callable[[dict[str, Any]], None],
+    tel: Telemetry,
 ) -> None:
     """Record every gap; a broken contract sounds once per machine, AO version and template.
 
@@ -869,9 +783,7 @@ def _alert_read_gaps(
     ts = format_utc_timestamp(foto.captured_at)
     announced: set[str] = set()
     for gap in foto.gaps:
-        event: dict[str, Any] = {
-            "ts": ts,
-            "event": "read_gap",
+        fields: dict[str, Any] = {
             "scope": gap.scope.value,
             "project_ids": list(gap.project_ids),
             "session_id": gap.session_id,
@@ -889,14 +801,12 @@ def _alert_read_gaps(
             ):
                 text = _gap_drift_text(gap, foto.machine, foto.ao_version)
                 if config.dry_run:
-                    record_event(
-                        {
-                            "ts": ts,
-                            "event": "dry_run_notify_david",
-                            "fact_key": drift_key,
-                            "kind": "cli_contract_error",
-                            "text": text,
-                        }
+                    tel.emit(
+                        "dry_run_notify_david",
+                        ts=ts,
+                        fact_key=drift_key,
+                        kind="cli_contract_error",
+                        text=text,
                     )
                 else:
                     notified = _send_or_queue_david(
@@ -910,8 +820,8 @@ def _alert_read_gaps(
                         project_id=None,
                     ).ok
             announced.add(drift_key)
-            event.update({"drift_key": drift_key, "notified": notified})
-        record_event(event)
+            fields.update({"drift_key": drift_key, "notified": notified})
+        tel.emit("read_gap", ts=ts, **fields)
 
 
 def _unreadable_text(project_id: str, gap: ReadGap, since: datetime, machine: str) -> str:
@@ -935,7 +845,8 @@ def _alert_unreadable_projects(
     foto: Foto,
     config: TickConfig,
     silence: SilenceStore,
-    record_event: Callable[[dict[str, Any]], None],
+    scope: View,
+    tel: Telemetry,
 ) -> None:
     """Keep `unreadable_since` per project and sound once per episode after 10 minutes.
 
@@ -948,7 +859,7 @@ def _alert_unreadable_projects(
     ts = format_utc_timestamp(foto.captured_at)
 
     def in_scope(pid: str) -> bool:
-        return config.only_projects is None or pid in config.only_projects
+        return scope.scoped(pid)
 
     if not config.dry_run:
         for pid in state.unreadable_projects():
@@ -979,16 +890,23 @@ def _alert_unreadable_projects(
         if state.marks.delivered(key) or _has_pending_alert(state, key):
             continue
         if silence.is_silenced(pid):
-            record_event(
-                {"ts": ts, "event": "suppressed_silenced", "project_id": pid,
-                 "kind": "project_unreadable", "fact_key": key}
+            tel.emit(
+                "suppressed_silenced",
+                ts=ts,
+                project_id=pid,
+                kind="project_unreadable",
+                fact_key=key,
             )
             continue
         text = _unreadable_text(pid, first_gap[pid], since, foto.machine)
         if config.dry_run:
-            record_event(
-                {"ts": ts, "event": "dry_run_notify_david", "project_id": pid,
-                 "kind": "project_unreadable", "fact_key": key, "text": text}
+            tel.emit(
+                "dry_run_notify_david",
+                ts=ts,
+                project_id=pid,
+                kind="project_unreadable",
+                fact_key=key,
+                text=text,
             )
             continue
         res = _send_or_queue_david(
@@ -1001,16 +919,14 @@ def _alert_unreadable_projects(
             kind="project_unreadable",
             project_id=pid,
         )
-        event: dict[str, Any] = {
-            "ts": ts,
-            "event": "notified_david" if res.ok else "notify_david_failed",
+        fields: dict[str, Any] = {
             "project_id": pid,
             "kind": "project_unreadable",
             "fact_key": key,
         }
         if not res.ok:
-            event["detail"] = res.detail
-        record_event(event)
+            fields["detail"] = res.detail
+        tel.emit("notified_david" if res.ok else "notify_david_failed", ts=ts, **fields)
 
 
 def _alert_remigrated_v1(
@@ -1021,7 +937,7 @@ def _alert_remigrated_v1(
     machine: str,
     now_dt: datetime,
     config: TickConfig,
-    record_event: Callable[[dict[str, Any]], None],
+    tel: Telemetry,
 ) -> None:
     """Sound once per file fingerprint when a v1 state comes back after a migration.
 
@@ -1060,17 +976,15 @@ def _alert_remigrated_v1(
             )
             notified = res.ok
             queued = not res.ok
-    record_event(
-        {
-            "ts": format_utc_timestamp(now_dt),
-            "event": "remigrated_v1",
-            "machine": machine,
-            "fingerprint": fingerprint,
-            "fact_key": fact_key,
-            "notified": notified,
-            "queued": queued,
-            "deduped": deduped,
-        }
+    tel.emit(
+        "remigrated_v1",
+        ts=format_utc_timestamp(now_dt),
+        machine=machine,
+        fingerprint=fingerprint,
+        fact_key=fact_key,
+        notified=notified,
+        queued=queued,
+        deduped=deduped,
     )
 
 
@@ -1122,6 +1036,11 @@ def run_tick(
             if not config.dry_run:
                 append_jsonl(events_path, event)
 
+        tel = Telemetry(record_event, now=lambda: now_dt)
+        # The pre-read View knows only `--only-project`: the EARLY phase and the
+        # unreadable projects work before any Foto exists.
+        boundary = View.of(None, config)
+
         corrupt_marker_path = state_dir / ".state_corruption_notified.json"
         try:
             state = Ledger.load(state_path)
@@ -1153,16 +1072,14 @@ def run_tick(
                                 "notified_at": format_utc_timestamp(now_dt),
                             },
                         )
-            record_event(
-                {
-                    "ts": format_utc_timestamp(now_dt),
-                    "event": "state_corruption_error",
-                    "machine": resolved_machine,
-                    "path": str(exc.path),
-                    "detail": exc.detail,
-                    "notified": notified,
-                    "deduped": deduped,
-                }
+            tel.emit(
+                "state_corruption_error",
+                ts=format_utc_timestamp(now_dt),
+                machine=resolved_machine,
+                path=str(exc.path),
+                detail=exc.detail,
+                notified=notified,
+                deduped=deduped,
             )
             return TickReport(
                 status="state_error",
@@ -1182,15 +1099,18 @@ def run_tick(
         state.event_sink = record_event
 
         # 1. Retry David alerts that do not depend on the current quota state.
-        _retry_pending_david_alerts(
+        _retry_alerts(
+            phase=AlertPhase.EARLY,
+            ctx=RetryContext(
+                only=boundary.only,
+                silenced=frozenset(silence.entries),
+            ),
             state=state,
             state_path=state_path,
             notifier=active_notifier,
             now_dt=now_dt,
             config=config,
-            record_event=record_event,
-            skip_kinds=frozenset({"F5_stalled_2h", "quota_wait"}),
-            silenced_pids=frozenset(silence.entries),
+            tel=tel,
         )
 
         # The remigration alert is queued after the phase-1 retry, so a Telegram
@@ -1203,7 +1123,7 @@ def run_tick(
                 machine=resolved_machine,
                 now_dt=now_dt,
                 config=config,
-                record_event=record_event,
+                tel=tel,
             )
 
         # 2. Read current Foto
@@ -1217,13 +1137,11 @@ def run_tick(
         )
 
         if isinstance(outcome, DaemonOffline):
-            record_event(
-                {
-                    "ts": format_utc_timestamp(now_dt),
-                    "event": "daemon_offline",
-                    "machine": resolved_machine,
-                    "reason": outcome.reason,
-                }
+            tel.emit(
+                "daemon_offline",
+                ts=format_utc_timestamp(now_dt),
+                machine=resolved_machine,
+                reason=outcome.reason,
             )
             return TickReport(
                 status="daemon_offline",
@@ -1252,14 +1170,12 @@ def run_tick(
             )
             if not state.marks.delivered(drift_key):
                 if config.dry_run:
-                    record_event(
-                        {
-                            "ts": format_utc_timestamp(now_dt),
-                            "event": "dry_run_notify_david",
-                            "fact_key": drift_key,
-                            "kind": "cli_contract_error",
-                            "text": alert_text,
-                        }
+                    tel.emit(
+                        "dry_run_notify_david",
+                        ts=format_utc_timestamp(now_dt),
+                        fact_key=drift_key,
+                        kind="cli_contract_error",
+                        text=alert_text,
                     )
                 elif not _has_pending_alert(state, drift_key):
                     state.prune(now_dt)
@@ -1275,17 +1191,15 @@ def run_tick(
                     )
                     notified = res.ok
 
-            record_event(
-                {
-                    "ts": format_utc_timestamp(now_dt),
-                    "event": "cli_contract_error",
-                    "machine": resolved_machine,
-                    "ao_version": outcome.ao_version,
-                    "command": outcome.command,
-                    "detail": outcome.detail,
-                    "drift_key": drift_key,
-                    "notified": notified,
-                }
+            tel.emit(
+                "cli_contract_error",
+                ts=format_utc_timestamp(now_dt),
+                machine=resolved_machine,
+                ao_version=outcome.ao_version,
+                command=outcome.command,
+                detail=outcome.detail,
+                drift_key=drift_key,
+                notified=notified,
             )
             return TickReport(
                 status="cli_contract_error",
@@ -1308,7 +1222,7 @@ def run_tick(
             notifier=active_notifier,
             foto=curr_foto,
             config=config,
-            record_event=record_event,
+            tel=tel,
         )
         _alert_unreadable_projects(
             state=state,
@@ -1317,41 +1231,34 @@ def run_tick(
             foto=curr_foto,
             config=config,
             silence=silence,
-            record_event=record_event,
+            scope=boundary,
+            tel=tel,
         )
-        if curr_foto.unread_projects():
-            # From here on the tick acts only on the projects read whole, by the same
-            # path `--only-project` takes (plan §3.4).
-            config = replace(
-                config,
-                only_projects=_ProcessedProjects(config.only_projects, curr_foto.unread_projects()),
-            )
+        # From here on the tick acts only on the projects read whole, by the same path
+        # `--only-project` takes (plan §3.4). This is the one read of the filter.
+        view = View.of(curr_foto, config)
 
         if curr_foto.reports_error:
             # A read that fails leaves F8 blind. Say it instead of pretending the
             # coordinator has no report waiting.
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "reports_unreadable",
-                    "detail": curr_foto.reports_error,
-                }
+            tel.emit(
+                "reports_unreadable",
+                ts=captured_str,
+                detail=curr_foto.reports_error,
             )
 
         for session in curr_foto.sessions:
             if session.is_terminated or session.activity not in ("waiting_input", "unknown"):
                 continue
-            if config.only_projects is not None and session.project_id not in config.only_projects:
+            if not view.allows(session.project_id):
                 continue
             if silence.is_silenced(session.project_id):
-                record_event(
-                    {
-                        "ts": format_utc_timestamp(now_dt),
-                        "event": "suppressed_silenced",
-                        "project_id": session.project_id,
-                        "session_id": session.id,
-                        "kind": f"{session.activity}_activity",
-                    }
+                tel.emit(
+                    "suppressed_silenced",
+                    ts=format_utc_timestamp(now_dt),
+                    project_id=session.project_id,
+                    session_id=session.id,
+                    kind=f"{session.activity}_activity",
                 )
                 continue
             _alert_nonstandard_session(
@@ -1362,30 +1269,34 @@ def run_tick(
                 machine=resolved_machine,
                 now_dt=now_dt,
                 config=config,
-                record_event=record_event,
+                tel=tel,
             )
 
         # Retry queued quota notices only after confirming the coordinator is live.
-        _retry_pending_david_alerts(
+        _retry_alerts(
+            phase=AlertPhase.AFTER_FOTO,
+            ctx=RetryContext(
+                only=view.only,
+                unread=view.unread,
+                silenced=frozenset(silence.entries),
+                live_orchestrators=frozenset(
+                    session.project_id
+                    for session in curr_foto.sessions
+                    if session.role == "orchestrator" and not session.is_terminated
+                ),
+            ),
             state=state,
             state_path=state_path,
             notifier=active_notifier,
             now_dt=now_dt,
             config=config,
-            record_event=record_event,
-            only_kinds=frozenset({"quota_wait"}),
-            quota_notice_projects=frozenset(
-                session.project_id
-                for session in curr_foto.sessions
-                if session.role == "orchestrator" and not session.is_terminated
-            ),
-            silenced_pids=frozenset(silence.entries),
+            tel=tel,
         )
 
         # 3. Resolve quota before any normal activity alert. The machine is pure; the
         # one AO read it needs (a project's default model) comes in through the client.
         resolved_ao = ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao")
-        quota_scope = _quota_project_scope(curr_foto, state, config)
+        quota_scope = _quota_project_scope(curr_foto, state, view)
         quota_res = quota_step(
             state.quota,
             curr_foto,
@@ -1398,7 +1309,7 @@ def run_tick(
         )
         state.quota = quota_res.book
         for quota_event in quota_res.events:
-            record_event(quota_event.to_dict(captured_str))
+            tel.emit_all((quota_event.to_dict(captured_str),))
             if quota_event.name == "quota_wait_enter":
                 # A project entering a wait starts its escalation count over, exactly
                 # where the old in-place machine used to reset it.
@@ -1413,7 +1324,7 @@ def run_tick(
                 state_path=state_path,
                 notifier=active_notifier,
                 config=config,
-                record_event=record_event,
+                tel=tel,
                 silence=silence,
             )
         if config.dry_run:
@@ -1423,34 +1334,36 @@ def run_tick(
                 held = quota_res.book.get(pid)
                 if held is None:
                     continue
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "dry_run_quota_hold",
-                        "project_id": pid,
-                        "resume_at": (
-                            format_utc_timestamp(held.resume_at)
-                            if held.resume_at is not None else None
-                        ),
-                        "next_check": format_utc_timestamp(held.next_check),
-                    }
+                tel.emit(
+                    "dry_run_quota_hold",
+                    ts=captured_str,
+                    project_id=pid,
+                    resume_at=(
+                        format_utc_timestamp(held.resume_at)
+                        if held.resume_at is not None else None
+                    ),
+                    next_check=format_utc_timestamp(held.next_check),
                 )
 
-        _retry_pending_david_alerts(
+        _retry_alerts(
+            phase=AlertPhase.AFTER_QUOTA,
+            ctx=RetryContext(
+                only=view.only,
+                unread=view.unread,
+                silenced=frozenset(silence.entries),
+                blocked=frozenset(blocked_pids),
+            ),
             state=state,
             state_path=state_path,
             notifier=active_notifier,
             now_dt=now_dt,
             config=config,
-            record_event=record_event,
-            only_kinds=frozenset({"F5_stalled_2h"}),
-            blocked_pids=frozenset(blocked_pids),
-            silenced_pids=frozenset(silence.entries),
+            tel=tel,
         )
 
         # 4. Wake confirmation: only a turn that started after the notice and completed
         for pid, rec in state.attention.checks():
-            if config.only_projects is not None and pid not in config.only_projects:
+            if not view.allows(pid):
                 continue
             if pid in blocked_pids:
                 # A quota probe is answered by a healthy turn, which also closes the
@@ -1472,45 +1385,29 @@ def run_tick(
                 wake_latency_s = int((finished_at - sent_at).total_seconds())
                 if not config.dry_run:
                     state.attention.confirmed(pid)
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "wake_confirmed",
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "fact_key": rec.fact_key,
-                        "turn_id": turn.id,
-                        "wake_latency_s": wake_latency_s,
-                    }
+                tel.emit(
+                    "wake_confirmed",
+                    ts=captured_str,
+                    project_id=pid,
+                    orch_id=orch.id,
+                    fact_key=rec.fact_key,
+                    turn_id=turn.id,
+                    wake_latency_s=wake_latency_s,
                 )
             elif turn.state == "failed":
                 if not config.dry_run:
                     state.attention.forget(pid)
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": (
-                            "wake_failed_quota"
-                            if is_quota_error(turn.error)
-                            else "wake_failed"
-                        ),
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "fact_key": rec.fact_key,
-                        "turn_id": turn.id,
-                        "detail": (turn.error or "")[:200],
-                    }
+                tel.emit(
+                    "wake_failed_quota" if is_quota_error(turn.error) else "wake_failed",
+                    ts=captured_str,
+                    project_id=pid,
+                    orch_id=orch.id,
+                    fact_key=rec.fact_key,
+                    turn_id=turn.id,
+                    detail=(turn.error or "")[:200],
                 )
 
         # 5. Run pure detector on the real Foto and the edge baseline
-        all_project_ids = {project.id for project in curr_foto.projects} | {
-            session.project_id for session in curr_foto.sessions
-        }
-        processed = frozenset(
-            pid
-            for pid in all_project_ids
-            if config.only_projects is None or pid in config.only_projects
-        )
         f1_baselines, surviving_anchors = resolve_anchors(
             state.f1_anchors, curr_foto, state.marks
         )
@@ -1518,7 +1415,7 @@ def run_tick(
         detection = detect(
             curr_foto,
             baseline=state.baseline,
-            projects=processed,
+            projects=view.processed,
             f1_anchors=f1_baselines,
             config=DetectorConfig(
                 worker_idle_seconds=config.idle_seconds,
@@ -1527,126 +1424,60 @@ def run_tick(
             ),
         )
         state.baseline, cut_events = state.baseline.remember_cuts(detection.hechos)
-        for cut_event in cut_events:
-            record_event(cut_event)
-        hechos = detection.hechos
-        if blocked_pids:
-            kept: list[Hecho] = []
-            for hecho in hechos:
-                if hecho.project_id in blocked_pids and hecho.kind != "F4_orch_terminated":
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "suppressed_quota_wait",
-                            "project_id": hecho.project_id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
-                        }
-                    )
-                else:
-                    kept.append(hecho)
-            hechos = tuple(kept)
-        hechos = hechos + tuple(quota_back)
+        tel.emit_all(cut_events)
 
-        deferred_ci_prs: set[tuple[str, int]] = set(detection.held_ci)
+        # 5. Hold what this tick may not act on, each with the reason it waited, then
+        # send one notice per quiet occasion.
         nonstandard_pids = {
             session.project_id
             for session in curr_foto.sessions
             if session.role == "orchestrator"
             and not session.is_terminated
             and session.activity in ("waiting_input", "unknown")
-            and (config.only_projects is None or session.project_id in config.only_projects)
+            and view.allows(session.project_id)
         }
-        if nonstandard_pids:
-            kept_nonstandard: list[Hecho] = []
-            for hecho in hechos:
-                if hecho.project_id in nonstandard_pids and hecho.target == "orchestrator":
-                    ci_pr = _ci_edge(hecho)
-                    if ci_pr is not None:
-                        deferred_ci_prs.update(
-                            ci_kept_by(HoldReason.NONSTANDARD, [ci_pr])
-                        )
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "deferred_nonstandard_activity",
-                            "project_id": hecho.project_id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
-                        }
-                    )
-                else:
-                    kept_nonstandard.append(hecho)
-            hechos = tuple(kept_nonstandard)
+        retention = retain(
+            detection.hechos,
+            blocked=frozenset(blocked_pids),
+            nonstandard=frozenset(nonstandard_pids),
+            silenced=silence.is_silenced,
+            delivered=state.marks.delivered,
+            held_ci=detection.held_ci,
+            quota_back=quota_back,
+        )
+        for item in retention.held:
+            tel.emit(
+                item.reason.value,
+                ts=captured_str,
+                project_id=item.hecho.project_id,
+                kind=item.hecho.kind,
+                fact_key=item.hecho.fact_key,
+            )
+        hechos = retention.kept
+        covered_f8 = retention.covered_f8
+        deferred_ci_prs: set[tuple[str, int]] = set(retention.ci_kept)
 
         guard = ActionGuard(curr_foto.sessions)
         sessions_by_id = {s.id: s for s in curr_foto.sessions}
         streak_incremented_this_tick: set[str] = set()
         for held_pid, held_pr in sorted(deferred_ci_prs):
-            record_event(
-                {
-                    "ts": captured_str,
-                    "event": "held_ci_done",
-                    "project_id": held_pid,
-                    "pr": held_pr,
-                }
+            tel.emit(
+                "held_ci_done",
+                ts=captured_str,
+                project_id=held_pid,
+                pr=held_pr,
             )
 
-        # 5. Drop silenced and already-sent facts, then send one notice per quiet occasion
-        pending_hechos: list[Hecho] = []
+        # The facts that survived every filter are the ones a notice may carry. Their
+        # pending send, if any, decides whether the notice is a recovery.
+        pending_hechos: list[Hecho] = list(hechos)
         recovery_cids: dict[str, str] = {}
-        for hecho in hechos:
-            if silence.is_silenced(hecho.project_id):
-                ci_pr = _ci_edge(hecho)
-                if ci_pr is not None:
-                    deferred_ci_prs.update(ci_kept_by(HoldReason.SILENCED, [ci_pr]))
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "suppressed_silenced",
-                        "project_id": hecho.project_id,
-                        "kind": hecho.kind,
-                        "fact_key": hecho.fact_key,
-                    }
-                )
-                continue
-            if state.marks.delivered(hecho.fact_key):
-                # Already sent, or the F1 this cut already spoke for when it was sent.
-                continue
+        for hecho in pending_hechos:
             prior = state.marks.get(hecho.fact_key)
             if prior is not None and prior.status == "pending_send":
                 recovery_cids[hecho.fact_key] = (
                     prior.client_message_id or fact_client_message_id(hecho.fact_key)
                 )
-            pending_hechos.append(hecho)
-
-        # A notice already going out for this worker tells the coordinator to read the
-        # same transcript. It covers the report only while that notice is unsent, and
-        # it carries the report's key so the report never sounds again on its own.
-        covered_f8: dict[str, list[str]] = {}
-        covered_sessions = {
-            hecho.session_id
-            for hecho in pending_hechos
-            if KINDS[hecho.kind].covers_reports
-            and hecho.session_id is not None
-        }
-        if covered_sessions:
-            kept_hechos: list[Hecho] = []
-            for hecho in pending_hechos:
-                if hecho.kind == "F8_worker_report" and hecho.session_id in covered_sessions:
-                    covered_f8.setdefault(hecho.session_id, []).append(hecho.fact_key)
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "f8_covered_by_notice",
-                            "project_id": hecho.project_id,
-                            "kind": hecho.kind,
-                            "fact_key": hecho.fact_key,
-                        }
-                    )
-                    continue
-                kept_hechos.append(hecho)
-            pending_hechos = kept_hechos
 
         for notice, recovery_cid in _plan_notices(pending_hechos, recovery_cids):
             pid = notice.project_id
@@ -1661,29 +1492,25 @@ def run_tick(
                 # Silenced earlier in this same tick by an escalation: one escalation per
                 # project, and its remaining notices wait like any silenced fact (B4).
                 deferred_ci_prs.update(ci_kept_by(HoldReason.SILENCED, notice_ci_prs))
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "suppressed_silenced",
-                        "project_id": pid,
-                        "kind": kind_label,
-                        "fact_key": notice_key,
-                    }
+                tel.emit(
+                    HoldReason.SILENCED.value,
+                    ts=captured_str,
+                    project_id=pid,
+                    kind=kind_label,
+                    fact_key=notice_key,
                 )
                 continue
 
             if notice.target == "david":
                 alert_text = _format_david_hecho_message(notice.lead, curr_foto.machine)
                 if config.dry_run:
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "dry_run_notify_david",
-                            "project_id": pid,
-                            "kind": kind_label,
-                            "fact_key": notice_key,
-                            "text": alert_text,
-                        }
+                    tel.emit(
+                        "dry_run_notify_david",
+                        ts=captured_str,
+                        project_id=pid,
+                        kind=kind_label,
+                        fact_key=notice_key,
+                        text=alert_text,
                     )
                     continue
 
@@ -1701,25 +1528,21 @@ def run_tick(
                     project_id=pid,
                 )
                 if res.ok:
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "notified_david",
-                            "project_id": pid,
-                            "kind": kind_label,
-                            "fact_key": notice_key,
-                        }
+                    tel.emit(
+                        "notified_david",
+                        ts=captured_str,
+                        project_id=pid,
+                        kind=kind_label,
+                        fact_key=notice_key,
                     )
                 else:
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "notify_david_failed",
-                            "project_id": pid,
-                            "kind": kind_label,
-                            "fact_key": notice_key,
-                            "detail": res.detail,
-                        }
+                    tel.emit(
+                        "notify_david_failed",
+                        ts=captured_str,
+                        project_id=pid,
+                        kind=kind_label,
+                        fact_key=notice_key,
+                        detail=res.detail,
                     )
                 continue
 
@@ -1732,17 +1555,15 @@ def run_tick(
                 event_name = (
                     "deferred_active" if orch.activity == "active" else "deferred_not_idle"
                 )
-                ev: dict[str, Any] = {
-                    "ts": captured_str,
-                    "event": event_name,
+                fields: dict[str, Any] = {
                     "project_id": pid,
                     "orch_id": orch.id,
                     "kind": kind_label,
                     "fact_key": notice_key,
                 }
                 if event_name == "deferred_not_idle":
-                    ev["activity"] = orch.activity
-                record_event(ev)
+                    fields["activity"] = orch.activity
+                tel.emit(event_name, ts=captured_str, **fields)
                 deferred_ci_prs.update(ci_kept_by(Deferral.ORCH_BUSY, notice_ci_prs))
                 continue
 
@@ -1764,17 +1585,15 @@ def run_tick(
                     recover_only=True,
                 )
                 if config.dry_run:
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "dry_run_recover_only",
-                            "project_id": pid,
-                            "orch_id": orch.id,
-                            "kind": kind_label,
-                            "fact_key": notice_key,
-                            "client_message_id": cid,
-                            "argv": argv,
-                        }
+                    tel.emit(
+                        "dry_run_recover_only",
+                        ts=captured_str,
+                        project_id=pid,
+                        orch_id=orch.id,
+                        kind=kind_label,
+                        fact_key=notice_key,
+                        client_message_id=cid,
+                        argv=argv,
                     )
                     continue
 
@@ -1796,32 +1615,28 @@ def run_tick(
                     if counts:
                         streak_incremented_this_tick.add(pid)
                     state.save(state_path)
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "recovered",
-                            "project_id": pid,
-                            "orch_id": orch.id,
-                            "kind": kind_label,
-                            "fact_key": notice_key,
-                            "client_message_id": cid,
-                        }
+                    tel.emit(
+                        "recovered",
+                        ts=captured_str,
+                        project_id=pid,
+                        orch_id=orch.id,
+                        kind=kind_label,
+                        fact_key=notice_key,
+                        client_message_id=cid,
                     )
                     continue
 
                 detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "recover_error",
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "kind": kind_label,
-                        "fact_key": notice_key,
-                        "client_message_id": cid,
-                        "returncode": res.returncode,
-                        "detail": detail.splitlines()[0],
-                    }
+                tel.emit(
+                    "recover_error",
+                    ts=captured_str,
+                    project_id=pid,
+                    orch_id=orch.id,
+                    kind=kind_label,
+                    fact_key=notice_key,
+                    client_message_id=cid,
+                    returncode=res.returncode,
+                    detail=detail.splitlines()[0],
                 )
                 failures = state.marks.bump_recover_failures(keys)
                 if _is_cid_not_found(res) or failures >= 2:
@@ -1849,16 +1664,14 @@ def run_tick(
                     f"Revisa Agent Orchestrator en {friendly_machine} y reactívalo con timbre silence rm {pid}."
                 )
                 if config.dry_run:
-                    record_event(
-                        {
-                            "ts": captured_str,
-                            "event": "dry_run_escalated_unresponsive",
-                            "project_id": pid,
-                            "orch_id": orch.id,
-                            "kind": kind_label,
-                            "fact_key": notice_key,
-                            "reason": reason,
-                        }
+                    tel.emit(
+                        "dry_run_escalated_unresponsive",
+                        ts=captured_str,
+                        project_id=pid,
+                        orch_id=orch.id,
+                        kind=kind_label,
+                        fact_key=notice_key,
+                        reason=reason,
                     )
                     continue
 
@@ -1875,17 +1688,15 @@ def run_tick(
                 )
                 silence.add(pid, reason, captured_at)
                 silence.save(silence_path)
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "escalated_unresponsive",
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "kind": kind_label,
-                        "fact_key": notice_key,
-                        "reason": reason,
-                        "notified": notify_res.ok,
-                    }
+                tel.emit(
+                    "escalated_unresponsive",
+                    ts=captured_str,
+                    project_id=pid,
+                    orch_id=orch.id,
+                    kind=kind_label,
+                    fact_key=notice_key,
+                    reason=reason,
+                    notified=notify_res.ok,
                 )
                 deferred_ci_prs.update(ci_kept_by(Deferral.ESCALATED, notice_ci_prs))
                 continue
@@ -1899,17 +1710,15 @@ def run_tick(
                 client_message_id=cid,
             )
             if config.dry_run:
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "dry_run_ao_send",
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "kind": kind_label,
-                        "fact_key": notice_key,
-                        "client_message_id": cid,
-                        "argv": argv,
-                    }
+                tel.emit(
+                    "dry_run_ao_send",
+                    ts=captured_str,
+                    project_id=pid,
+                    orch_id=orch.id,
+                    kind=kind_label,
+                    fact_key=notice_key,
+                    client_message_id=cid,
+                    argv=argv,
                 )
                 continue
 
@@ -1943,31 +1752,27 @@ def run_tick(
                 if counts:
                     streak_incremented_this_tick.add(pid)
                 state.save(state_path)
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "sent",
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "kind": kind_label,
-                        "fact_key": notice_key,
-                        "client_message_id": cid,
-                    }
+                tel.emit(
+                    "sent",
+                    ts=captured_str,
+                    project_id=pid,
+                    orch_id=orch.id,
+                    kind=kind_label,
+                    fact_key=notice_key,
+                    client_message_id=cid,
                 )
             else:
                 detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
-                record_event(
-                    {
-                        "ts": captured_str,
-                        "event": "send_error",
-                        "project_id": pid,
-                        "orch_id": orch.id,
-                        "kind": kind_label,
-                        "fact_key": notice_key,
-                        "client_message_id": cid,
-                        "returncode": res.returncode,
-                        "detail": detail.splitlines()[0],
-                    }
+                tel.emit(
+                    "send_error",
+                    ts=captured_str,
+                    project_id=pid,
+                    orch_id=orch.id,
+                    kind=kind_label,
+                    fact_key=notice_key,
+                    client_message_id=cid,
+                    returncode=res.returncode,
+                    detail=detail.splitlines()[0],
                 )
                 deferred_ci_prs.update(ci_kept_by(Deferral.SEND_ERROR, notice_ci_prs))
         if not config.dry_run:
@@ -1977,36 +1782,23 @@ def run_tick(
                 projects=quota_scope,
                 now=captured_at,
             )
-            for probe_event in probe_events:
-                record_event(probe_event.to_dict(captured_str))
-            failed_repos = {repo.lower() for repo in curr_foto.failed_gh_repos}
-            failed_project_ids = {
-                project.id
-                for project in curr_foto.projects
-                if project.github_repo and project.github_repo.lower() in failed_repos
-            }
-            pr_frozen = (
-                frozenset(blocked_pids)
-                | failed_project_ids
-                | curr_foto.unread_projects()
-            )
+            tel.emit_all(probe_event.to_dict(captured_str) for probe_event in probe_events)
             state.baseline, baseline_events = state.baseline.advance(
                 curr_foto,
-                processed=processed,
-                pr_frozen=pr_frozen,
+                processed=view.processed,
+                pr_frozen=view.pr_frozen | frozenset(blocked_pids),
                 kept_ci=frozenset(deferred_ci_prs),
                 delivered=state.marks.delivered,
                 cut_fresh_seconds=config.cut_fresh_seconds,
                 now=captured_at,
             )
-            for baseline_event in baseline_events:
-                record_event(baseline_event)
+            tel.emit_all(baseline_events)
             state.save(state_path)
 
         return TickReport(
             status="ok",
             actions=tuple(actions),
-            hechos_count=len(hechos),
+            hechos_count=len(retention.counted),
             machine=curr_foto.machine,
             ao_version=curr_foto.ao_version,
             code_commit=commit,

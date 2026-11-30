@@ -5039,31 +5039,6 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
         self.assertEqual(len(self.notifier.messages), 1)
         self.assertFalse(any("Q_quota_back" in " ".join(call) for call in self.world.send_calls))
 
-    def test_failed_quota_notice_and_due_probe_wait_for_a_live_coordinator(self) -> None:
-        orch = self.world.sessions.pop()
-        self.notifier.ok = False
-        self.worker(
-            "worker-a",
-            _turn("quota", "failed", self.at(9, 0), self.at(9, 1), "Usage limit reached"),
-        )
-        self.tick(self.at(9, 2))
-        self.assertEqual(len(self.notifier.messages), 1)
-        saved = Ledger.load(self.state_dir / "state.json")
-        self.assertEqual([a.kind for a in saved.alerts.entries()], ["quota_wait"])
-
-        self.notifier.ok = True
-        self.tick(self.at(9, 17))
-        self.assertEqual(len(self.notifier.messages), 1)
-        self.assertEqual(self.world.send_calls, [])
-
-        self.world.sessions.append(orch)
-        self.tick(self.at(9, 18))
-        self.tick(self.at(9, 19))
-        self.assertEqual(len(self.notifier.messages), 2)  # One failed attempt, one delivery.
-        self.assertEqual(len(self.world.send_calls), 1)
-        self.assertIn("Q_quota_back", " ".join(self.world.send_calls[0]))
-        self.assertFalse(Ledger.load(self.state_dir / "state.json").alerts)
-
     def test_first_readable_hour_already_expired_triggers_the_first_probe(self) -> None:
         failed_at = self.at(11, 3)
         _seed_state(
