@@ -5,10 +5,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import unittest
 
+from timbre import keys as timbre_keys
+from timbre.models import Foto, SessionSnapshot, TurnSnapshot
 from timbre.quota import (
     NO_HOUR_LABEL,
     QUOTA_GRACE,
     ProviderStopKind,
+    QuotaBook,
+    QuotaWait,
+    after_probes,
     classify_provider_stop,
     entry_next_check,
     entry_text,
@@ -17,6 +22,7 @@ from timbre.quota import (
     next_check_after_probe,
     probe_interval,
     probe_summary,
+    step,
     supersedes,
 )
 
@@ -52,6 +58,100 @@ NO_HOUR_QUOTA = 'ACP session/prompt: {"code":-32603,"message":"Internal error: U
 
 def _utc(raw: str) -> datetime:
     return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+
+# The real text of 2026-11-24: reset at 19:04:11 UTC+8, so 11:06:11Z plus the grace.
+QUOTA_2411 = (
+    'ACP session/prompt: {"code":-32603,"message":"Internal error: Usage limit reached '
+    'for 5 hour. Your limit will reset at 2026-11-24 19:04:11"}'
+)
+
+STEP_PID = "proj-a"
+STEP_T0 = _utc("2026-11-24T09:00:00Z")
+
+
+def _turn(
+    turn_id: str,
+    state: str,
+    started: str,
+    completed: str | None,
+    error: str | None = None,
+) -> TurnSnapshot:
+    return TurnSnapshot(
+        id=turn_id,
+        state=state,  # type: ignore[arg-type]
+        started_at=_utc(started),
+        completed_at=_utc(completed) if completed is not None else None,
+        error=error,
+    )
+
+
+def _session(
+    session_id: str = "w-1",
+    role: str = "worker",
+    *,
+    completed: tuple[TurnSnapshot, ...] = (),
+    failed: tuple[TurnSnapshot, ...] = (),
+) -> SessionSnapshot:
+    return SessionSnapshot(
+        id=session_id,
+        project_id=STEP_PID,
+        role=role,  # type: ignore[arg-type]
+        status="idle",
+        activity="idle",
+        is_terminated=False,
+        last_activity_at=STEP_T0,
+        updated_at=STEP_T0,
+        pr_numbers=(),
+        failed_turns=tuple(failed),
+        completed_turns=tuple(completed),
+    )
+
+
+def _foto(now: datetime, *sessions: SessionSnapshot) -> Foto:
+    return Foto(
+        schema_version=1,
+        machine="gon-pc",
+        ao_version="0.15.3",
+        captured_at=now,
+        projects=(),
+        sessions=tuple(sessions),
+        reviews=(),
+        open_prs=(),
+    )
+
+
+def _wait(**overrides) -> QuotaWait:
+    base = dict(
+        since=STEP_T0,
+        source_session_id="w-1",
+        source_turn_id="turn-q",
+        resume_at=None,
+        next_check=_utc("2026-11-24T10:15:00Z"),
+        seen_turn_ids=["turn-q"],
+        kind=ProviderStopKind.UNKNOWN,
+    )
+    base.update(overrides)
+    return QuotaWait(**base)
+
+
+def _step(
+    book: QuotaBook,
+    foto: Foto,
+    *,
+    now: datetime,
+    projects: frozenset[str] = frozenset({STEP_PID}),
+    lookup=None,
+):
+    return step(
+        book,
+        foto,
+        projects=projects,
+        now=now,
+        machine="Gon-PC",
+        default_provider=lookup or (lambda pid, role: None),
+    )
+
 
 
 class TestQuotaParsing(unittest.TestCase):
@@ -254,6 +354,269 @@ class TestProviderStopTexts(unittest.TestCase):
             "volvió la cuota. Revisa los trabajadores con turno fallido y "
             "reanúdalos con ao send; luego sigue el plan.",
         )
+
+
+class TestStep(unittest.TestCase):
+    """The pure quota machine: what goes in, what comes out, and what never changes."""
+
+    def test_a_balance_after_unknown_upgrades_and_notifies_once_more(self) -> None:
+        """A later balance outranks an unknown wait and wakes David one more time."""
+        now = _utc("2026-11-24T10:05:00Z")
+        book = QuotaBook({STEP_PID: _wait(kind=ProviderStopKind.UNKNOWN)})
+        failed = _turn(
+            "turn-balance", "failed", "2026-11-24T10:04:00Z", "2026-11-24T10:04:30Z",
+            DEEPSEEK_402,
+        )
+        foto = _foto(now, _session(failed=(failed,)))
+        asked: list[tuple[str, str]] = []
+
+        def lookup(pid: str, role: str) -> str | None:
+            asked.append((pid, role))
+            return "DeepSeek"
+
+        result = _step(book, foto, now=now, lookup=lookup)
+
+        wait = result.book.get(STEP_PID)
+        assert wait is not None
+        self.assertIs(wait.kind, ProviderStopKind.BALANCE)
+        self.assertIsNone(wait.provider)
+        self.assertEqual(wait.default_provider, "DeepSeek")
+        self.assertIsNone(wait.resume_at)
+        # A balance touches the coordinator every 30 minutes.
+        self.assertEqual(wait.next_check, _utc("2026-11-24T10:35:00Z"))
+        self.assertEqual(asked, [(STEP_PID, "worker")])
+        self.assertEqual(result.blocked, frozenset({STEP_PID}))
+        self.assertEqual(result.probes, ())
+
+        self.assertEqual([event.name for event in result.events], ["quota_wait_kind", "quota_wait_update"])
+
+        self.assertEqual(len(result.notices), 1)
+        notice = result.notices[0]
+        self.assertEqual(notice.project_id, STEP_PID)
+        # The incident keeps the source turn it started with.
+        self.assertEqual(notice.fact_key, timbre_keys.quota_enter(STEP_PID, "turn-q"))
+        self.assertIn("Se acabó el saldo en", notice.text)
+        self.assertIn("Proveedor por defecto del proyecto: DeepSeek.", notice.text)
+        self.assertIn("Recarga saldo", notice.text)
+        self.assertNotIn("Vancouver", notice.text)
+
+        # Purity: the book that went in was not touched.
+        original = book.get(STEP_PID)
+        assert original is not None
+        self.assertIs(original.kind, ProviderStopKind.UNKNOWN)
+        self.assertFalse(original.notice_pending)
+        self.assertEqual(original.seen_turn_ids, ["turn-q"])
+        self.assertIsNone(original.default_provider)
+
+    def test_a_new_wait_reports_an_entry_and_an_existing_one_an_update(self) -> None:
+        """The dispatcher resets the streak on `quota_wait_enter`, and only on it."""
+        now = _utc("2026-11-24T09:05:00Z")
+        first = _turn("turn-q", "failed", "2026-11-24T09:00:00Z", "2026-11-24T09:02:00Z", NO_HOUR_QUOTA)
+        entered = _step(QuotaBook(), _foto(now, _session(failed=(first,))), now=now)
+        self.assertEqual(
+            [(event.name, event.fields["project_id"]) for event in entered.events],
+            [("quota_wait_enter", STEP_PID)],
+        )
+        wait = entered.book.get(STEP_PID)
+        assert wait is not None
+        self.assertIs(wait.kind, ProviderStopKind.UNKNOWN)
+        self.assertEqual(wait.next_check, _utc("2026-11-24T09:17:00Z"))
+
+        second = _turn(
+            "turn-q2", "failed", "2026-11-24T09:03:00Z", "2026-11-24T09:04:00Z", NO_HOUR_QUOTA
+        )
+        updated = _step(
+            QuotaBook({STEP_PID: _wait()}),
+            _foto(now, _session(failed=(first, second))),
+            now=now,
+        )
+        self.assertEqual([event.name for event in updated.events], ["quota_wait_update"])
+        self.assertEqual(updated.events[0].fields["turn_id"], "turn-q2")
+
+    def test_a_healthy_turn_closes_the_wait_and_answers_its_turns(self) -> None:
+        now = _utc("2026-11-24T09:15:00Z")
+        book = QuotaBook(
+            {
+                STEP_PID: _wait(
+                    kind=ProviderStopKind.QUOTA_WITH_TIME,
+                    resume_at=_utc("2026-11-24T11:06:11Z"),
+                    next_check=_utc("2026-11-24T11:06:11Z"),
+                )
+            }
+        )
+        healthy = _turn("turn-back", "completed", "2026-11-24T09:10:00Z", "2026-11-24T09:12:00Z")
+        result = _step(book, _foto(now, _session(completed=(healthy,))), now=now)
+
+        self.assertTrue(result.book.is_empty())
+        self.assertEqual(result.book.answered_for(STEP_PID), frozenset({"turn-q"}))
+        # The answered order the state file had is kept, not re-sorted.
+        self.assertEqual(result.book.to_answered(), {STEP_PID: ["turn-q"]})
+        self.assertEqual(
+            [(event.name, event.fields["turn_id"]) for event in result.events],
+            [("quota_wait_exit", "turn-back")],
+        )
+        self.assertEqual(result.blocked, frozenset())
+
+    def test_a_new_hour_visible_later_is_adopted_without_a_new_kind(self) -> None:
+        now = _utc("2026-11-24T10:05:00Z")
+        book = QuotaBook(
+            {
+                STEP_PID: _wait(
+                    kind=ProviderStopKind.QUOTA_WITH_TIME,
+                    resume_at=None,
+                    next_check=_utc("2026-11-24T10:15:00Z"),
+                )
+            }
+        )
+        failed = _turn(
+            "turn-hour", "failed", "2026-11-24T10:04:00Z", "2026-11-24T10:04:30Z", QUOTA_2411
+        )
+        result = _step(book, _foto(now, _session(failed=(failed,))), now=now)
+
+        wait = result.book.get(STEP_PID)
+        assert wait is not None
+        self.assertIs(wait.kind, ProviderStopKind.QUOTA_WITH_TIME)
+        self.assertEqual(wait.resume_at, _utc("2026-11-24T11:06:11Z"))
+        self.assertEqual(wait.next_check, _utc("2026-11-24T11:06:11Z"))
+        self.assertEqual(wait.resume_source, (_utc("2026-11-24T10:04:30Z"), "turn-hour"))
+        updates = [event for event in result.events if event.name == "quota_wait_update"]
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0].fields["resume_at"], "2026-11-24T11:06:11Z")
+        self.assertEqual(updates[0].fields["tz"], "UTC+8")
+
+    def test_a_later_failure_that_knows_less_never_downgrades_the_wait(self) -> None:
+        now = _utc("2026-11-24T10:05:00Z")
+        book = QuotaBook(
+            {
+                STEP_PID: _wait(
+                    kind=ProviderStopKind.QUOTA_WITH_TIME,
+                    resume_at=_utc("2026-11-24T11:06:11Z"),
+                    next_check=_utc("2026-11-24T11:06:11Z"),
+                    probe_seq=1,
+                )
+            }
+        )
+        failed = _turn(
+            "turn-nohour", "failed", "2026-11-24T10:04:00Z", "2026-11-24T10:04:30Z",
+            "Usage limit reached for 5 hour.",
+        )
+        result = _step(book, _foto(now, _session(failed=(failed,))), now=now)
+
+        wait = result.book.get(STEP_PID)
+        assert wait is not None
+        self.assertIs(wait.kind, ProviderStopKind.QUOTA_WITH_TIME)
+        self.assertEqual(wait.resume_at, _utc("2026-11-24T11:06:11Z"))
+        # The deadline measured from the last probe stays where it was.
+        self.assertEqual(wait.next_check, _utc("2026-11-24T11:06:11Z"))
+        self.assertEqual(result.notices, ())
+        self.assertEqual([event.name for event in result.events], ["quota_wait_update"])
+
+    def test_a_due_wait_with_a_live_orchestrator_returns_one_probe(self) -> None:
+        now = _utc("2026-11-24T10:05:00Z")
+        book = QuotaBook({STEP_PID: _wait(next_check=_utc("2026-11-24T10:00:00Z"))})
+        orch = _session("orch-a", "orchestrator")
+        result = _step(book, _foto(now, orch), now=now)
+
+        self.assertEqual(result.blocked, frozenset({STEP_PID}))
+        self.assertEqual(len(result.probes), 1)
+        probe = result.probes[0]
+        self.assertEqual(probe.kind, "Q_quota_back")
+        self.assertEqual(probe.project_id, STEP_PID)
+        self.assertEqual(probe.target, "orchestrator")
+        self.assertEqual(probe.orchestrator_id, "orch-a")
+        self.assertEqual(probe.fact_key, timbre_keys.quota_probe(STEP_PID, "turn-q", 0))
+        self.assertEqual(probe.detected_at, now)
+        self.assertEqual(
+            probe.summary,
+            "prueba si el proveedor ya responde. Revisa los trabajadores con turno "
+            "fallido y reanúdalos con ao send, sin cambiar de modelo; luego sigue el plan.",
+        )
+        self.assertEqual(result.notices, ())
+
+    def test_a_due_wait_without_a_live_orchestrator_sends_nothing(self) -> None:
+        now = _utc("2026-11-24T10:05:00Z")
+        book = QuotaBook({STEP_PID: _wait(next_check=_utc("2026-11-24T10:00:00Z"))})
+        result = _step(book, _foto(now), now=now)
+        self.assertEqual(result.blocked, frozenset({STEP_PID}))
+        self.assertEqual(result.probes, ())
+        self.assertEqual(result.notices, ())
+
+    def test_a_project_outside_the_scope_keeps_its_wait_untouched(self) -> None:
+        now = _utc("2026-11-24T10:05:00Z")
+        failing = _turn("turn-other", "failed", "2026-11-24T10:04:00Z", "2026-11-24T10:04:30Z", QUOTA_2411)
+        book = QuotaBook({STEP_PID: _wait(next_check=_utc("2026-11-24T10:00:00Z"))})
+        result = _step(
+            book,
+            _foto(now, _session(failed=(failing,), completed=())),
+            now=now,
+            projects=frozenset({"another-project"}),
+        )
+        untouched = result.book.get(STEP_PID)
+        assert untouched is not None
+        self.assertIs(untouched.kind, ProviderStopKind.UNKNOWN)
+        self.assertEqual(untouched.seen_turn_ids, ["turn-q"])
+        self.assertEqual(result.blocked, frozenset())
+        self.assertEqual(result.events, ())
+        self.assertEqual(result.notices, ())
+        self.assertEqual(result.probes, ())
+
+
+class TestAfterProbes(unittest.TestCase):
+    def test_a_delivered_probe_moves_and_an_undelivered_one_stays(self) -> None:
+        now = _utc("2026-11-24T10:20:00Z")
+        book = QuotaBook(
+            {
+                STEP_PID: _wait(next_check=_utc("2026-11-24T10:15:00Z")),
+                "proj-b": _wait(source_turn_id="turn-o"),
+            }
+        )
+        delivered = {timbre_keys.quota_probe(STEP_PID, "turn-q", 0)}
+        new_book, events = after_probes(
+            book,
+            delivered=lambda key: key in delivered,
+            projects=frozenset({STEP_PID, "proj-b"}),
+            now=now,
+        )
+
+        moved = new_book.get(STEP_PID)
+        assert moved is not None
+        self.assertEqual(moved.probe_seq, 1)
+        self.assertEqual(moved.next_check, _utc("2026-11-24T10:35:00Z"))
+        stayed = new_book.get("proj-b")
+        assert stayed is not None
+        self.assertEqual(stayed.probe_seq, 0)
+        self.assertEqual(stayed.next_check, _utc("2026-11-24T10:15:00Z"))
+        self.assertEqual([event.name for event in events], ["quota_wait_probe_sent"])
+        self.assertEqual(
+            dict(events[0].fields),
+            {
+                "project_id": STEP_PID,
+                "turn_id": "turn-q",
+                "probe_seq": 1,
+                "next_check": "2026-11-24T10:35:00Z",
+            },
+        )
+        self.assertEqual(events[0].to_dict(now)["ts"], "2026-11-24T10:20:00Z")
+
+        # Purity: the received book keeps its own probe and deadline.
+        original = book.get(STEP_PID)
+        assert original is not None
+        self.assertEqual(original.probe_seq, 0)
+        self.assertEqual(original.next_check, _utc("2026-11-24T10:15:00Z"))
+
+    def test_a_project_outside_the_scope_is_never_advanced(self) -> None:
+        now = _utc("2026-11-24T10:20:00Z")
+        book = QuotaBook({STEP_PID: _wait(next_check=_utc("2026-11-24T10:15:00Z"))})
+        new_book, events = after_probes(
+            book,
+            delivered=lambda key: True,
+            projects=frozenset({"another-project"}),
+            now=now,
+        )
+        untouched = new_book.get(STEP_PID)
+        assert untouched is not None
+        self.assertEqual(untouched.probe_seq, 0)
+        self.assertEqual(events, ())
 
 
 if __name__ == "__main__":
