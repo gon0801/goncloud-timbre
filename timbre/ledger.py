@@ -926,6 +926,24 @@ def _raw_list(data: Mapping[str, Any], name: str) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+def _pid_for_session_from_keys(marks: Mapping[str, Mark]) -> dict[str, str]:
+    """A session -> project map inferred from the fact keys that carry both ids.
+
+    The v1 top-level `covered_idle` names only the session. `last_foto` was the map
+    the plan used, but it can be missing or damaged exactly at the migration; an F9
+    (or F6/F7/F8/F1) mark of that session still names its project, so the covered
+    spell is not lost and the F1 cannot sound a second time.
+    """
+    found: dict[str, str] = {}
+    for key in marks:
+        parts = key.split(":")
+        if len(parts) >= 3 and parts[0] in ("f1", "f6", "f7", "f8", "f9"):
+            project_id, session_id = parts[1], parts[2]
+            if project_id and session_id:
+                found.setdefault(session_id, project_id)
+    return found
+
+
 def migrate_v1(state: Mapping[str, Any], last_foto: Foto | None) -> Ledger:
     """The pure v1 -> v2 migration of plan §4.3."""
     baseline = Baseline.from_foto(last_foto)
@@ -947,6 +965,9 @@ def migrate_v1(state: Mapping[str, Any], last_foto: Foto | None) -> Ledger:
                 anchors[parsed[1]] = anchor
             else:
                 mark.anchor = anchor
+
+    for session_id, project_id in _pid_for_session_from_keys(marks).items():
+        pid_for_sid.setdefault(session_id, project_id)
 
     # A v1 top-level `covered_idle` is a delivered F1 for that spell.
     for session_id, spell in _raw_map(state, "covered_idle").items():

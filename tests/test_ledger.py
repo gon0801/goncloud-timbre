@@ -315,6 +315,25 @@ class TestGeneratedV1Shapes(unittest.TestCase):
                     self.assertEqual(state1, state2)
                     self.assertEqual(foto1, foto2)
 
+    def test_covered_idle_survives_a_missing_last_foto_when_a_mark_names_the_project(self) -> None:
+        spell = "2026-11-29T09:50:00Z"
+        payload = {
+            "version": 1,
+            "sent_keys": {
+                "f9:proj-1:sess-1": {
+                    "status": "sent",
+                    "updated_at": "2026-11-29T09:55:00Z",
+                }
+            },
+            "covered_idle": {"sess-1": spell},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            atomic_write_json(state_dir / "state.json", payload)
+            ledger = Ledger.load(state_dir / "state.json")
+            self.assertEqual(ledger.covered_spell("sess-1"), spell)
+            self.assertTrue(ledger.marks.delivered(keys.f1("proj-1", "sess-1", spell)))
+
     def test_a_delivered_pending_cut_is_not_migrated_as_an_edge(self) -> None:
         cut_key = "f7:proj-1:sess-1:turn-1"
         payload = {
