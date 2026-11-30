@@ -51,3 +51,8 @@ Un cambio tiene riesgo si mueve dinero, habla con una plataforma externa (Amazon
 - Autoriza explícitamente el encadenado de bloques del plan y la sucesión con `ao spawn` cuando el contexto de una sesión se acerque al límite.
 - Nunca hagas merge de un PR con un fallo P0/P1 real abierto ni con CI en rojo (arréglalo antes con `fix-ci`). Si el repo no tiene CI, el PR se integra igual con la salida real de las pruebas pegada en el PR; el CI en verde no reemplaza la revisión. Se integra al recibir veredicto `approved` del revisor sobre el `headRefOid` actual, o al cerrar el tope de rondas sin P0/P1 reales abiertos (anotando los P2 restantes en el PR).
 - Prohibido crear `ao automation`, vigilantes, loops tipo `babysit`, crons de agente o sesiones watcher/watchman/status. El monitoreo externo lo realiza Timbre.
+
+## Despliegues
+
+- Sin esperas por tiempo: nada de canarios de horas, esperas entre máquinas ni días de estabilidad, aunque el plan los pida. Cada máquina o etapa se prueba que funciona (sus comprobaciones pasan) y se sigue con la siguiente. Solo se respeta el orden que protege el resultado, por ejemplo no integrar la ola siguiente antes de desplegar la anterior.
+- Nunca le pidas a David que corra algo a mano. Si el sistema te niega algo (permisos de administrador, red, una ruta), busca otra vía y sigue. En Windows, la sesión de AO no tiene permisos de administrador; `ssh pc` desde la misma PC sí los tiene, así que por ahí se corre lo que toca tareas programadas o servicios. Solo si no existe ninguna vía, reporta con `ao report --stuck` qué falta y qué intentaste.
