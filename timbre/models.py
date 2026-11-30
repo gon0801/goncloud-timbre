@@ -135,7 +135,7 @@ def fit_body(
 
 
 _MOMENT = moment(format_utc_timestamp, parse_utc_timestamp)
-_OPTIONAL_MOMENT = moment(format_utc_timestamp, parse_utc_timestamp, optional=True)
+_OPTIONAL_MOMENT = moment(format_utc_timestamp, parse_utc_timestamp, optional=True, early=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +143,7 @@ class ProjectInfo(JsonModel):
     id: str
     github_repo: str | None
 
-    _fields = (("id", text()), ("github_repo", text(optional=True)))
+    _fields = (("id", text()), ("github_repo", text(optional=True, early=True)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +161,7 @@ class TurnSnapshot(JsonModel):
         ("state", choice(VALID_TURN_STATES)),
         ("started_at", _MOMENT),
         ("completed_at", _OPTIONAL_MOMENT),
-        ("error", text(optional=True)),
+        ("error", text(optional=True, early=True)),
     )
 
 
@@ -177,11 +177,7 @@ class ProgressSnapshot(JsonModel):
     last_step: str
     turn_id: str | None = None
 
-    _fields = (
-        ("last_entry_at", _MOMENT),
-        ("last_step", text()),
-        ("turn_id", text(optional=True)),
-    )
+    _fields = (("last_entry_at", _MOMENT), ("last_step", text()), ("turn_id", text(optional=True, early=True)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,11 +199,8 @@ class PendingReport(JsonModel):
     created_at: datetime
 
     _fields = (
-        ("id", text()),
-        ("session_id", text()),
-        ("project_id", text()),
-        ("state", text()),
-        ("created_at", _MOMENT),
+        ("id", text()), ("session_id", text()), ("project_id", text()),
+        ("state", text()), ("created_at", _MOMENT),
     )
 
 
@@ -241,14 +234,14 @@ class SessionSnapshot(JsonModel):
         ("last_activity_at", _MOMENT),
         ("updated_at", _MOMENT),
         ("pr_numbers", series("a list of ints", item=int)),
-        ("last_turn", nested(TurnSnapshot)),
-        ("activity_detail", text(optional=True, word="null")),
-        ("progress", nested(ProgressSnapshot)),
-        ("open_turn", nested(TurnSnapshot)),
+        ("last_turn", nested(TurnSnapshot, early=True)),
+        ("activity_detail", text(optional=True, word="null", early=True)),
+        ("progress", nested(ProgressSnapshot, early=True)),
+        ("open_turn", nested(TurnSnapshot, early=True)),
         ("failed_turns", series("a list", model=TurnSnapshot, missing=[])),
         ("completed_turns", series("a list", model=TurnSnapshot, missing=[])),
-        ("progress_readable", flag(True)),
-        ("progress_covers_turn", flag(True)),
+        ("progress_readable", flag(True, early=True)),
+        ("progress_covers_turn", flag(True, early=True)),
     )
 
     @property
@@ -329,7 +322,7 @@ class ReadGap(JsonModel):
         ("fault", text()),
         ("detail", text()),
         ("project_ids", series("a list of strings", item=str, missing=[])),
-        ("session_id", text(optional=True)),
+        ("session_id", text(optional=True, early=True)),
     )
 
 
@@ -362,7 +355,7 @@ class Foto(JsonModel):
         ("gh_errors", series("a list of strings", item=str, missing=[])),
         ("failed_gh_repos", series("a list of strings", item=str, missing=[])),
         ("pending_reports", series("a list", model=PendingReport, missing=[])),
-        ("reports_error", text(optional=True)),
+        ("reports_error", text(optional=True, early=True)),
         ("gaps", series("a list of objects", item=Mapping, model=ReadGap, missing=[])),
     )
 
@@ -417,13 +410,13 @@ class Hecho(JsonModel):
         ("kind", choice(VALID_FACT_KINDS)),
         ("project_id", text()),
         ("target", choice(VALID_FACT_TARGETS)),
-        ("orchestrator_id", text(optional=True)),
+        ("orchestrator_id", text(optional=True, early=True)),
         ("fact_key", text()),
         ("detected_at", _MOMENT),
         ("summary", text()),
-        ("session_id", text(optional=True)),
+        ("session_id", text(optional=True, early=True)),
         ("event_at", _OPTIONAL_MOMENT),
-        ("pr_number", count(optional=True)),
+        ("pr_number", count(optional=True, early=True)),
     )
 
 
