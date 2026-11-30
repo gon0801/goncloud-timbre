@@ -244,7 +244,6 @@ def run_segment(
     start: int,
     stop: int,
     *,
-    export_after: bool = False,
     wakes: list[list[dict[str, Any]]] | None = None,
     ci_held: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
@@ -327,9 +326,6 @@ def run_segment(
             wakes.append(confirmed)
         if ci_held is not None:
             ci_held.append(held)
-    if export_after:
-        timbre.cli.main(["state", "export-v1", "--state-dir", str(workspace.state_dir), "--json"],
-                        stdout=io.StringIO())
     world.save(workspace.world_path)
     return traces
 

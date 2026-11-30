@@ -240,22 +240,6 @@ class TestRedactState(unittest.TestCase):
 
 
 class TestReplayDiffGuards(unittest.TestCase):
-    def test_a_reversal_that_needs_export_v1_says_so_instead_of_running(self) -> None:
-        from unittest import mock
-
-        out = io.StringIO()
-        with mock.patch.object(replay_diff, "has_export_v1", return_value=False), contextlib.redirect_stdout(out):
-            code = replay_diff.main(["--base", "c46fabe", "--seeds", "1", "--reverse", "3", "--variant", "a"])
-        self.assertEqual(code, replay_diff.EXIT_NEEDS_LATER_PR)
-        self.assertIn("requiere PR5", out.getvalue())
-
-    def test_a_round_trip_through_pr4_needs_its_merge(self) -> None:
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = replay_diff.main(["--base", "c46fabe", "--seeds", "1", "--reverse", "3", "--variant", "d"])
-        self.assertEqual(code, replay_diff.EXIT_NEEDS_LATER_PR)
-        self.assertIn("requiere PR4", out.getvalue())
-
     def test_first_difference_names_the_tick(self) -> None:
         self.assertIsNone(replay_diff.first_difference([{"a": 1}], [{"a": 1}]))
         self.assertEqual(replay_diff.first_difference([{"a": 1}, {"b": 1}], [{"a": 1}, {"b": 2}]), 1)
@@ -736,26 +720,6 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
         self.assertEqual(code, replay_diff.EXIT_DIFF, output)
         self.assertIn("2 semillas, 2 con diferencias no declaradas", output)
         self.assertNotIn("esperada", output)
-
-    def test_a_23_hex_cid_after_a_cut_migration_is_undeclared_in_every_seed(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "hexdigest()[:24]", "hexdigest()[:23]", module="keys.py")
-            code, output = self._diff(head, "--seed-list", "17,24,43", "--cut-migration", "5")
-        self.assertEqual(code, replay_diff.EXIT_DIFF)
-        for seed in (17, 24, 43):
-            self.assertRegex(output, rf"semilla {seed}: DISTINTA en el tick \d+")
-        self.assertIn("3 semillas, 3 con diferencias no declaradas", output)
-
-    def test_the_first_head_tick_can_be_told_not_to_write(self) -> None:
-        # P1-3: after a cut, the head's first tick may end without saving; the replay
-        # still has to see the difference a real regression leaves.
-        with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "hexdigest()[:24]", "hexdigest()[:23]", module="keys.py")
-            code, output = self._diff(
-                head, "--seed-list", "17", "--cut-migration", "5", "--no-write-first"
-            )
-        self.assertEqual(code, replay_diff.EXIT_DIFF)
-        self.assertIn("semilla 17: DISTINTA", output)
 
     def test_the_f2b_that_outlived_a_silence_is_declared_and_a_leak_is_not(self) -> None:
         # The base is this checkout with PR-F2b's row given back: the same two seeds

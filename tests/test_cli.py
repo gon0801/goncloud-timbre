@@ -419,9 +419,6 @@ class TestDetectReproducesTheEarlyPhase(_CliCase):
         (self.state_dir / "state.json").write_text(
             json.dumps({"version": 1}), encoding="utf-8"
         )
-        backups = self.state_dir / "respaldos"
-        backups.mkdir()
-        (backups / "last_foto.v1.20260101T000000Z.json").write_text("{}", encoding="utf-8")
 
         dry = self.dry_tick()
         detected = self.detect()

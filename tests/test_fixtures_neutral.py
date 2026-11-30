@@ -16,7 +16,7 @@ import unittest
 
 from timbre.decide import fact_client_message_id
 from timbre.ledger import Ledger
-from timbre.store import load_last_foto
+from timbre.models import Foto
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE_FIXTURES = ROOT / "tests" / "fixtures" / "state"
@@ -82,20 +82,22 @@ class TestTheStateFixturesAreNeutral(unittest.TestCase):
 
 class TestTheStateFixturesLoad(unittest.TestCase):
     def test_the_three_states_load_and_keep_their_marks(self) -> None:
-        # pc's v1 top-level `covered_idle[sess-62]` becomes the F1 mark that says the
-        # spell was delivered, exactly as §4.3 says; every other mark is kept.
+        # The fixtures are v1 files: loading one is a cold start that keeps every
+        # `sent_keys` entry and adds no synthetic mark.
         counts = {}
         for machine in MACHINES:
             ledger = Ledger.load(STATE_FIXTURES / machine / "state.json")
             counts[machine] = len(ledger.marks)
-        self.assertEqual(counts, {"mac": 169, "mini": 7, "pc": 257})
+        self.assertEqual(counts, {"mac": 169, "mini": 7, "pc": 256})
 
     def test_the_three_fotos_load(self) -> None:
         for machine in MACHINES:
             with self.subTest(machine=machine):
-                foto = load_last_foto(STATE_FIXTURES / machine / "last_foto.json")
+                payload = json.loads(
+                    (STATE_FIXTURES / machine / "last_foto.json").read_text(encoding="utf-8")
+                )
+                foto = Foto.from_dict(payload)
                 self.assertIsNotNone(foto)
-                assert foto is not None
                 self.assertEqual(foto.machine, f"machine-{machine}")
                 self.assertGreater(len(foto.sessions), 0)
 

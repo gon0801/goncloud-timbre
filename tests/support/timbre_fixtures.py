@@ -46,8 +46,8 @@ def _utc(year: int, month: int, day: int, hour: int, minute: int, second: int = 
 
 
 def _seed_state(state_dir: Path, **fields: Any) -> None:
-    """Write a v1 `state.json` directly: the tests seed the file, not the ledger."""
-    payload: dict[str, Any] = {"version": 1}
+    """Write a v2 `state.json` directly: the tests seed the file, not the ledger."""
+    payload: dict[str, Any] = {"version": 2}
     for key, value in fields.items():
         if key == "quota_wait" and isinstance(value, dict):
             payload[key] = {

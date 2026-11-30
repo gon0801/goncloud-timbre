@@ -122,14 +122,6 @@ class TestOsLock(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertEqual(json.loads(out.getvalue())["status"], "busy")
                 self.assertFalse((state_dir / "silence.json").exists())
-
-                out = io.StringIO()
-                code = main(
-                    ["state", "export-v1", "--state-dir", td, "--json"],
-                    stdout=out,
-                )
-                self.assertEqual(code, 1)
-                self.assertEqual(json.loads(out.getvalue())["status"], "busy")
             finally:
                 _stop(proc)
 

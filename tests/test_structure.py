@@ -1,15 +1,14 @@
-"""Structure checks of the redesign, in report mode until the PR that enforces them.
+"""Structure checks of the redesign.
 
 - `test_agents_md_cites_only_existing_symbols`: every test, file and symbol the
-  "Rules and what enforces them" table of AGENTS.md cites has to exist. Today it
-  only warns; the PR4 turns `AGENTS_MD_ENFORCED` on (plan §7, note 17).
+  "Rules and what enforces them" table of AGENTS.md cites has to exist.
+  `AGENTS_MD_ENFORCED` is on.
 - File size limits: no code or test file above `MAX_LINES`, except those listed in
-  `SIZE_EXCEPTIONS` with the size they had when the list was written. Disabled
-  (`SIZE_LIMITS_ENFORCED = False`); each PR that shrinks a file lowers or drops its
-  entry, and the PR10 turns the limit on.
+  `SIZE_EXCEPTIONS` with the size they had when the list was written. The limit is
+  on and the exceptions list is empty.
 
-Both checkers are tested against a synthetic input, so switching them on later
-switches on something that is known to catch what it claims.
+Both checkers are tested against a synthetic input, so they keep catching what they
+claim to catch.
 """
 
 from __future__ import annotations

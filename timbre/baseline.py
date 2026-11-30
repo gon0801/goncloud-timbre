@@ -87,7 +87,7 @@ class F1Anchor:
 
 @dataclass(frozen=True, slots=True)
 class CutMemo:
-    """An F7 cut seen but not delivered yet (before `pending_cuts[key]`)."""
+    """An F7 cut seen but not delivered yet."""
 
     project_id: str
     session_id: str | None

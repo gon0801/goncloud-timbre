@@ -188,46 +188,5 @@ class TestTheCiEdgeAcrossAGhOutage(unittest.TestCase):
             self.assertNotIn("PR #20", messages[0])
 
 
-class TestTheMigrationCutInTheSuite(unittest.TestCase):
-    """Fixed seeds, exported and re-migrated by `run_tick`, must not change a tick."""
-
-    CASES = ((17, 5), (24, 3), (43, 2))
-
-    def _same(self, seed: int, k: int, *, no_write_first: bool) -> None:
-        from replay.harness import Workspace, dump_trace, run_segment
-        from replay.scenarios import generate
-
-        scenario = generate(seed)
-        offline = scenario.with_offline_at(k) if no_write_first else scenario
-        steps = len(scenario.steps)
-        with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
-            full = run_segment(offline, Workspace(Path(t1)), 0, steps)
-            cut_ws = Workspace(Path(t2))
-            first = run_segment(scenario, cut_ws, 0, k, export_after=True)
-            rest = run_segment(offline, cut_ws, k, steps)
-        expected = json.loads(dump_trace(full))
-        got = json.loads(dump_trace(first + rest))
-        at = next(
-            (
-                index
-                for index in range(max(len(expected), len(got)))
-                if (expected[index] if index < len(expected) else None)
-                != (got[index] if index < len(got) else None)
-            ),
-            None,
-        )
-        self.assertIsNone(at, f"seed {seed} differs at tick {at} after the cut")
-
-    def test_a_cut_migration_keeps_every_seed(self) -> None:
-        for seed, k in self.CASES:
-            with self.subTest(seed=seed):
-                self._same(seed, k, no_write_first=False)
-
-    def test_a_cut_whose_first_new_tick_does_not_save_keeps_every_seed(self) -> None:
-        for seed, k in self.CASES:
-            with self.subTest(seed=seed):
-                self._same(seed, k, no_write_first=True)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -335,8 +335,6 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual(len(world.send_calls), 1)
 
     def test_f2_ci_done_held_until_the_worker_is_quiet(self) -> None:
-        from timbre.store import load_last_foto
-
         t0 = _utc(2026, 11, 22, 10, 0, 0)
         head = "abcdef1234567890"
         repo = "gon0801/repo-a"

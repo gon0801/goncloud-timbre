@@ -53,7 +53,6 @@ from timbre.store import (
     append_jsonl,
     atomic_write_json,
     default_state_dir,
-    load_last_foto,
     save_last_foto,
 )
 from timbre.tick import TickConfig, TickReport, run_tick
@@ -109,7 +108,6 @@ __all__ = [
     "format_notice_message",
     "format_timbre_message",
     "format_utc_timestamp",
-    "load_last_foto",
     "make_ssh_telegram_notifier",
     "parse_utc_timestamp",
     "read_foto",
