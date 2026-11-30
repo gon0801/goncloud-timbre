@@ -26,19 +26,14 @@ from timbre.ao import AO_READ_TIMEOUT_SECONDS, AoClient
 from timbre import keys as timbre_keys
 from timbre.decide import DavidAlert, Plan, View, decide, remigrated_alert
 from timbre.delivery import (
-    DryOutlet,
-    Meta,
-    Notifier,
     Outcome,
-    Outlet,
-    RealOutlet,
     deliver_remigrated,
     execute,
-    make_ssh_telegram_notifier,
     retry_alerts,
     say_once,
 )
-from timbre.guard import ActionGuard, CommandRunner
+from timbre.guard import ActionGuard, CommandRunner, Notifier, make_ssh_telegram_notifier
+from timbre.outlets import DryOutlet, Meta, Outlet, RealOutlet
 from timbre.lector import read_foto, resolve_ao_binary
 from timbre.ledger import AlertPhase, Ledger, RetryContext
 from timbre.models import (

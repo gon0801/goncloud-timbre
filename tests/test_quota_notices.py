@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 from timbre import keys
-from timbre.delivery import NotifyResult
+from timbre.guard import NotifyResult
 from timbre.tick import run_tick
 from timbre.ledger import Ledger
 

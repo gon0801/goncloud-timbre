@@ -200,7 +200,7 @@ class TestEveryRetriedAlertLeavesTheQueueAtOnce(unittest.TestCase):
     """§17 note 24: a Telegram that went out is off the queue before the next one."""
 
     def test_a_crash_between_two_early_alerts_does_not_repeat_the_first(self) -> None:
-        from timbre.delivery import NotifyResult
+        from timbre.guard import NotifyResult
 
         first = "cli_drift:m:0.15.7:ao status --json"
         second = "unreadable:m:proj-a:2026-11-24T08:00:00Z"

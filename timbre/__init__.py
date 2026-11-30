@@ -6,7 +6,7 @@ are imported from there, so the package namespace does not repeat every internal
 """
 
 from timbre.decide import Notice, fact_client_message_id, format_notice_message, format_timbre_message
-from timbre.delivery import NotifyResult, execute
+from timbre.delivery import execute
 from timbre.detector import Detection, detect
 from timbre.guard import (
     ActionGuard,
@@ -15,6 +15,7 @@ from timbre.guard import (
     CommandScope,
     LockViolationError,
     Notifier,
+    NotifyResult,
     execute_guarded,
     make_ssh_telegram_notifier,
     run_guarded,
@@ -53,7 +54,6 @@ from timbre.store import (
     append_jsonl,
     atomic_write_json,
     default_state_dir,
-    save_last_foto,
 )
 from timbre.tick import TickConfig, TickReport, run_tick
 
@@ -116,6 +116,5 @@ __all__ = [
     "resolve_gh_binary",
     "run_guarded",
     "run_tick",
-    "save_last_foto",
     "validate_command",
 ]

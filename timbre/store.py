@@ -28,7 +28,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from timbre.models import Foto, format_utc_timestamp
+from timbre.models import format_utc_timestamp
 
 SILENCE_VERSION = 1
 # What a non-blocking lock reports when another holder owns the byte: `msvcrt`
@@ -313,8 +313,3 @@ class SilenceStore:
 
     def list_entries(self) -> dict[str, dict[str, str]]:
         return {pid: dict(self.entries[pid]) for pid in sorted(self.entries)}
-
-
-def save_last_foto(path: Path, foto: Foto) -> None:
-    """Atomically save a Foto snapshot to disk."""
-    atomic_write_json(path, foto.to_dict())

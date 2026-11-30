@@ -498,13 +498,6 @@ class Ledger:
                     found = (stamp, spell)
         return found[1] if found is not None else None
 
-    def pending_cut(self, key: str) -> dict[str, Any] | None:
-        memo = self.baseline.cuts.get(key)
-        return memo.to_dict() if memo is not None else None
-
-    def cuts_items(self) -> tuple[tuple[str, dict[str, Any]], ...]:
-        return tuple((key, memo.to_dict()) for key, memo in self.baseline.cuts.items())
-
     def pending_cut_keys(self) -> tuple[str, ...]:
         return tuple(self.baseline.cuts)
 

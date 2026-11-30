@@ -24,7 +24,6 @@ from timbre.guard import (
     run_guarded,
     validate_command,
 )
-import timbre.lector as lector_mod
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -527,7 +526,6 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
         )
 
     def test_backward_compatible_reexports(self) -> None:
-        self.assertIs(lector_mod.CmdResult, CmdResult)
         self.assertIs(timbre.LockViolationError, LockViolationError)
         self.assertIs(timbre.ActionGuard, guard_mod.ActionGuard)
         self.assertIs(timbre.make_ssh_telegram_notifier, guard_mod.make_ssh_telegram_notifier)
