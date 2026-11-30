@@ -38,8 +38,7 @@ A difference is declared only when it is proven, never because of what the scena
 contains:
 - a seed with a recorded golden (`tests/replay/golden/`, same scenario, same base
   commit) that carries `expected_diff` passes only if the head trace equals its
-  recorded `head_ticks`, as `tests/test_replay_golden.py` requires;
-- any other seed passes only through `declared_difference`:
+  recorded `head_ticks`, as `tests/test_replay_golden.py` requires;- any other seed passes only through `declared_difference`:
   - B4, through `b4_difference`: in the one tick where the base escalates a project
     twice or more, the head escalates it exactly once and drops only that project's
     extra escalations and the notices left behind silenced; every other tick is
@@ -52,6 +51,11 @@ contains:
     (`_SPANISH_SUMMARIES`, matched whole) with the English one's PR, sha, run id and
     seconds. A base that already speaks Spanish declares nothing.
   - B4+textos: B4 holds once the text is given back.
+  - dry_run_after_wake (PR8), through `dry_run_after_wake`: the single differing tick is
+    a `dry-run` tick in both traces and nothing but its announcements moves. The base's
+    rehearsal did not apply the wake confirmation the tick made, so it escalated a
+    project; the head applies it and announces that project's ordinary send instead.
+    Real ticks never differ; the base's other announcements are kept, in order.
   `--strict` turns all of them off.
 
 Standard library only. Exit codes: 0 same, 1 differences, 2 usage, 3 needs a later PR.
@@ -401,12 +405,80 @@ def restore_texts(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> lis
     return restored
 
 
+REHEARSAL_NOTICE = re.compile(r"^\[TIMBRE\] [^()\s]+ \(([^()]*)\): ", re.DOTALL)
+
+
+def _escalated_projects(tick: dict[str, Any]) -> list[str]:
+    dry = tick.get("dry") or {}
+    escalations = dry.get("escalations") or []
+    return [project for project in escalations if isinstance(project, str)]
+
+
+def _projects_of_sends(sends: Any) -> list[str] | None:
+    """The project each dry send names in its notice head, or None if one is unreadable."""
+    if not isinstance(sends, list):
+        return None
+    found: list[str] = []
+    for send in sends:
+        if not isinstance(send, list) or len(send) != 3 or not isinstance(send[2], str):
+            return None
+        match = REHEARSAL_NOTICE.match(send[2])
+        if match is None:
+            return None
+        found.append(match.group(1))
+    return found
+
+
+def dry_run_after_wake(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
+    """True only when the one difference is a rehearsal showing the send the tick makes.
+
+    Against a base without the PR8 delivery, a dry-run tick that confirms a wake in the
+    same tick escalates a project whose streak the rehearsal had not reset; the head
+    applies the confirmation, so it announces the ordinary send instead. Everything
+    proven here is only that: exactly one tick differs, it is a dry-run tick in both
+    traces, every other field of it — its real sends, recovers, Telegrams, silences,
+    status, facts, violations and state — is identical, the base escalated something,
+    the head escalates nothing, and the head's extra announcements are exactly the
+    ordinary sends of those escalated projects (the base's own announcements kept, in
+    order). A real tick may never differ, and no other project may gain a send.
+    """
+    at = first_difference(base, head)
+    if at is None or len(base) != len(head):
+        return False
+    if any(base[i] != head[i] for i in range(len(base)) if i != at):
+        return False
+    b, h = base[at], head[at]
+    if not b.get("dry_run") or not h.get("dry_run"):
+        return False
+    if any(b.get(field) != h.get(field) for field in (set(b) | set(h)) - {"dry"}):
+        return False
+    b_dry, h_dry = b.get("dry") or {}, h.get("dry") or {}
+    if any(b_dry.get(field) != h_dry.get(field) for field in (set(b_dry) | set(h_dry))
+           if field not in ("sends", "escalations")):
+        return False
+    escalated = _escalated_projects(b)
+    if not escalated or _escalated_projects(h):
+        return False
+    old = b_dry.get("sends") or []
+    new = h_dry.get("sends") or []
+    if not isinstance(old, list) or not isinstance(new, list) or new[: len(old)] != old:
+        return False
+    extra = _projects_of_sends(new[len(old):])
+    if extra is None or not extra:
+        return False
+    if any(project not in escalated for project in extra):
+        return False
+    return set(escalated) <= set(extra)
+
+
 def declared_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> str | None:
     """Name what explains every difference between two traces, or None.
 
     `textos` when giving back the base's text to the sends PR-ES rewrote leaves the
     base itself; `B4` when `b4_difference` holds; `B4+textos` when B4 holds once the
-    text is given back.
+    text is given back; `dry_run_after_wake` when the one differing tick is a rehearsal
+    that now announces the send the tick makes instead of the escalation the base's
+    rehearsal showed (plan §3.3).
     """
     if base == head:
         return None
@@ -416,6 +488,8 @@ def declared_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) 
         return "textos"
     if b4_difference(base, restored):
         return "B4+textos" if texts else "B4"
+    if dry_run_after_wake(base, restored):
+        return "dry_run_after_wake"
     return None
 
 

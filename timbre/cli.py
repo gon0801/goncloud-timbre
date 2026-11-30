@@ -19,16 +19,15 @@ from timbre.autostart import (
 )
 from timbre.detector import detect
 from timbre.tick import TickConfig, TickReport, run_tick
-from timbre.delivery import Notifier, make_ssh_telegram_notifier
-from timbre.decide import (
-    DavidAlert,
-    Plan,
-    decide,
-    fact_client_message_id,
-    format_notice_message,
+from timbre.delivery import (
+    DryOutlet,
+    Notifier,
+    execute,
+    make_ssh_telegram_notifier,
 )
+from timbre.decide import Plan, decide
 from timbre.ao import AO_READ_TIMEOUT_SECONDS, AoClient
-from timbre.guard import CommandRunner, format_cmdline
+from timbre.guard import ActionGuard, CommandRunner, format_cmdline
 from timbre.lector import read_foto, resolve_ao_binary
 from timbre.models import (
     CliContractError,
@@ -54,6 +53,7 @@ from timbre.state import (
     atomic_write_json,
     default_state_dir,
 )
+from timbre.store import Telemetry
 
 EXIT_OK = 0
 EXIT_DAEMON_OFFLINE = 2
@@ -461,134 +461,67 @@ def _format_detect_human(foto: Foto, hechos: tuple[Hecho, ...]) -> str:
     return "\n".join(lines)
 
 
-def _plan_payload(plan: Plan) -> dict[str, Any]:
-    """The plan as `timbre detect --state-dir` shows it, in the order the tick delivers it."""
-    notices: list[dict[str, Any]] = []
-    for item in plan.notices:
-        if isinstance(item, DavidAlert):
-            notices.append(
-                {
-                    "project_id": item.project_id,
-                    "kind": item.kind,
-                    "fact_key": item.fact_key,
-                    "client_message_id": None,
-                    "text": item.text,
-                }
-            )
-        else:
-            notices.append(
-                {
-                    "project_id": item.notice.project_id,
-                    "kind": item.notice.kind_label,
-                    "fact_key": item.notice.fact_key,
-                    "client_message_id": (
-                        item.recovery_cid
-                        if item.recovery_cid is not None
-                        else fact_client_message_id(item.notice.fact_key)
-                    ),
-                    "text": format_notice_message(item.notice),
-                }
-            )
-    return {
-        "hechos_count": plan.hechos_count,
-        "remigrated": (
-            None
-            if plan.remigrated is None
-            else {
-                "fact_key": plan.remigrated.fact_key,
-                "kind": "remigrated_v1",
-                "text": plan.remigrated.text,
-            }
-        ),
-        "drift": [
-            {
-                "project_id": gap.alert.project_id if gap.alert else None,
-                "kind": gap.alert.kind if gap.alert else "contract",
-                "fact_key": gap.alert.fact_key if gap.alert else gap.fields.get("drift_key"),
-                "text": gap.alert.text if gap.alert else None,
-            }
-            for gap in plan.drift
-        ],
-        "unreadable": [
-            {
-                "project_id": note.project_id,
-                "kind": "project_unreadable",
-                "fact_key": note.alert.fact_key if note.alert else None,
-                "suppressed": note.suppressed,
-                "text": note.alert.text if note.alert else None,
-            }
-            for note in plan.unreadable
-        ],
-        "nonstandard": [
-            {
-                "project_id": note.project_id,
-                "session_id": note.session_id,
-                "kind": f"{note.activity}_activity",
-                "fact_key": note.alert.fact_key if note.alert else None,
-                "suppressed": note.suppressed,
-                "text": note.alert.text if note.alert else None,
-            }
-            for note in plan.nonstandard
-        ],
-        "quota_notices": [
-            {
-                "project_id": notice.project_id,
-                "kind": "quota_wait",
-                "fact_key": notice.fact_key,
-                "client_message_id": None,
-                "text": notice.text,
-            }
-            for notice in plan.quota.notices
-        ],
-        "notices": notices,
-        "held": [
-            {
-                "project_id": item.hecho.project_id,
-                "kind": item.hecho.kind,
-                "fact_key": item.hecho.fact_key,
-                "reason": item.reason.value,
-            }
-            for item in plan.held
-        ],
-        "held_ci": [list(edge) for edge in sorted(plan.held_ci)],
-        "ci_holds": [[list(edge), reason.value] for edge, reason in plan.ci_holds],
-        "blocked": sorted(plan.quota.blocked),
-        "wake": [
-            {
-                "project_id": event.project_id,
-                "outcome": event.outcome,
-                "fact_key": event.fact_key,
-            }
-            for event in plan.wake
-        ],
-    }
+def _action_target(event: str) -> str:
+    """Who an announced action would reach, as the human view labels it."""
+    if event in ("dry_run_ao_send", "dry_run_recover_only"):
+        return "orchestrator"
+    if event in (
+        "dry_run_notify_david",
+        "dry_run_quota_notify_david",
+        "dry_run_escalated_unresponsive",
+    ):
+        return "david"
+    return "-"
 
 
-def _format_plan_human(plan: Plan, payload: Mapping[str, Any]) -> str:
+def _format_plan_human(
+    foto: Foto, hechos_count: int, actions: Sequence[Mapping[str, Any]]
+) -> str:
+    """The actions a dry-run tick would take, one line each."""
     lines: list[str] = [
         (
-            f"machine={plan.view.foto.machine} ao={plan.view.foto.ao_version} "
-            f"hechos={plan.hechos_count} notices={len(payload['notices'])} "
-            f"held={len(payload['held'])}"
+            f"machine={foto.machine} ao={foto.ao_version} "
+            f"captured_at={format_utc_timestamp(foto.captured_at)} "
+            f"hechos={hechos_count} actions={len(actions)}"
         )
     ]
-    for item in payload["notices"]:
+    for action in actions:
+        event = str(action.get("event", "unknown"))
         lines.append(
-            f"  [{item['kind']}] target=orchestrator project={item['project_id']} "
-            f"cid={item['client_message_id'] or '-'} key={item['fact_key']}"
+            f"  [{event}] target={_action_target(event)} "
+            f"project={action.get('project_id') or '-'} "
+            f"cid={action.get('client_message_id') or '-'} "
+            f"key={action.get('fact_key') or '-'}"
         )
-    for item in payload["quota_notices"]:
-        lines.append(
-            f"  [quota_wait] target=david project={item['project_id']} key={item['fact_key']}"
-        )
-    for item in payload["held"]:
-        lines.append(
-            f"  [HOLD {item['reason']}] project={item['project_id']} kind={item['kind']} "
-            f"key={item['fact_key']}"
-        )
-    if not payload["notices"] and not payload["quota_notices"] and not payload["held"]:
+    if not actions:
         lines.append("  (none)")
     return "\n".join(lines)
+
+
+def _dry_actions(
+    plan: Plan,
+    ledger: Ledger,
+    silence: SilenceStore,
+    client: AoClient,
+    config: TickConfig,
+) -> list[dict[str, Any]]:
+    """The actions a dry-run tick would announce: the same delivery, with a `DryOutlet`.
+
+    Nothing is written: the outlet saves nothing, silences nothing, and the telemetry
+    sink is this list. So `timbre detect --state-dir` and `timbre tick --dry-run
+    --state-dir` cannot drift: both print what `execute` decided.
+    """
+    events: list[dict[str, Any]] = []
+    foto = plan.view.foto
+    tel = Telemetry(events.append, now=lambda: foto.captured_at)
+    outlet = DryOutlet(
+        guard=ActionGuard(foto.sessions),
+        ao_bin=client.ao_bin,
+        tel=tel,
+        silence=silence,
+    )
+    execute(plan, ledger, outlet, tel, config)
+    return events
 
 
 def _emit_plan(
@@ -611,19 +544,14 @@ def _emit_plan(
         ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao"),
         AO_READ_TIMEOUT_SECONDS,
     )
-    plan = decide(
-        foto,
-        ledger,
-        silence,
-        TickConfig(
-            detector=DetectorConfig(
-                worker_idle_seconds=args.idle_seconds,
-                worker_stall_seconds=args.stall_seconds,
-            )
-        ),
-        default_provider=client.default_provider,
+    config = TickConfig(
+        detector=DetectorConfig(
+            worker_idle_seconds=args.idle_seconds,
+            worker_stall_seconds=args.stall_seconds,
+        )
     )
-    payload = _plan_payload(plan)
+    plan = decide(foto, ledger, silence, config, default_provider=client.default_provider)
+    actions = _dry_actions(plan, ledger, silence, client, config)
     if args.as_json:
         _write_json(
             out,
@@ -631,12 +559,13 @@ def _emit_plan(
                 "captured_at": format_utc_timestamp(foto.captured_at),
                 "machine": foto.machine,
                 "ao_version": foto.ao_version,
-                "plan": payload,
+                "hechos_count": plan.hechos_count,
+                "actions": actions,
             },
             indent=2,
         )
     else:
-        out.write(_format_plan_human(plan, payload))
+        out.write(_format_plan_human(foto, plan.hechos_count, actions))
         out.write("\n")
     return EXIT_OK
 

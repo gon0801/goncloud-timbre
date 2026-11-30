@@ -1,9 +1,8 @@
 """`timbre detect --state-dir` must show the plan a dry-run tick would deliver.
 
-The two commands are the same decision over the same state: one prints it and the
-other would act on it. So their fact keys, client message ids and hold reasons have
-to agree one for one, which is what `decide()` returning a `Plan` makes true (plan
-§3.2, §5 #9, §7 PR8).
+Both commands run the same `decide()` and the same delivery against a `DryOutlet`, so
+their actions have to agree one for one — the quota notice, a busy coordinator, an
+escalation included (plan §3.2, §5 #9, §7 PR8).
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ import unittest
 from timbre.cli import main
 from timbre.ledger import Ledger, Mark
 from timbre.lector import read_foto
+from timbre.quota import ProviderStopKind, QuotaWait
 from timbre.state import atomic_write_json
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -28,13 +28,6 @@ if str(TESTS_DIR) not in sys.path:
 from support.ao_world import AoWorld, WorldPr, WorldProject, WorldSession  # noqa: E402
 
 REPO = "owner/repo-1"
-# The dry-run actions that name a fact and (when they are sends) a client message id.
-ANNOUNCED = (
-    "dry_run_ao_send",
-    "dry_run_recover_only",
-    "dry_run_notify_david",
-    "dry_run_quota_notify_david",
-)
 
 
 def _utc(hour: int, minute: int, second: int = 0) -> datetime:
@@ -52,14 +45,61 @@ def _turn(turn_id: str, state: str, started: datetime, completed: datetime | Non
     return turn
 
 
-class TestDetectReproducesTheDryRunTick(unittest.TestCase):
-    """One real state with facts, silences/dedup and a grouped notice."""
+def _without_ts(actions: list[dict]) -> list[dict]:
+    """The actions without their timestamp: the two commands run at different moments."""
+    return [{key: value for key, value in action.items() if key != "ts"} for action in actions]
+
+
+class _CliCase(unittest.TestCase):
+    """A state directory, a world, and the two commands run against them."""
 
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.state_dir = Path(temp.name)
-        world = AoWorld()
+        self.world = AoWorld()
+
+    def _cli(self, args: list[str]) -> dict:
+        buf = io.StringIO()
+        code = main(
+            args,
+            runner=self.world,
+            notifier=self.world.notifier,
+            ao_bin="ao",
+            gh_bin="gh",
+            stdout=buf,
+        )
+        self.assertEqual(code, 0)
+        return json.loads(buf.getvalue())
+
+    def real_tick(self) -> dict:
+        return self._cli(["tick", "--state-dir", str(self.state_dir), "--json"])
+
+    def dry_tick(self) -> dict:
+        return self._cli(["tick", "--dry-run", "--state-dir", str(self.state_dir), "--json"])
+
+    def detect(self) -> dict:
+        return self._cli(["detect", "--state-dir", str(self.state_dir), "--json"])
+
+    def assert_same_plan(self) -> dict:
+        """Both commands announce the same actions, keys, cids and hold reasons."""
+        dry = self.dry_tick()
+        detected = self.detect()
+        self.assertEqual(_without_ts(detected["actions"]), _without_ts(dry["actions"]))
+        self.assertEqual(detected["hechos_count"], dry["hechos_count"])
+        return {"dry": dry, "detect": detected}
+
+    @staticmethod
+    def events(payload: dict, name: str) -> list[dict]:
+        return [action for action in payload["actions"] if action["event"] == name]
+
+
+class TestDetectReproducesTheDryRunTick(_CliCase):
+    """One real state with facts, silences/dedup and a grouped notice."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        world = self.world
         world.projects["proj-a"] = WorldProject(id="proj-a", repo=f"https://github.com/{REPO}")
         world.projects["proj-b"] = WorldProject(id="proj-b")
         world.sessions["orch-a"] = WorldSession(
@@ -97,118 +137,59 @@ class TestDetectReproducesTheDryRunTick(unittest.TestCase):
             updated_at=_stamp(_utc(10, 41)),
             turns=[_turn("t-b", "completed", _utc(10, 10), _utc(10, 20))],
         )
-        world.prs.append(WorldPr(REPO, 12, "sha-12", "pending", _utc(10, 35).strftime("%Y-%m-%dT%H:%M:%SZ")))
-        world.prs.append(WorldPr(REPO, 13, "sha-13", "pending", _utc(10, 35).strftime("%Y-%m-%dT%H:%M:%SZ")))
-        self.world = world
+        world.prs.append(WorldPr(REPO, 12, "sha-12", "pending", _stamp(_utc(10, 35))))
+        world.prs.append(WorldPr(REPO, 13, "sha-13", "pending", _stamp(_utc(10, 35))))
 
         # One real tick proves the F1 of `w-a`, so the next tick has a delivered fact to
         # dedupe and a CI edge pending -> done to group with a fresh F1.
-        self.assertEqual(self.real_tick(_utc(10, 45))["status"], "ok")
+        self.assertEqual(self.real_tick()["status"], "ok")
         # A new idle spell of `w-a`: its F1 has a fresh key, and the CI edge that finished
         # in this tick goes with it in one notice. `w-b` gets a fresh spell too, which
         # `proj-b`'s silence has to hold.
-        self.world.sessions["w-a"].last_activity_at = _stamp(_utc(10, 48))
-        self.world.sessions["w-a"].updated_at = _stamp(_utc(10, 49))
-        self.world.sessions["w-a"].prs = [12, 13]
-        self.world.sessions["w-b"].last_activity_at = _stamp(_utc(10, 48))
-        self.world.sessions["w-b"].updated_at = _stamp(_utc(10, 49))
-        self.world.prs[1] = WorldPr(
-            REPO, 13, "sha-13", "passing", _utc(10, 48).strftime("%Y-%m-%dT%H:%M:%SZ")
-        )
-        # `proj-b` is silenced: its F1 waits, and the reason has to show up in both.
+        world.sessions["w-a"].last_activity_at = _stamp(_utc(10, 48))
+        world.sessions["w-a"].updated_at = _stamp(_utc(10, 49))
+        world.sessions["w-a"].prs = [12, 13]
+        world.sessions["w-b"].last_activity_at = _stamp(_utc(10, 48))
+        world.sessions["w-b"].updated_at = _stamp(_utc(10, 49))
+        world.prs[1] = WorldPr(REPO, 13, "sha-13", "passing", _stamp(_utc(10, 48)))
         atomic_write_json(
             self.state_dir / "silence.json",
             {"version": 1, "entries": {"proj-b": {"reason": "manual", "at": _stamp(_utc(10, 49))}}},
         )
 
-    def _cli(self, args: list[str]) -> dict:
-        buf = io.StringIO()
-        code = main(
-            args,
-            runner=self.world,
-            notifier=self.world.notifier,
-            ao_bin="ao",
-            gh_bin="gh",
-            stdout=buf,
-        )
-        self.assertEqual(code, 0)
-        return json.loads(buf.getvalue())
-
-    def real_tick(self, at: datetime) -> dict:
-        return self._cli(["tick", "--state-dir", str(self.state_dir), "--json"])
-
-    def tick(self, at: datetime) -> dict:
-        return self._cli(["tick", "--dry-run", "--state-dir", str(self.state_dir), "--json"])
-
-    def detect(self, at: datetime) -> dict:
-        return self._cli(["detect", "--state-dir", str(self.state_dir), "--json"])
-
     def test_detect_reproduces_the_dry_run_tick(self) -> None:
         before = sorted(path.name for path in self.state_dir.iterdir())
-        dry = self.tick(_utc(10, 50))
-        detected = self.detect(_utc(10, 50))
+        both = self.assert_same_plan()
         after = sorted(path.name for path in self.state_dir.iterdir())
         self.assertEqual(before, after, "detect must not write or create a file")
 
-        announced = [
-            (action.get("fact_key"), action.get("client_message_id"))
-            for action in dry["actions"]
-            if action["event"] in ANNOUNCED
-        ]
-        plan = detected["plan"]
-        decided = (
-            [
-                (item["fact_key"], None)
-                for item in plan["drift"]
-                if item["fact_key"] is not None
-            ]
-            + [
-                (item["fact_key"], None)
-                for item in plan["unreadable"]
-                if item["fact_key"] is not None
-            ]
-            + [
-                (item["fact_key"], None)
-                for item in plan["nonstandard"]
-                if item["fact_key"] is not None
-            ]
-            + [(item["fact_key"], None) for item in plan["quota_notices"]]
-            + [(item["fact_key"], item["client_message_id"]) for item in plan["notices"]]
-        )
-        self.assertEqual(decided, announced)
-        self.assertNotEqual(announced, [], "the fixture must plan something to deliver")
-
-        held_dry = sorted(
-            (action["fact_key"], action["event"])
-            for action in dry["actions"]
-            if action["event"]
-            in ("suppressed_quota_wait", "deferred_nonstandard_activity", "suppressed_silenced",
-                "f8_covered_by_notice")
-        )
-        held_plan = sorted((item["fact_key"], item["reason"]) for item in plan["held"])
-        self.assertEqual(held_plan, held_dry)
-        self.assertEqual(
-            held_dry,
-            [
-                ("f1:proj-b:w-b:2026-11-29T10:48:00Z", "suppressed_silenced"),
-                ("f5:proj-b:2026-11-29T10:48:00Z:9", "suppressed_silenced"),
-                ("f5o:proj-b:2026-11-29T10:48:00Z:9", "suppressed_silenced"),
-            ],
-        )
-
         # The grouped notice of `proj-a` carries its F1 and its F2b under one key, and
         # its cid is the hash of that key: both sides say so with literals.
-        grouped = [item for item in plan["notices"] if item["kind"] == "F1_worker_idle+F2_ci_done"]
-        self.assertEqual(len(grouped), 1)
+        sends = [
+            action
+            for action in self.events(both["detect"], "dry_run_ao_send")
+            if action["kind"] == "F1_worker_idle+F2_ci_done"
+        ]
+        self.assertEqual(len(sends), 1)
         self.assertEqual(
-            grouped[0]["fact_key"],
+            sends[0]["fact_key"],
             "f1:proj-a:w-a:2026-11-29T10:48:00Z|f2b:proj-a:pr13:sha-13:passing",
         )
-        self.assertEqual(grouped[0]["client_message_id"], "b2b956f1bd2710809b027ec5")
-        self.assertEqual(dry["hechos_count"], 7)
-        self.assertEqual(detected["plan"]["hechos_count"], 7)
-        # The F1 the first tick already delivered is not planned again.
-        self.assertNotIn("f1:proj-a:w-a:2026-11-29T10:30:00Z", [key for key, _ in decided])
+        self.assertEqual(sends[0]["client_message_id"], "b2b956f1bd2710809b027ec5")
+        self.assertEqual(sends[0]["project_id"], "proj-a")
+        self.assertEqual(both["dry"]["hechos_count"], 7)
+
+        # The silenced project keeps its facts, with the reason as the event name.
+        held = self.events(both["detect"], "suppressed_silenced")
+        self.assertEqual(
+            sorted(action["fact_key"] for action in held),
+            [
+                "f1:proj-b:w-b:2026-11-29T10:48:00Z",
+                "f5:proj-b:2026-11-29T10:48:00Z:9",
+                "f5o:proj-b:2026-11-29T10:48:00Z:9",
+            ],
+        )
+        self.assertTrue(all(action["project_id"] == "proj-b" for action in held))
 
     def test_the_human_output_shows_the_same_plan(self) -> None:
         buf = io.StringIO()
@@ -224,11 +205,12 @@ class TestDetectReproducesTheDryRunTick(unittest.TestCase):
         text = buf.getvalue()
         self.assertIn("hechos=7", text)
         self.assertIn(
-            "cid=b2b956f1bd2710809b027ec5 key=f1:proj-a:w-a:2026-11-29T10:48:00Z"
-            "|f2b:proj-a:pr13:sha-13:passing",
+            "[dry_run_ao_send] target=orchestrator project=proj-a "
+            "cid=b2b956f1bd2710809b027ec5 "
+            "key=f1:proj-a:w-a:2026-11-29T10:48:00Z|f2b:proj-a:pr13:sha-13:passing",
             text,
         )
-        self.assertIn("[HOLD suppressed_silenced] project=proj-b", text)
+        self.assertIn("[suppressed_silenced] target=- project=proj-b", text)
 
     def test_detect_with_the_old_foto_flags_still_runs(self) -> None:
         foto_path = self.state_dir / "foto.json"
@@ -253,24 +235,164 @@ class TestDetectReproducesTheDryRunTick(unittest.TestCase):
         )
         ledger.save(self.state_dir / "state.json")
 
-        dry = self.tick(_utc(10, 50))
-        detected = self.detect(_utc(10, 50))
-        announced = [
-            (action.get("fact_key"), action.get("client_message_id"))
-            for action in dry["actions"]
-            if action["event"] in ANNOUNCED
+        both = self.assert_same_plan()
+        sends = [
+            action
+            for action in self.events(both["detect"], "dry_run_ao_send")
+            if action["kind"] != "F5_stalled_2h"
         ]
-        self.assertNotIn(
-            "f1:proj-a:w-a:2026-11-29T10:48:00Z",
-            [key for key, _ in announced],
-        )
         self.assertEqual(
-            announced[:1], [("f2b:proj-a:pr13:sha-13:passing", "b76bc5a1bee35176d8f9e72e")]
+            [(action["fact_key"], action["client_message_id"]) for action in sends],
+            [("f2b:proj-a:pr13:sha-13:passing", "b76bc5a1bee35176d8f9e72e")],
         )
+
+
+class TestDetectReproducesTheQuotaNotice(_CliCase):
+    """A project entering a provider wait: the one Telegram, with its key."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.world.projects["proj-a"] = WorldProject(id="proj-a")
+        self.world.sessions["orch-a"] = WorldSession(
+            id="orch-a",
+            project_id="proj-a",
+            role="orchestrator",
+            activity="idle",
+            last_activity_at=_stamp(_utc(10, 0)),
+            updated_at=_stamp(_utc(10, 0)),
+        )
+        self.world.sessions["w-a"] = WorldSession(
+            id="w-a",
+            project_id="proj-a",
+            role="worker",
+            activity="idle",
+            last_activity_at=_stamp(_utc(9, 30)),
+            updated_at=_stamp(_utc(9, 31)),
+        )
+        self.real_tick()
+        # The entry notice of that wait still owes its Telegram: a tick cut between the
+        # acknowledgment and the send leaves exactly this state.
+        ledger = Ledger.load(self.state_dir / "state.json")
+        ledger.quota.put(
+            "proj-a",
+            QuotaWait(
+                since=_utc(9, 30),
+                source_session_id="w-a",
+                source_turn_id="turn-q",
+                resume_at=_utc(12, 0),
+                next_check=_utc(10, 30),
+                notice_pending=True,
+                kind=ProviderStopKind.QUOTA_WITH_TIME,
+            ),
+        )
+        ledger.save(self.state_dir / "state.json")
+
+    def test_detect_reproduces_the_quota_notice(self) -> None:
+        both = self.assert_same_plan()
+        notices = self.events(both["detect"], "dry_run_quota_notify_david")
         self.assertEqual(
-            [(item["fact_key"], item["client_message_id"]) for item in detected["plan"]["notices"]],
-            announced,
+            [(action["project_id"], action["fact_key"]) for action in notices],
+            [("proj-a", "quota_enter:proj-a:turn-q")],
         )
+        self.assertEqual(notices[0]["kind"], "quota_wait")
+        self.assertIn("proj-a", notices[0]["text"])
+
+    def test_the_human_output_labels_the_quota_notice_as_davids(self) -> None:
+        buf = io.StringIO()
+        code = main(
+            ["detect", "--state-dir", str(self.state_dir)],
+            runner=self.world,
+            notifier=self.world.notifier,
+            ao_bin="ao",
+            gh_bin="gh",
+            stdout=buf,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "[dry_run_quota_notify_david] target=david project=proj-a "
+            "cid=- key=quota_enter:proj-a:turn-q",
+            buf.getvalue(),
+        )
+
+
+class TestDetectReproducesABusyCoordinator(_CliCase):
+    """A coordinator that is not idle: the notice waits, and both say so."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.world.projects["proj-a"] = WorldProject(id="proj-a")
+        self.world.sessions["orch-a"] = WorldSession(
+            id="orch-a",
+            project_id="proj-a",
+            role="orchestrator",
+            activity="active",
+            last_activity_at=_stamp(_utc(10, 40)),
+            updated_at=_stamp(_utc(10, 40)),
+        )
+        self.world.sessions["w-a"] = WorldSession(
+            id="w-a",
+            project_id="proj-a",
+            role="worker",
+            activity="idle",
+            last_activity_at=_stamp(_utc(10, 20)),
+            updated_at=_stamp(_utc(10, 41)),
+        )
+        self.real_tick()
+        # A fresh idle spell: the F1 of the first tick was already delivered.
+        self.world.sessions["w-a"].last_activity_at = _stamp(_utc(10, 48))
+        self.world.sessions["w-a"].updated_at = _stamp(_utc(10, 49))
+
+    def test_detect_reproduces_a_busy_coordinator(self) -> None:
+        both = self.assert_same_plan()
+        deferred = self.events(both["detect"], "deferred_active")
+        self.assertEqual(
+            [(action["project_id"], action["kind"]) for action in deferred],
+            [("proj-a", "F1_worker_idle"), ("proj-a", "F5_stalled_2h")],
+        )
+        self.assertEqual(self.events(both["detect"], "dry_run_ao_send"), [])
+
+
+class TestDetectReproducesAnEscalation(_CliCase):
+    """A coordinator that stopped answering: David hears it, and no `ao send` goes out."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.world.projects["proj-a"] = WorldProject(id="proj-a")
+        self.world.sessions["orch-a"] = WorldSession(
+            id="orch-a",
+            project_id="proj-a",
+            role="orchestrator",
+            activity="idle",
+            last_activity_at=_stamp(_utc(10, 40)),
+            updated_at=_stamp(_utc(10, 40)),
+        )
+        self.world.sessions["w-a"] = WorldSession(
+            id="w-a",
+            project_id="proj-a",
+            role="worker",
+            activity="idle",
+            last_activity_at=_stamp(_utc(10, 20)),
+            updated_at=_stamp(_utc(10, 41)),
+        )
+        self.real_tick()
+        # A fresh idle spell, and two notices already unanswered: the next one escalates.
+        self.world.sessions["w-a"].last_activity_at = _stamp(_utc(10, 48))
+        self.world.sessions["w-a"].updated_at = _stamp(_utc(10, 49))
+        atomic_write_json(
+            self.state_dir / "state.json",
+            {**json.loads((self.state_dir / "state.json").read_text(encoding="utf-8")),
+             "unanswered_streak": {"proj-a": 2}},
+        )
+
+    def test_detect_reproduces_an_escalation(self) -> None:
+        both = self.assert_same_plan()
+        escalated = self.events(both["detect"], "dry_run_escalated_unresponsive")
+        self.assertEqual(
+            [(action["project_id"], action["reason"]) for action in escalated],
+            [("proj-a", "orch_unresponsive_2_alerts"), ("proj-a", "orch_unresponsive_2_alerts")],
+            "a rehearsal escalates each notice it would have sent, as the tick always did",
+        )
+        self.assertEqual(self.events(both["detect"], "dry_run_ao_send"), [])
 
 
 if __name__ == "__main__":

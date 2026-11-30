@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 
-from timbre import TickConfig, run_tick
+from timbre import run_tick
 from timbre.ledger import AlertPhase, Ledger, PHASE_BY_KIND, QueuedAlert
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -190,6 +190,77 @@ class TestTheThreeAlertPhases(unittest.TestCase):
                 ("david_alert_dropped_silenced", "f5:proj-b:2026-11-24T07:00:00Z:0"),
             ],
         )
+
+
+class TestEveryRetriedAlertLeavesTheQueueAtOnce(unittest.TestCase):
+    """§17 note 24: a Telegram that went out is off the queue before the next one."""
+
+    def test_a_crash_between_two_early_alerts_does_not_repeat_the_first(self) -> None:
+        from timbre.delivery import NotifyResult
+
+        first = "cli_drift:m:0.15.7:ao status --json"
+        second = "unreadable:m:proj-a:2026-11-24T08:00:00Z"
+
+        class _Notifier:
+            def __init__(self, fail_on: int | None = None) -> None:
+                self.calls: list[str] = []
+                self.fail_on = fail_on
+
+            def __call__(self, text: str) -> NotifyResult:
+                self.calls.append(text)
+                if self.fail_on is not None and len(self.calls) == self.fail_on:
+                    raise RuntimeError("la red se cayó a mitad del lote")
+                return NotifyResult(ok=True, detail="sent")
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            ledger = Ledger.load(state_dir / "state.json")
+            for key, text in ((first, "primer aviso"), (second, "segundo aviso")):
+                ledger.alerts.push(
+                    QueuedAlert(
+                        fact_key=key,
+                        text=text,
+                        queued_at=_utc(8, 50),
+                        kind="cli_contract_error",
+                        project_id=None,
+                    )
+                )
+            ledger.save(state_dir / "state.json")
+
+            # AO down: the EARLY phase is the only thing the tick does, so nothing else
+            # touches the queue and the crash is the only variable.
+            world = AoWorld()
+            world.daemon_offline = True
+            crashing = _Notifier(fail_on=2)
+            with self.assertRaises(RuntimeError):
+                run_tick(
+                    state_dir=state_dir,
+                    machine="gon-pc",
+                    runner=world,
+                    notifier=crashing,
+                    ao_bin="ao",
+                    now=lambda: _utc(9, 0),
+                )
+            self.assertEqual(crashing.calls, ["primer aviso", "segundo aviso"])
+
+            saved = Ledger.load(state_dir / "state.json")
+            self.assertTrue(saved.marks.delivered(first), "el primero ya se entregó")
+            self.assertFalse(saved.alerts.queued(first), "y ya no está en la cola")
+            self.assertTrue(saved.alerts.queued(second), "el segundo sigue esperando")
+
+            healthy = _Notifier()
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=healthy,
+                ao_bin="ao",
+                now=lambda: _utc(9, 1),
+            )
+            self.assertEqual(healthy.calls, ["segundo aviso"], "el primero no se repite")
+            after = Ledger.load(state_dir / "state.json")
+            self.assertTrue(after.marks.delivered(second))
+            self.assertFalse(after.alerts)
 
 
 if __name__ == "__main__":

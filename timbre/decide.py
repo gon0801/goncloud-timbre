@@ -762,20 +762,17 @@ def plan_unreadable(
         key = timbre_keys.unreadable(foto.machine, pid, since)
         if state.marks.delivered(key) or state.alerts.queued(key):
             continue
-        if silence.is_silenced(pid):
-            notes.append(UnreadableNote(project_id=pid, suppressed=True))
-            continue
         gap = first_gap.get(pid)
-        text = _unreadable_text(pid, gap, since, foto.machine) if gap is not None else ""
         notes.append(
             UnreadableNote(
                 project_id=pid,
                 alert=DavidAlert(
                     fact_key=key,
-                    text=text,
+                    text=_unreadable_text(pid, gap, since, foto.machine) if gap is not None else "",
                     kind="project_unreadable",
                     project_id=pid,
                 ),
+                suppressed=silence.is_silenced(pid),
             )
         )
     return tuple(notes), tuple(started), cleared

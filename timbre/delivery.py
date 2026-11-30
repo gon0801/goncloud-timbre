@@ -277,6 +277,7 @@ class DryOutlet(_Channel):
                 "dry_run_quota_notify_david",
                 project_id=meta.project_id,
                 kind=meta.kind,
+                fact_key=meta.fact_key,
                 text=text,
             )
         else:
@@ -937,29 +938,28 @@ def retry_alerts(
 ) -> None:
     """Try the queued alerts whose phase is `phase`, in queue order.
 
-    Every alert stays in its place in the queue unless it is sent or discarded, so the
-    order David sees never depends on which phase touched it. A rehearsal retries
+    Every alert leaves the queue, and the ledger is written, as soon as it is sent or
+    discarded: a tick that dies before the next one does not repeat the Telegram it
+    already delivered (§17 note 24). An alert that is not sent stays in its place, so
+    the order David sees never depends on which phase touched it. A rehearsal retries
     nothing: the tick it announces is the one that would.
     """
     if outlet.rehearses or not ledger.alerts:
         return
-    batch = ledger.alerts.due(phase, ctx)
-    remaining: list[QueuedAlert] = []
-    changed = False
-    for decision in batch.decisions:
+    for decision in ledger.alerts.due(phase, ctx).decisions:
         item = decision.alert
-        if decision.action is not RetryAction.SEND:
-            if decision.action is RetryAction.DROP:
-                changed = True
-                if decision.reason is not None:
-                    tel.emit(
-                        decision.reason,
-                        fact_key=item.fact_key,
-                        project_id=item.project_id,
-                        kind=item.kind,
-                    )
-            else:
-                remaining.append(item)
+        if decision.action is RetryAction.WAIT:
+            continue
+        if decision.action is RetryAction.DROP:
+            _dequeue(ledger, item)
+            if decision.reason is not None:
+                tel.emit(
+                    decision.reason,
+                    fact_key=item.fact_key,
+                    project_id=item.project_id,
+                    kind=item.kind,
+                )
+            outlet.checkpoint()
             continue
         outlet.checkpoint()
         out = outlet.notify(
@@ -971,20 +971,22 @@ def retry_alerts(
                 project_id=item.project_id,
             ),
         )
-        if out.ok:
-            ledger.record_david_alert(
-                item.fact_key, kind=item.kind or "retry", at=tel.now(), sticky=item.sticky
-            )
-            changed = True
-            tel.emit("david_retry_sent", fact_key=item.fact_key, project_id=item.project_id)
-        else:
-            remaining.append(item)
+        if not out.ok:
             tel.emit(
                 "david_retry_failed",
                 fact_key=item.fact_key,
                 project_id=item.project_id,
                 detail=out.detail,
             )
-    if changed:
-        ledger.alerts.replace(remaining)
+            continue
+        ledger.record_david_alert(
+            item.fact_key, kind=item.kind or "retry", at=tel.now(), sticky=item.sticky
+        )
+        _dequeue(ledger, item)
         outlet.checkpoint()
+        tel.emit("david_retry_sent", fact_key=item.fact_key, project_id=item.project_id)
+
+
+def _dequeue(ledger: Ledger, item: QueuedAlert) -> None:
+    """Take this one alert out of the queue, leaving the rest in their order."""
+    ledger.alerts.replace([alert for alert in ledger.alerts.entries() if alert is not item])

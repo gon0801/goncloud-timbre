@@ -566,5 +566,92 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
         self.assertIn("2 semillas, 2 con diferencias no declaradas", output)
 
 
+class TestOnlyAProvenDryRunAfterWakeIsDeclared(unittest.TestCase):
+    """`dry_run_after_wake` accepts the §3.3 rehearsal difference and nothing else."""
+
+    QUIET = {"tick": 0, "at": "2026-12-04T13:03:00Z", "status": "ok", "hechos": 0}
+    TELEGRAM = "Timbre en m, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance."
+    SEND = ["sess-4", "c" * 24, "[TIMBRE] F7_turn_cut (proj-1): AO cortó el turno de sess-5"]
+
+    def _dry(self, **fields: object) -> dict:
+        tick = {
+            "tick": 1,
+            "at": "2026-12-04T13:04:00Z",
+            "dry_run": True,
+            "status": "ok",
+            "hechos": 2,
+            "telegrams": [self.TELEGRAM],
+            "state": {"streak": {"proj-1": 2}, "silence": {"proj-2": "manual"}},
+            "dry": {"escalations": ["proj-1"]},
+        }
+        tick.update(fields)
+        return tick
+
+    def _pair(self, base: dict | None = None, head: dict | None = None) -> tuple[list, list]:
+        return (
+            [self.QUIET, base if base is not None else self._dry()],
+            [self.QUIET, head if head is not None else self._dry(dry={"sends": [self.SEND]})],
+        )
+
+    def test_the_rehearsal_that_now_sends_instead_of_escalating_is_accepted(self) -> None:
+        base, head = self._pair()
+        self.assertEqual(replay_diff.declared_difference(base, head), "dry_run_after_wake")
+
+    def test_the_base_own_announcements_are_kept_in_order(self) -> None:
+        old = ["sess-1", "d" * 24, "[TIMBRE] F7_turn_cut (proj-9): AO cortó el turno de sess-7"]
+        base, head = self._pair(base=self._dry(dry={"sends": [old], "escalations": ["proj-1"]}),
+                                head=self._dry(dry={"sends": [old, self.SEND]}))
+        self.assertEqual(replay_diff.declared_difference(base, head), "dry_run_after_wake")
+
+    def test_a_difference_in_a_real_tick_is_never_this(self) -> None:
+        real = self._dry()
+        real.pop("dry_run")
+        head = self._dry()
+        head.pop("dry_run")
+        head["dry"] = {"sends": [self.SEND]}
+        base, head_trace = self._pair(base=real, head=head)
+        self.assertIsNone(replay_diff.declared_difference(base, head_trace))
+
+    def test_a_send_for_a_project_that_did_not_escalate_is_not_this(self) -> None:
+        other = ["sess-4", "e" * 24, "[TIMBRE] F7_turn_cut (proj-2): AO cortó el turno de sess-5"]
+        base, head = self._pair(head=self._dry(dry={"sends": [other]}))
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_difference_in_the_telegrams_is_not_this(self) -> None:
+        base, head = self._pair(
+            head=self._dry(dry={"sends": [self.SEND]}, telegrams=[self.TELEGRAM, self.TELEGRAM])
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_base_without_an_escalation_is_not_this(self) -> None:
+        base, head = self._pair(base=self._dry(dry={"sends": []}))
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_head_that_still_escalates_is_not_this(self) -> None:
+        base, head = self._pair(
+            head=self._dry(dry={"sends": [self.SEND], "escalations": ["proj-1"]})
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_second_differing_tick_is_not_this(self) -> None:
+        base, head = self._pair()
+        base.append({"tick": 2, "at": "2026-12-04T13:05:00Z", "status": "ok", "hechos": 1})
+        head.append({"tick": 2, "at": "2026-12-04T13:05:00Z", "status": "ok", "hechos": 2})
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_lost_announcement_of_the_base_is_not_this(self) -> None:
+        old = ["sess-1", "d" * 24, "[TIMBRE] F7_turn_cut (proj-9): AO cortó el turno de sess-7"]
+        base, head = self._pair(base=self._dry(dry={"sends": [old]}))
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_send_added_to_a_real_send_list_is_not_this(self) -> None:
+        base, head = self._pair(head=self._dry(sends=[self.SEND], dry={"sends": [self.SEND]}))
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_real_tick_that_gained_a_send_is_not_this(self) -> None:
+        base, head = self._pair(head=self._dry(dry={"sends": [self.SEND]}, status="busy"))
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+
 if __name__ == "__main__":
     unittest.main()
