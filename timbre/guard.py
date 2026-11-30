@@ -221,6 +221,23 @@ def is_valid_github_repo(value: str) -> bool:
     return owner not in {".", ".."} and repo not in {".", ".."}
 
 
+def gh_pr_list_argv(gh_bin: str, repo: str) -> list[str]:
+    """The one `gh pr list` argv the read scope allows, built next to its allowlist."""
+    return [
+        gh_bin,
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "open",
+        "--limit",
+        str(GH_PR_LIST_LIMIT),
+        "--json",
+        _GH_PR_JSON_FIELDS,
+    ]
+
+
 def _parse_windows_tr(tr_value: str) -> list[str] | None:
     if not tr_value or not tr_value.strip():
         return None
@@ -313,10 +330,8 @@ def _validate_read(bin_name: str, args: list[str]) -> None:
     if bin_name == "gh":
         if (
             len(args) == 10
-            and args[:3] == ["pr", "list", "--repo"]
             and is_valid_github_repo(args[3])
-            and args[4:]
-            == ["--state", "open", "--limit", str(GH_PR_LIST_LIMIT), "--json", _GH_PR_JSON_FIELDS]
+            and args == gh_pr_list_argv("gh", args[3])[1:]
         ):
             return
         raise LockViolationError(f"forbidden gh command in 'read' scope: {args!r}")

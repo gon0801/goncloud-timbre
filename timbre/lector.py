@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
@@ -12,10 +12,8 @@ from pathlib import Path
 import re
 import shutil
 import socket
-import sqlite3
 import sys
 from typing import Any
-from urllib.parse import quote
 
 from timbre.ao import (
     PROJECT_GET_CMD,
@@ -26,44 +24,39 @@ from timbre.ao import (
     AoClient,
     AoError,
     AoFault,
-    cmd_detail,
-    parse_json,
+    GhClient,
 )
 from timbre.guard import (
-    GH_PR_LIST_LIMIT,
     CmdResult,  # noqa: F401  (re-exported: callers and tests import it from here)
     CommandRunner,
     is_valid_github_repo,
-    run_guarded,
 )
 from timbre.models import (
     SCHEMA_VERSION,
-    QUIET_REPORT_STATES,
     RAW_ACTIVITY_STATES,
     normalize_review_status,
     VALID_SESSION_ROLES,
-    VALID_TURN_STATES,
-    CiState,
     CliContractError,
     DaemonOffline,
     Foto,
     FotoOk,
     GapScope,
-    PendingReport,
     ProjectInfo,
-    PrSnapshot,
-    ProgressSnapshot,
     ReadGap,
     ReadOutcome,
     ReviewSnapshot,
     SessionSnapshot,
-    TurnSnapshot,
     format_utc_timestamp,
     parse_utc_timestamp,
 )
+from timbre.prs import (  # noqa: F401  (reduce_ci_rollup re-exported for tests)
+    PrOwnership,
+    parse_gh_prs,
+    reduce_ci_rollup,
+)
 from timbre.reports import _read_pending_reports
 from timbre.store import atomic_write_json
-from timbre.transcripts import TranscriptRead, _read_transcript
+from timbre.transcripts import _read_transcript
 
 MACOS_AO_FALLBACK = "/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao"
 WINDOWS_GH_FALLBACK = r"C:\Program Files\GitHub CLI\gh.exe"
@@ -71,7 +64,6 @@ REPO_CACHE_VERSION = 1
 DEFAULT_CACHE_TTL_SECONDS = 900.0
 DEFAULT_AO_TIMEOUT = 10.0
 DEFAULT_GH_TIMEOUT = 15.0
-POST_CRASH_PR_GRACE_SECONDS = 86400.0
 # Measured 2026-11-24: one message or activity expands to several entries, and a
 # 20-message window ended exactly on two injected prompts, hiding the worker's last
 # command 17 s earlier. 60 covered the whole 119 minute turn. The window is only one
@@ -86,13 +78,26 @@ _GITHUB_HTTPS_RE = re.compile(
     re.IGNORECASE,
 )
 
-_FAILING_CONCLUSIONS: frozenset[str] = frozenset(
-    {"failure", "error", "timed_out", "cancelled", "action_required", "startup_failure"}
-)
-_PENDING_STATUSES: frozenset[str] = frozenset(
-    {"pending", "in_progress", "queued", "expected", "waiting", "requested"}
-)
-_PASSING_CONCLUSIONS: frozenset[str] = frozenset({"success", "neutral", "skipped"})
+def _first_binary(
+    override_key: str,
+    name: str,
+    candidates: list[str],
+    *,
+    env: Mapping[str, str] | None,
+    which: Callable[[str], str | None] | None,
+    exists: Callable[[str], bool] | None,
+) -> str | None:
+    """The override, else the binary on PATH, else the first candidate that exists."""
+    active_env = os.environ if env is None else env
+    active_which = shutil.which if which is None else which
+    active_exists = os.path.isfile if exists is None else exists
+    override = active_env.get(override_key, "").strip()
+    if override:
+        return override
+    on_path = active_which(name)
+    if on_path:
+        return on_path
+    return next((candidate for candidate in candidates if active_exists(candidate)), None)
 
 
 def resolve_ao_binary(
@@ -104,36 +109,19 @@ def resolve_ao_binary(
 ) -> str | None:
     """Resolve the Agent Orchestrator CLI binary path."""
     active_env = os.environ if env is None else env
-    active_which = shutil.which if which is None else which
     active_platform = sys.platform if platform is None else platform
-    active_exists = os.path.isfile if exists is None else exists
-
-    override = active_env.get("TIMBRE_AO_BIN", "").strip()
-    if override:
-        return override
-
-    on_path = active_which("ao")
-    if on_path:
-        return on_path
-
+    candidates: list[str] = []
     if active_platform == "darwin":
-        if active_exists(MACOS_AO_FALLBACK):
-            return MACOS_AO_FALLBACK
+        candidates.append(MACOS_AO_FALLBACK)
     elif active_platform.startswith("win"):
         local_app_data = active_env.get("LOCALAPPDATA", "").strip()
         if local_app_data:
-            candidate = ntpath.join(
-                local_app_data,
-                "Programs",
-                "agent-orchestrator",
-                "resources",
-                "daemon",
-                "ao.exe",
+            candidates.append(
+                ntpath.join(
+                    local_app_data, "Programs", "agent-orchestrator", "resources", "daemon", "ao.exe"
+                )
             )
-            if active_exists(candidate):
-                return candidate
-
-    return None
+    return _first_binary("TIMBRE_AO_BIN", "ao", candidates, env=env, which=which, exists=exists)
 
 
 def resolve_gh_binary(
@@ -145,18 +133,7 @@ def resolve_gh_binary(
 ) -> str | None:
     """Resolve the GitHub CLI binary path."""
     active_env = os.environ if env is None else env
-    active_which = shutil.which if which is None else which
     active_platform = sys.platform if platform is None else platform
-    active_exists = os.path.isfile if exists is None else exists
-
-    override = active_env.get("TIMBRE_GH_BIN", "").strip()
-    if override:
-        return override
-
-    on_path = active_which("gh")
-    if on_path:
-        return on_path
-
     candidates: list[str] = []
     if active_platform.startswith("win"):
         program_files = active_env.get("ProgramFiles", "").strip()
@@ -167,17 +144,9 @@ def resolve_gh_binary(
     else:
         home = active_env.get("HOME", "").strip() or os.path.expanduser("~")
         candidates.extend(
-            [
-                "/opt/homebrew/bin/gh",
-                os.path.join(home, ".local", "bin", "gh"),
-                "/usr/local/bin/gh",
-            ]
+            ["/opt/homebrew/bin/gh", os.path.join(home, ".local", "bin", "gh"), "/usr/local/bin/gh"]
         )
-
-    for candidate in candidates:
-        if active_exists(candidate):
-            return candidate
-    return None
+    return _first_binary("TIMBRE_GH_BIN", "gh", candidates, env=env, which=which, exists=exists)
 
 
 def parse_github_repo(repo_url: str | None) -> str | None:
@@ -195,65 +164,6 @@ def parse_github_repo(repo_url: str | None) -> str | None:
             if owner not in {".", ".."} and repo not in {".", ".."}:
                 return f"{owner}/{repo}"
     return None
-
-
-def reduce_ci_rollup(rollup: list[dict[str, Any]] | None) -> CiState:
-    """Reduce GitHub statusCheckRollup (CheckRun + StatusContext) to a single CiState."""
-    if not rollup:
-        return "none"
-
-    has_failing = False
-    has_pending = False
-    has_passing = False
-    has_unknown = False
-
-    for entry in rollup:
-        if not isinstance(entry, Mapping):
-            has_unknown = True
-            continue
-
-        typename = str(entry.get("__typename", "")).strip()
-        is_status_context = typename == "StatusContext" or (
-            "state" in entry and "status" not in entry and "conclusion" not in entry
-        )
-
-        if is_status_context:
-            state = str(entry.get("state") or "").strip().lower()
-            if state in _FAILING_CONCLUSIONS:
-                has_failing = True
-            elif state in _PENDING_STATUSES:
-                has_pending = True
-            elif state in _PASSING_CONCLUSIONS:
-                has_passing = True
-            else:
-                has_unknown = True
-            continue
-
-        status = str(entry.get("status") or "").strip().lower()
-        conclusion = str(entry.get("conclusion") or "").strip().lower()
-
-        if status in _PENDING_STATUSES:
-            has_pending = True
-        elif conclusion in _FAILING_CONCLUSIONS:
-            has_failing = True
-        elif conclusion in _PENDING_STATUSES:
-            has_pending = True
-        elif conclusion in _PASSING_CONCLUSIONS:
-            has_passing = True
-        elif status == "completed" and not conclusion:
-            has_unknown = True
-        else:
-            has_unknown = True
-
-    if has_failing:
-        return "failing"
-    if has_pending:
-        return "pending"
-    if has_passing and not has_unknown:
-        return "passing"
-    if has_unknown:
-        return "unknown"
-    return "none"
 
 
 def _load_repo_cache(path: Path) -> dict[str, tuple[str | None, datetime]]:
@@ -479,108 +389,6 @@ def _parse_review_list(
     return snapshots
 
 
-def _attribute_pr_projects(
-    pr_number: int,
-    pr_updated_at: datetime,
-    candidate_project_ids: list[str],
-    pr_owners: Mapping[int, set[str]],
-    active_worker_project_ids: set[str],
-    terminated_orch_timestamps: Mapping[str, datetime],
-    live_project_ids: set[str],
-) -> list[str]:
-    """Attribute an open PR to the right AO project(s) when multiple projects share a repo."""
-    if len(candidate_project_ids) <= 1:
-        return candidate_project_ids
-    owners = pr_owners.get(pr_number)
-    if owners:
-        matched = [pid for pid in candidate_project_ids if pid in owners]
-        if matched:
-            return matched
-    active_or_crashed = [
-        pid
-        for pid in candidate_project_ids
-        if pid in active_worker_project_ids
-        or (
-            pid in terminated_orch_timestamps
-            and (pr_updated_at - terminated_orch_timestamps[pid]).total_seconds()
-            <= POST_CRASH_PR_GRACE_SECONDS
-        )
-    ]
-    if active_or_crashed:
-        return active_or_crashed
-    live = [pid for pid in candidate_project_ids if pid in live_project_ids]
-    if live:
-        return live
-    return candidate_project_ids
-
-
-def _parse_gh_prs(
-    payload: Any,
-    project_ids: list[str],
-    *,
-    pr_owners: Mapping[int, set[str]] | None = None,
-    active_worker_project_ids: set[str] | None = None,
-    terminated_orch_timestamps: Mapping[str, datetime] | None = None,
-    live_project_ids: set[str] | None = None,
-) -> list[PrSnapshot] | str:
-    if not isinstance(payload, list):
-        return "gh pr list output is not a JSON array"
-
-    owners_map = pr_owners or {}
-    active_worker_set = active_worker_project_ids or set()
-    terminated_orch_map = terminated_orch_timestamps or {}
-    live_set = live_project_ids or set()
-    snapshots: list[PrSnapshot] = []
-    for item in payload:
-        if not isinstance(item, dict):
-            return "gh pr item is not an object"
-        number = item.get("number")
-        if isinstance(number, bool) or not isinstance(number, int):
-            return "gh pr item missing integer 'number'"
-        state = item.get("state")
-        if not isinstance(state, str) or not state:
-            return "gh pr item missing string 'state'"
-        head_sha = item.get("headRefOid")
-        if not isinstance(head_sha, str) or not head_sha:
-            return "gh pr item missing string 'headRefOid'"
-        updated_at_raw = item.get("updatedAt")
-        if not isinstance(updated_at_raw, str):
-            return "gh pr item missing string 'updatedAt'"
-        try:
-            updated_at = parse_utc_timestamp(updated_at_raw)
-        except ValueError as exc:
-            return f"gh pr item invalid 'updatedAt': {exc}"
-
-        rollup = item.get("statusCheckRollup")
-        if rollup is not None and not isinstance(rollup, list):
-            return "gh pr item 'statusCheckRollup' must be a list or null"
-        ci_state = reduce_ci_rollup(rollup)
-
-        attributed = _attribute_pr_projects(
-            number,
-            updated_at,
-            project_ids,
-            owners_map,
-            active_worker_set,
-            terminated_orch_map,
-            live_set,
-        )
-        for project_id in attributed:
-            snapshots.append(
-                PrSnapshot(
-                    project_id=project_id,
-                    number=number,
-                    state=state,
-                    head_sha=head_sha,
-                    ci_state=ci_state,
-                    updated_at=updated_at,
-                )
-            )
-    return snapshots
-
-
-
-
 def read_project_object(client: AoClient, project_id: str) -> dict[str, Any] | AoError:
     """`ao project get <project> --json`: the `project` object, checked for an `id`."""
     payload = client.read(PROJECT_GET_CMD, [project_id], item_scoped=True, want_object=True)
@@ -612,6 +420,327 @@ def read_project(
         return client.stop(project_obj, **ids)
     return project_obj
 
+
+class _ReadStop(Exception):
+    """A read that stops the tick; `read_foto` returns the outcome it carries."""
+
+    def __init__(self, outcome: DaemonOffline | CliContractError) -> None:
+        super().__init__(
+            outcome.reason if isinstance(outcome, DaemonOffline) else outcome.detail
+        )
+        self.outcome = outcome
+
+
+@dataclass
+class _FotoReader:
+    """One read of AO and GitHub, one method per step.
+
+    A step that cannot go on raises `_ReadStop`; `read_foto` turns it into the
+    outcome production returns. A per-project failure is recorded as a gap and the
+    step goes on, except for OFFLINE, which stops the read.
+    """
+
+    machine: str | None
+    runner: CommandRunner | None
+    ao_bin: str | None
+    gh_bin: str | None
+    repo_cache_path: Path | str | None
+    cache_ttl_seconds: float
+    ao_timeout: float
+    gh_timeout: float
+    now: Callable[[], datetime] | None
+
+    def __post_init__(self) -> None:
+        resolved_ao = self.ao_bin if self.ao_bin is not None else resolve_ao_binary()
+        if not resolved_ao:
+            raise _ReadStop(DaemonOffline(reason="ao binary not found"))
+        self.captured_at = (
+            self.now() if self.now is not None else datetime.now(timezone.utc)
+        ).astimezone(timezone.utc)
+        self.machine_name = self.machine if self.machine is not None else socket.gethostname()
+        self.client = AoClient(self.runner, resolved_ao, self.ao_timeout)
+        self.gaps: list[ReadGap] = []
+        self.cache_path: Path | None = None
+        self.cache_entries: dict[str, tuple[str | None, datetime]] = {}
+        self.cache_dirty = False
+
+    def read(self) -> ReadOutcome:
+        status = self._daemon_status()
+        ao_version = self.client.version
+        projects = self._projects()
+        sessions = self._transcripts(self._sessions())
+        pending_reports, reports_error = _read_pending_reports(
+            status.get("dataDir"),
+            session_ids=frozenset(s.id for s in sessions),
+        )
+        reviews = self._reviews(sessions)
+        open_prs, gh_errors, failed_gh_repos = self._open_prs(projects, sessions, reviews)
+        return FotoOk(
+            foto=Foto(
+                schema_version=SCHEMA_VERSION,
+                machine=self.machine_name,
+                ao_version=ao_version,
+                captured_at=self.captured_at,
+                projects=tuple(projects),
+                sessions=tuple(sessions),
+                reviews=tuple(reviews),
+                open_prs=tuple(open_prs),
+                gh_errors=tuple(gh_errors),
+                failed_gh_repos=tuple(sorted(failed_gh_repos)),
+                pending_reports=pending_reports,
+                reports_error=reports_error,
+                gaps=tuple(self.gaps),
+            )
+        )
+
+    def _daemon_status(self) -> dict[str, Any]:
+        payload = self.client.read(STATUS_CMD, want_object=True)
+        if isinstance(payload, AoError):
+            raise _ReadStop(self.client.stop(payload))
+        state = payload.get("state")
+        if not isinstance(state, str) or not state:
+            raise _ReadStop(
+                self.client.contract(STATUS_CMD, (), "missing or invalid required field 'state'")
+            )
+        if state != "ready":
+            raise _ReadStop(DaemonOffline(reason=f"daemon state is {state!r}"))
+        return payload
+
+    def _projects(self) -> list[ProjectInfo]:
+        payload = self.client.read(PROJECT_LS_CMD, want_object=True)
+        if isinstance(payload, AoError):
+            raise _ReadStop(self.client.stop(payload))
+        raw_projects = self._listed(payload, "projects", PROJECT_LS_CMD)
+        self.cache_path = (
+            Path(self.repo_cache_path) if self.repo_cache_path is not None else None
+        )
+        self.cache_entries = (
+            _load_repo_cache(self.cache_path) if self.cache_path is not None else {}
+        )
+        projects = [self._project(item) for item in raw_projects]
+        if self.cache_path is not None and self.cache_dirty:
+            _save_repo_cache(self.cache_path, self.cache_entries)
+        return projects
+
+    def _project(self, item: Any) -> ProjectInfo:
+        if not isinstance(item, dict):
+            raise self._contract(PROJECT_LS_CMD, (), "project item is not an object")
+        project_id = item.get("id")
+        if (
+            not isinstance(project_id, str)
+            or not project_id.strip()
+            or project_id.startswith("-")
+        ):
+            raise self._contract(
+                PROJECT_LS_CMD, (), f"project item has invalid 'id': {project_id!r}"
+            )
+
+        cached = self.cache_entries.get(project_id)
+        if cached is not None:
+            cached_repo, cached_at = cached
+            if 0.0 <= (self.captured_at - cached_at).total_seconds() <= self.cache_ttl_seconds:
+                return ProjectInfo(id=project_id, github_repo=cached_repo)
+
+        project_obj = read_project_object(self.client, project_id)
+        if isinstance(project_obj, dict):
+            repo_raw = project_obj.get("repo")
+            if repo_raw is not None and not isinstance(repo_raw, str):
+                project_obj = self.client.shape_error(
+                    PROJECT_GET_CMD, [project_id], "project object 'repo' must be string or null"
+                )
+        if isinstance(project_obj, AoError):
+            self._leave_gap(project_obj, project_id)
+            # The project stays listed with the repo it last had, so a repo it shares
+            # with another project is still split between both.
+            stale_repo = cached[0] if cached is not None else None
+            return ProjectInfo(id=project_id, github_repo=stale_repo)
+
+        github_repo = parse_github_repo(repo_raw)
+        if self.cache_path is not None:
+            self.cache_entries[project_id] = (github_repo, self.captured_at)
+            self.cache_dirty = True
+        return ProjectInfo(id=project_id, github_repo=github_repo)
+
+    def _sessions(self) -> list[SessionSnapshot]:
+        payload = self.client.read(SESSION_LS_CMD, want_object=True)
+        if isinstance(payload, AoError):
+            raise _ReadStop(self.client.stop(payload))
+        raw_sessions = self._listed(payload, "data", SESSION_LS_CMD)
+        sessions: list[SessionSnapshot] = []
+        for item in raw_sessions:
+            parsed = parse_session_item(item)
+            if isinstance(parsed, UnknownRole):
+                # The role is new to Timbre: the session is ignored, its project is read.
+                self._gap(
+                    GapScope.ITEM,
+                    f"{SESSION_LS_CMD} role={parsed.role}",
+                    f"unsupported session role {parsed.role!r}",
+                    project_ids=(parsed.project_id,) if parsed.project_id else (),
+                    session_id=parsed.session_id,
+                )
+                continue
+            if isinstance(parsed, str):
+                # An item that cannot be read freezes its project; without a readable
+                # project there is nothing to freeze, and the item is only ignored.
+                raw_pid = _known_identifier(
+                    item.get("projectId") if isinstance(item, dict) else None
+                )
+                raw_sid = _known_identifier(
+                    item.get("id") if isinstance(item, dict) else None
+                )
+                self._gap(
+                    GapScope.PROJECT if raw_pid else GapScope.ITEM,
+                    SESSION_LS_CMD,
+                    parsed,
+                    project_ids=(raw_pid,) if raw_pid else (),
+                    session_id=raw_sid,
+                )
+                continue
+            if parsed is not None:
+                sessions.append(parsed)
+        return sessions
+
+    def _transcripts(self, sessions: list[SessionSnapshot]) -> list[SessionSnapshot]:
+        # A session of a project that already has a gap is not read: the project is
+        # not processed this tick, and every read costs time and transient budget.
+        # A session whose read fails stays in the Foto, with its gap.
+        enriched: list[SessionSnapshot] = []
+        for session in sessions:
+            if session.is_terminated or session.project_id in _gap_projects(self.gaps):
+                enriched.append(session)
+                continue
+            transcript_read = _read_transcript(self.client, session)
+            if isinstance(transcript_read, AoError):
+                self._leave_gap(transcript_read, session.project_id, session.id)
+                enriched.append(session)
+                continue
+            if transcript_read is None:
+                enriched.append(session)
+                continue
+            enriched.append(
+                replace(
+                    session,
+                    last_turn=transcript_read.last_turn,
+                    open_turn=transcript_read.open_turn,
+                    progress=transcript_read.progress,
+                    failed_turns=transcript_read.failed_turns,
+                    completed_turns=transcript_read.completed_turns,
+                    progress_readable=transcript_read.progress_readable,
+                    progress_covers_turn=transcript_read.progress_covers_turn,
+                )
+            )
+        return enriched
+
+    def _reviews(self, sessions: list[SessionSnapshot]) -> list[ReviewSnapshot]:
+        reviews: list[ReviewSnapshot] = []
+        for session in sessions:
+            if session.role != "worker" or session.is_terminated:
+                continue
+            if session.project_id in _gap_projects(self.gaps):
+                continue
+            payload = self.client.read(REVIEW_LS_CMD, [session.id], item_scoped=True)
+            if not isinstance(payload, AoError):
+                parsed = _parse_review_list(payload, session)
+                if not isinstance(parsed, str):
+                    reviews.extend(parsed)
+                    continue
+                payload = self.client.shape_error(REVIEW_LS_CMD, [session.id], parsed)
+            self._leave_gap(payload, session.project_id, session.id)
+        return reviews
+
+    def _open_prs(
+        self,
+        projects: list[ProjectInfo],
+        sessions: list[SessionSnapshot],
+        reviews: list[ReviewSnapshot],
+    ) -> tuple[list[PrSnapshot], list[str], set[str]]:
+        # Include projects whose orchestrator was recently terminated so F4 can still see open PRs.
+        ownership = PrOwnership.of(sessions, reviews)
+        repo_groups = _repo_groups(projects)
+        open_prs: list[PrSnapshot] = []
+        gh_errors: list[str] = []
+        failed_gh_repos: set[str] = set()
+        if not repo_groups:
+            return open_prs, gh_errors, failed_gh_repos
+        resolved_gh = self.gh_bin if self.gh_bin is not None else resolve_gh_binary()
+        if not resolved_gh:
+            gh_errors.append("gh binary not found")
+            failed_gh_repos.update(repo_groups)
+            return open_prs, gh_errors, failed_gh_repos
+
+        client = GhClient(self.runner, resolved_gh, self.gh_timeout)
+        for repo_key, (repo, project_ids) in repo_groups.items():
+            payload = client.open_prs(repo)
+            if isinstance(payload, str):
+                gh_errors.append(payload)
+                failed_gh_repos.add(repo_key)
+                continue
+            parsed = parse_gh_prs(payload, project_ids, ownership)
+            if isinstance(parsed, str):
+                gh_errors.append(f"gh pr list contract error for {repo}: {parsed}")
+                failed_gh_repos.add(repo_key)
+                continue
+            open_prs.extend(parsed)
+        return open_prs, gh_errors, failed_gh_repos
+
+    def _listed(self, payload: dict[str, Any], key: str, template: str) -> list[Any]:
+        if key not in payload:
+            raise self._contract(template, (), f"missing required field {key!r}")
+        raw = payload[key]
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise self._contract(template, (), f"invalid required field {key!r}")
+        return raw
+
+    def _gap(
+        self,
+        scope: GapScope,
+        command: str,
+        detail: str,
+        *,
+        fault: str = AoFault.CONTRACT.value,
+        project_ids: tuple[str, ...] = (),
+        session_id: str | None = None,
+    ) -> None:
+        self.gaps.append(
+            ReadGap(
+                scope=scope,
+                command=command,
+                fault=fault,
+                detail=detail,
+                project_ids=project_ids,
+                session_id=session_id,
+            )
+        )
+
+    def _leave_gap(
+        self,
+        err: AoError,
+        project_id: str,
+        session_id: str | None = None,
+    ) -> None:
+        """Record a failed per-project read; OFFLINE still stops the whole read."""
+        if err.fault is AoFault.OFFLINE:
+            raise _ReadStop(DaemonOffline(reason=err.detail))
+        self._gap(
+            GapScope.PROJECT,
+            err.command,
+            err.detail,
+            fault=err.fault.value,
+            project_ids=(project_id,),
+            session_id=session_id,
+        )
+
+    def _contract(
+        self,
+        template: str,
+        args: Sequence[str],
+        detail: str,
+    ) -> _ReadStop:
+        return _ReadStop(self.client.contract(template, args, detail))
+
+
 def read_foto(
     *,
     machine: str | None = None,
@@ -632,339 +761,39 @@ def read_foto(
     that project instead, and the read goes on with the others; only OFFLINE, or the
     `TRANSIENT_ITEM_LIMIT`-th transient item read, stops it (plan §3.4).
     """
-    resolved_ao = ao_bin if ao_bin is not None else resolve_ao_binary()
-    if not resolved_ao:
-        return DaemonOffline(reason="ao binary not found")
+    try:
+        return _FotoReader(
+            machine=machine,
+            runner=runner,
+            ao_bin=ao_bin,
+            gh_bin=gh_bin,
+            repo_cache_path=repo_cache_path,
+            cache_ttl_seconds=cache_ttl_seconds,
+            ao_timeout=ao_timeout,
+            gh_timeout=gh_timeout,
+            now=now,
+        ).read()
+    except _ReadStop as stop:
+        return stop.outcome
 
-    captured_at = (now() if now is not None else datetime.now(timezone.utc)).astimezone(
-        timezone.utc
-    )
-    machine_name = machine if machine is not None else socket.gethostname()
-    client = AoClient(runner, resolved_ao, ao_timeout)
 
-    # 1. Check AO daemon health via `ao status --json`
-    status_payload = client.read(STATUS_CMD, want_object=True)
-    if isinstance(status_payload, AoError):
-        return client.stop(status_payload)
-    daemon_state = status_payload.get("state")
-    if not isinstance(daemon_state, str) or not daemon_state:
-        return client.contract(STATUS_CMD, (), "missing or invalid required field 'state'")
-    if daemon_state != "ready":
-        return DaemonOffline(reason=f"daemon state is {daemon_state!r}")
+def _known_identifier(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip() and not value.startswith("-"):
+        return value
+    return None
 
-    ao_version = client.version
 
-    # 2. List AO projects and resolve each project's GitHub repo (with optional atomic cache)
-    proj_ls_payload = client.read(PROJECT_LS_CMD, want_object=True)
-    if isinstance(proj_ls_payload, AoError):
-        return client.stop(proj_ls_payload)
-    if "projects" not in proj_ls_payload:
-        return client.contract(PROJECT_LS_CMD, (), "missing required field 'projects'")
-    raw_projects = proj_ls_payload["projects"]
-    if raw_projects is None:
-        raw_projects = []
-    elif not isinstance(raw_projects, list):
-        return client.contract(PROJECT_LS_CMD, (), "invalid required field 'projects'")
-
-    cache_path = Path(repo_cache_path) if repo_cache_path is not None else None
-    cache_entries: dict[str, tuple[str | None, datetime]] = (
-        _load_repo_cache(cache_path) if cache_path is not None else {}
-    )
-    cache_dirty = False
-    gaps: list[ReadGap] = []
-
-    def leave_gap(err: AoError, project_id: str, session_id: str | None = None) -> DaemonOffline | None:
-        """Record a failed per-project read; OFFLINE still stops the whole read."""
-        if err.fault is AoFault.OFFLINE:
-            return DaemonOffline(reason=err.detail)
-        gaps.append(
-            ReadGap(
-                scope=GapScope.PROJECT,
-                command=err.command,
-                fault=err.fault.value,
-                detail=err.detail,
-                project_ids=(project_id,),
-                session_id=session_id,
-            )
-        )
-        return None
-
-    projects: list[ProjectInfo] = []
-    for item in raw_projects:
-        if not isinstance(item, dict):
-            return client.contract(PROJECT_LS_CMD, (), "project item is not an object")
-        project_id = item.get("id")
-        if not isinstance(project_id, str) or not project_id.strip() or project_id.startswith("-"):
-            return client.contract(
-                PROJECT_LS_CMD, (), f"project item has invalid 'id': {project_id!r}"
-            )
-
-        cached = cache_entries.get(project_id)
-        if cached is not None:
-            cached_repo, cached_at = cached
-            age = (captured_at - cached_at).total_seconds()
-            if 0.0 <= age <= cache_ttl_seconds:
-                projects.append(ProjectInfo(id=project_id, github_repo=cached_repo))
-                continue
-
-        project_obj = read_project_object(client, project_id)
-        if isinstance(project_obj, dict):
-            repo_raw = project_obj.get("repo")
-            if repo_raw is not None and not isinstance(repo_raw, str):
-                project_obj = client.shape_error(
-                    PROJECT_GET_CMD, [project_id], "project object 'repo' must be string or null"
-                )
-        if isinstance(project_obj, AoError):
-            stop = leave_gap(project_obj, project_id)
-            if stop is not None:
-                return stop
-            # The project stays listed with the repo it last had, so a repo it shares
-            # with another project is still split between both.
-            stale_repo = cached[0] if cached is not None else None
-            projects.append(ProjectInfo(id=project_id, github_repo=stale_repo))
-            continue
-
-        github_repo = parse_github_repo(repo_raw)
-        projects.append(ProjectInfo(id=project_id, github_repo=github_repo))
-        if cache_path is not None:
-            cache_entries[project_id] = (github_repo, captured_at)
-            cache_dirty = True
-
-    if cache_path is not None and cache_dirty:
-        _save_repo_cache(cache_path, cache_entries)
-
-    # 3. List all sessions including terminated
-    sess_payload = client.read(SESSION_LS_CMD, want_object=True)
-    if isinstance(sess_payload, AoError):
-        return client.stop(sess_payload)
-    if "data" not in sess_payload:
-        return client.contract(SESSION_LS_CMD, (), "missing required field 'data'")
-    raw_sessions = sess_payload["data"]
-    if raw_sessions is None:
-        raw_sessions = []
-    elif not isinstance(raw_sessions, list):
-        return client.contract(SESSION_LS_CMD, (), "invalid required field 'data'")
-
-    sessions: list[SessionSnapshot] = []
-
-    def _known_identifier(value: Any) -> str | None:
-        if isinstance(value, str) and value.strip() and not value.startswith("-"):
-            return value
-        return None
-
-    for item in raw_sessions:
-        parsed = parse_session_item(item)
-        if isinstance(parsed, UnknownRole):
-            # The role is new to Timbre: the session is ignored, its project is read.
-            gaps.append(
-                ReadGap(
-                    scope=GapScope.ITEM,
-                    command=f"{SESSION_LS_CMD} role={parsed.role}",
-                    fault=AoFault.CONTRACT.value,
-                    detail=f"unsupported session role {parsed.role!r}",
-                    project_ids=(parsed.project_id,) if parsed.project_id else (),
-                    session_id=parsed.session_id,
-                )
-            )
-            continue
-        if isinstance(parsed, str):
-            # An item that cannot be read freezes its project; without a readable
-            # project there is nothing to freeze, and the item is only ignored.
-            raw_pid = _known_identifier(item.get("projectId") if isinstance(item, dict) else None)
-            raw_sid = _known_identifier(item.get("id") if isinstance(item, dict) else None)
-            gaps.append(
-                ReadGap(
-                    scope=GapScope.PROJECT if raw_pid else GapScope.ITEM,
-                    command=SESSION_LS_CMD,
-                    fault=AoFault.CONTRACT.value,
-                    detail=parsed,
-                    project_ids=(raw_pid,) if raw_pid else (),
-                    session_id=raw_sid,
-                )
-            )
-            continue
-        if parsed is None:
-            continue
-        sessions.append(parsed)
-
-    # 4. Read the transcript of every live session: the last finished turn, the open
-    #    turn, and the newest durable entry. AO's activity flag alone cannot tell a
-    #    working session from one that stopped producing output an hour ago.
-    #    A session of a project that already has a gap is not read: the project is
-    #    not processed this tick, and every read costs time and transient budget.
-    #    A session whose read fails stays in the Foto, with its gap.
-    enriched_sessions: list[SessionSnapshot] = []
-    for session in sessions:
-        if session.is_terminated or session.project_id in _gap_projects(gaps):
-            enriched_sessions.append(session)
-            continue
-        transcript_read = _read_transcript(client, session)
-        if isinstance(transcript_read, AoError):
-            stop = leave_gap(transcript_read, session.project_id, session.id)
-            if stop is not None:
-                return stop
-            enriched_sessions.append(session)
-            continue
-        if transcript_read is None:
-            enriched_sessions.append(session)
-            continue
-        enriched_sessions.append(
-            replace(
-                session,
-                last_turn=transcript_read.last_turn,
-                open_turn=transcript_read.open_turn,
-                progress=transcript_read.progress,
-                failed_turns=transcript_read.failed_turns,
-                completed_turns=transcript_read.completed_turns,
-                progress_readable=transcript_read.progress_readable,
-                progress_covers_turn=transcript_read.progress_covers_turn,
-            )
-        )
-    sessions = enriched_sessions
-
-    # 5. Read the reports AO stored and never handed to the coordinator. Terminated
-    #    sessions stay in: a worker can report and be terminated before the next tick.
-    pending_reports, reports_error = _read_pending_reports(
-        status_payload.get("dataDir"),
-        session_ids=frozenset(s.id for s in sessions),
-    )
-
-    # 6. Read reviews for live non-terminated workers only
-    reviews: list[ReviewSnapshot] = []
-    for session in sessions:
-        if session.role != "worker" or session.is_terminated:
-            continue
-        if session.project_id in _gap_projects(gaps):
-            continue
-        review_payload = client.read(REVIEW_LS_CMD, [session.id], item_scoped=True)
-        if not isinstance(review_payload, AoError):
-            parsed_reviews = _parse_review_list(review_payload, session)
-            if not isinstance(parsed_reviews, str):
-                reviews.extend(parsed_reviews)
-                continue
-            review_payload = client.shape_error(REVIEW_LS_CMD, [session.id], parsed_reviews)
-        stop = leave_gap(review_payload, session.project_id, session.id)
-        if stop is not None:
-            return stop
-
-    # 7. Query open PRs from GitHub for registered projects with a GitHub repo (deduplicated).
-    # Include projects whose orchestrator was recently terminated so F4 can still see open PRs.
-    live_project_ids = {s.project_id for s in sessions if not s.is_terminated}
-    active_worker_project_ids = {
-        s.project_id
-        for s in sessions
-        if s.role == "worker" and not s.is_terminated and s.status != "merged"
-    }
-    latest_term_orch_by_project: dict[str, datetime] = {}
-    for session in sessions:
-        if session.role == "orchestrator" and session.is_terminated:
-            prev_ts = latest_term_orch_by_project.get(session.project_id)
-            if prev_ts is None or session.updated_at > prev_ts:
-                latest_term_orch_by_project[session.project_id] = session.updated_at
-    live_orch_projects = {
-        s.project_id
-        for s in sessions
-        if s.role == "orchestrator" and not s.is_terminated
-    }
-    terminated_orch_timestamps = {
-        pid: term_at
-        for pid, term_at in latest_term_orch_by_project.items()
-        if pid not in live_orch_projects
-    }
-    pr_owners: dict[int, set[str]] = {}
-    for session in sessions:
-        for pr_num in session.pr_numbers:
-            pr_owners.setdefault(pr_num, set()).add(session.project_id)
-    for review in reviews:
-        pr_owners.setdefault(review.pr_number, set()).add(review.project_id)
-
-    repo_groups: dict[str, tuple[str, list[str]]] = {}
+def _repo_groups(projects: list[ProjectInfo]) -> dict[str, tuple[str, list[str]]]:
+    groups: dict[str, tuple[str, list[str]]] = {}
     for project in projects:
-        if project.github_repo:
-            repo_key = project.github_repo.lower()
-            if repo_key not in repo_groups:
-                repo_groups[repo_key] = (project.github_repo, [project.id])
-            else:
-                repo_groups[repo_key][1].append(project.id)
-
-    open_prs: list[PrSnapshot] = []
-    gh_errors: list[str] = []
-    failed_gh_repos: set[str] = set()
-
-    if repo_groups:
-        resolved_gh = gh_bin if gh_bin is not None else resolve_gh_binary()
-        if not resolved_gh:
-            gh_errors.append("gh binary not found")
-            failed_gh_repos.update(repo_groups.keys())
+        if not project.github_repo:
+            continue
+        repo_key = project.github_repo.lower()
+        if repo_key not in groups:
+            groups[repo_key] = (project.github_repo, [project.id])
         else:
-            for repo_key, (repo, project_ids) in repo_groups.items():
-                gh_res = run_guarded(
-                    runner,
-                    [
-                        resolved_gh,
-                        "pr",
-                        "list",
-                        "--repo",
-                        repo,
-                        "--state",
-                        "open",
-                        "--limit",
-                        str(GH_PR_LIST_LIMIT),
-                        "--json",
-                        "number,state,headRefOid,updatedAt,statusCheckRollup",
-                    ],
-                    gh_timeout,
-                    scope="read",
-                )
-                if gh_res.returncode != 0:
-                    gh_errors.append(f"gh pr list failed for {repo}: {cmd_detail(gh_res)}")
-                    failed_gh_repos.add(repo_key)
-                    continue
-                gh_payload, json_err = parse_json(gh_res.stdout)
-                if json_err is not None:
-                    gh_errors.append(f"gh pr list invalid JSON for {repo}: {json_err}")
-                    failed_gh_repos.add(repo_key)
-                    continue
-                if isinstance(gh_payload, list) and len(gh_payload) >= GH_PR_LIST_LIMIT:
-                    # A full page may hide open PRs: reading it as complete would make the
-                    # missing ones look closed. Keep the repo's previous PRs instead (B7).
-                    gh_errors.append(
-                        f"gh pr list returned the limit of {GH_PR_LIST_LIMIT} PRs for {repo}; "
-                        "treated as unread"
-                    )
-                    failed_gh_repos.add(repo_key)
-                    continue
-                parsed_prs = _parse_gh_prs(
-                    gh_payload,
-                    project_ids,
-                    pr_owners=pr_owners,
-                    active_worker_project_ids=active_worker_project_ids,
-                    terminated_orch_timestamps=terminated_orch_timestamps,
-                    live_project_ids=live_project_ids,
-                )
-                if isinstance(parsed_prs, str):
-                    gh_errors.append(f"gh pr list contract error for {repo}: {parsed_prs}")
-                    failed_gh_repos.add(repo_key)
-                    continue
-                open_prs.extend(parsed_prs)
-
-    return FotoOk(
-        foto=Foto(
-            schema_version=SCHEMA_VERSION,
-            machine=machine_name,
-            ao_version=ao_version,
-            captured_at=captured_at,
-            projects=tuple(projects),
-            sessions=tuple(sessions),
-            reviews=tuple(reviews),
-            open_prs=tuple(open_prs),
-            gh_errors=tuple(gh_errors),
-            failed_gh_repos=tuple(sorted(failed_gh_repos)),
-            pending_reports=pending_reports,
-            reports_error=reports_error,
-            gaps=tuple(gaps),
-        )
-    )
+            groups[repo_key][1].append(project.id)
+    return groups
 
 
 def _gap_projects(gaps: list[ReadGap]) -> frozenset[str]:

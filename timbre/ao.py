@@ -1,9 +1,9 @@
-"""One client for Agent Orchestrator's CLI and one table that classifies its failures.
+"""Clients for Agent Orchestrator and GitHub's `gh`, and one table for AO's failures.
 
 Every AO command Timbre runs goes through `AoClient`: run it through the guard,
 classify a failure with `classify`, decode the JSON. Callers name a command by its
 template (`ao project get <project> --json`): the template never carries ids, the
-argv and the rendered command do.
+argv and the rendered command do. `GhClient` is the same shape for `gh pr list`.
 """
 
 from __future__ import annotations
@@ -15,7 +15,14 @@ import json
 import re
 from typing import Any
 
-from timbre.guard import CmdResult, CommandRunner, LockViolationError, run_guarded
+from timbre.guard import (
+    CmdResult,
+    CommandRunner,
+    GH_PR_LIST_LIMIT,
+    LockViolationError,
+    gh_pr_list_argv,
+    run_guarded,
+)
 from timbre.models import CliContractError, DaemonOffline
 
 # The two timeouts the tick uses for AO: sending a notice and reading an object.
@@ -373,4 +380,40 @@ class AoClient:
         if want_object and not isinstance(payload, dict):
             detail = f"{_subcommand(template)} payload is not a JSON object"
             return AoError(AoFault.CONTRACT, template, detail, rendered)
+        return payload
+
+
+class GhClient:
+    """One client for `gh pr list`: run the allowlisted command, decode, or say why not."""
+
+    def __init__(
+        self,
+        runner: CommandRunner | None,
+        gh_bin: str,
+        timeout: float,
+    ) -> None:
+        self.runner = runner
+        self.gh_bin = gh_bin
+        self.timeout = timeout
+
+    def open_prs(self, repo: str) -> Any | str:
+        """The open PRs `gh` answered, or the reason this repo stays unread."""
+        res = run_guarded(
+            self.runner,
+            gh_pr_list_argv(self.gh_bin, repo),
+            self.timeout,
+            scope="read",
+        )
+        if res.returncode != 0:
+            return f"gh pr list failed for {repo}: {cmd_detail(res)}"
+        payload, json_err = parse_json(res.stdout)
+        if json_err is not None:
+            return f"gh pr list invalid JSON for {repo}: {json_err}"
+        if isinstance(payload, list) and len(payload) >= GH_PR_LIST_LIMIT:
+            # A full page may hide open PRs: reading it as complete would make the
+            # missing ones look closed. Keep the repo's previous PRs instead (B7).
+            return (
+                f"gh pr list returned the limit of {GH_PR_LIST_LIMIT} PRs for {repo}; "
+                "treated as unread"
+            )
         return payload
