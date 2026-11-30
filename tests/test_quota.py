@@ -666,5 +666,100 @@ class TestAckNotice(unittest.TestCase):
         self.assertTrue(acked.get(STEP_PID).notice_pending)
 
 
+class TestTheQuotaWaitRoundTrip(unittest.TestCase):
+    def _wait(self) -> QuotaWait:
+        return QuotaWait(
+            since=datetime(2026, 11, 24, 10, 0, tzinfo=timezone.utc),
+            source_session_id="sess-1",
+            source_turn_id="turn-1",
+            resume_at=datetime(2026, 11, 24, 11, 0, tzinfo=timezone.utc),
+            next_check=datetime(2026, 11, 24, 11, 0, tzinfo=timezone.utc),
+            seen_turn_ids=["turn-1", "turn-2"],
+            probe_seq=3,
+            resume_source=(
+                datetime(2026, 11, 24, 10, 4, 30, tzinfo=timezone.utc),
+                "turn-hour",
+            ),
+            notice_pending=True,
+            kind=ProviderStopKind.BALANCE,
+            provider="DeepSeek",
+            default_provider="OpenCode",
+        )
+
+    def test_a_full_wait_returns_identical(self) -> None:
+        wait = self._wait()
+
+        payload = wait.to_dict()
+
+        self.assertEqual(
+            list(payload),
+            [
+                "since",
+                "source_session_id",
+                "source_turn_id",
+                "resume_at",
+                "next_check",
+                "seen_turn_ids",
+                "probe_seq",
+                "resume_source",
+                "notice_pending",
+                "kind",
+                "provider",
+                "default_provider",
+            ],
+        )
+        self.assertEqual(QuotaWait.from_dict(payload), wait)
+        self.assertEqual(QuotaWait.from_dict(payload).to_dict(), payload)
+
+    def test_a_legacy_wait_with_an_hour_reads_as_quota_with_time(self) -> None:
+        payload = {
+            "since": "2026-11-24T10:00:00Z",
+            "source_session_id": "sess-1",
+            "source_turn_id": "turn-1",
+            "resume_at": "2026-11-24T11:00:00Z",
+            "next_check": "2026-11-24T11:00:00Z",
+        }
+
+        wait = QuotaWait.from_dict(payload)
+
+        self.assertEqual(wait.kind, ProviderStopKind.QUOTA_WITH_TIME)
+        self.assertEqual(wait.seen_turn_ids, ["turn-1"])
+        self.assertFalse(wait.notice_pending)
+
+    def test_a_legacy_wait_without_an_hour_reads_as_unknown(self) -> None:
+        payload = {
+            "since": "2026-11-24T10:00:00Z",
+            "source_session_id": "sess-1",
+            "source_turn_id": "turn-1",
+            "next_check": "2026-11-24T10:15:00Z",
+        }
+
+        wait = QuotaWait.from_dict(payload)
+
+        self.assertEqual(wait.kind, ProviderStopKind.UNKNOWN)
+        self.assertIsNone(wait.resume_at)
+
+    def test_a_wait_without_its_dates_is_unreadable(self) -> None:
+        self.assertIsNone(QuotaWait.from_dict({"source_turn_id": "turn-1"}))
+        self.assertIsNone(
+            QuotaWait.from_dict(
+                {"since": "no-es-fecha", "next_check": "2026-11-24T10:15:00Z"}
+            )
+        )
+
+    def test_a_bad_resume_source_degrades_to_none_and_keeps_the_wait(self) -> None:
+        payload = {
+            "since": "2026-11-24T10:00:00Z",
+            "source_turn_id": "turn-1",
+            "next_check": "2026-11-24T10:15:00Z",
+            "resume_source": ["no-es-fecha", "turn-hour"],
+        }
+
+        wait = QuotaWait.from_dict(payload)
+
+        self.assertIsNotNone(wait)
+        self.assertIsNone(wait.resume_source)
+
+
 if __name__ == "__main__":
     unittest.main()

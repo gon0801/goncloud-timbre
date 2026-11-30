@@ -601,7 +601,6 @@ def _advance_wait(
     # A later failure that knows less never downgrades the wait: a retry without an
     # hour is expected, and it must not reschedule the cadence.
     kind_changed = stop is not None and supersedes(stop.kind, wait.kind)
-    adopted_hour = False
     if kind_changed:
         # The blocker changed under the same wait. Only money wakes David again: a
         # quota hour that moved is not news he can act on.
@@ -621,7 +620,7 @@ def _advance_wait(
                 {"project_id": pid, "kind": stop.kind.value, "provider": stop.provider},
             )
         )
-    if (
+    adopted_hour = (
         stop is not None
         and stop.kind is ProviderStopKind.QUOTA_WITH_TIME
         and stop.resume_at is not None
@@ -631,8 +630,8 @@ def _advance_wait(
             or resume_source > wait.resume_source
             or (resume_source == wait.resume_source and stop.resume_at != wait.resume_at)
         )
-    ):
-        adopted_hour = True
+    )
+    if adopted_hour:
         wait.resume_source = resume_source
         wait.resume_at = stop.resume_at
         if stop.resume_at >= now or wait.probe_seq == 0:

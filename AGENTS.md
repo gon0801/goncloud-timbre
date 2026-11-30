@@ -11,7 +11,7 @@ python -m timbre tick --state-dir <dir> --dry-run --json       # one tick, no se
 python -m timbre detect --foto <foto.json> --prev-foto <prev.json> --json
 python -m timbre rules check <project-id> --json
 python -m timbre rules sync <project-id> --dry-run --json
-python3 tools/replay_diff.py --base <sha> --seeds 500           # base vs working tree, tick by tick; <sha> = the commit the change starts from (0ff120c for the rest of wave 1), never c46fabe
+python3 tools/replay_diff.py --base <sha> --seeds 500 --state-bytes  # base vs working tree, tick by tick, state.json included; <sha> = the commit the change starts from (0ff120c for the rest of wave 1), never c46fabe
 python3 tools/dup_sends.py <state_dir>/events.jsonl --since <ts> # a fact delivered twice
 python3 -I tools/redact_state.py <state_dir> <out_dir> machine-<name>
 ```
@@ -112,7 +112,7 @@ once the mistake cannot happen.
 | A project escalates at most once per tick; the notices left behind wait like any silenced fact | the silence check at the top of the notice loop in `execute` (`timbre/delivery.py`); `tests/test_timbre_dispatch.py::TestDispatchFlows::test_one_escalation_per_project_per_tick` |
 | `run_tick` fits on a screen: one short sequence of named steps | `run_tick` and `TickEnv` in `timbre/tick.py`; `tests/test_architecture.py::TestRunTickFitsOnAScreen` |
 | `dry_run` is decided in one place: `TickEnv` picks the outlet and the lock, everyone else asks the outlet | `TickConfig` and `TickEnv` in `timbre/tick.py`; `tests/test_architecture.py::TestDryRunIsDecidedInOnePlace` |
-| The send capability is declared once, and only the outlet and the rules sync use it | `AoClient.send` in `timbre/ao.py`, `RealOutlet` in `timbre/delivery.py`; `tests/test_architecture.py::TestOnlyTheOutletSends` |
+| The send capability is declared once, and only the outlet and the rules sync use it | `AoClient.send` in `timbre/ao.py`, `RealOutlet` in `timbre/outlets.py`; `tests/test_architecture.py::TestOnlyTheOutletSends` |
 | `timbre detect --state-dir` shows the same plan a dry-run tick would deliver, without writing | `decide` in `timbre/decide.py`, `_emit_plan` in `timbre/cli.py` over the same `TickEnv` (la fase temprana y una lectura que para el tick incluidas); `tests/test_cli.py::TestDetectReproducesTheDryRunTick` (mismas acciones, claves y cids, con la cuota, `TestDetectReproducesTheQuotaNotice`, el coordinador ocupado, `TestDetectReproducesABusyCoordinator`, la escalada, `TestDetectReproducesAnEscalation`, el contrato roto, `TestDetectReproducesAContractStop`, y la fase temprana y AO caído, `TestDetectReproducesTheEarlyPhase`) |
 | The preview of a stored state writes nothing: no state, no repository cache, and no AO read for a saved Foto | `TickEnv.read` and `TickEnv.load` in `timbre/tick.py`, `_emit_plan` in `timbre/cli.py`; `tests/test_cli.py::TestDetectReproducesTheDryRunTick::test_the_preview_never_writes_the_repository_cache`, `tests/test_cli.py::TestDetectReproducesTheDryRunTick::test_a_stored_foto_never_reads_ao` |
 | A new provider wait and the attention reset it starts land as one write, so a tick cut before that phase resets on restart and never silences on a stale count | `quota` in `timbre/delivery.py`; `tests/test_quota_notices.py::TestTheQuotaResetLandsWithItsBook` |

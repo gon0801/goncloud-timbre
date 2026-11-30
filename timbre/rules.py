@@ -236,16 +236,8 @@ def check_project_rules(
         return fetched
 
     _client, current_orch, current_agent = fetched
-    expected_orch = merge_managed_block(
-        current_orch,
-        bundle.orchestrator_rules,
-        replace_all=replace_all,
-    )
-    expected_agent = merge_managed_block(
-        current_agent,
-        bundle.agent_rules,
-        replace_all=replace_all,
-    )
+    expected_orch = merge_managed_block(current_orch, bundle.orchestrator_rules, replace_all=replace_all)
+    expected_agent = merge_managed_block(current_agent, bundle.agent_rules, replace_all=replace_all)
 
     orch_in_sync = _normalize_newlines(current_orch).strip() == expected_orch.strip()
     agent_in_sync = _normalize_newlines(current_agent).strip() == expected_agent.strip()
@@ -383,16 +375,8 @@ def sync_project_rules(
         return fetched
 
     client, current_orch, current_agent = fetched
-    expected_orch = merge_managed_block(
-        current_orch,
-        bundle.orchestrator_rules,
-        replace_all=replace_all,
-    )
-    expected_agent = merge_managed_block(
-        current_agent,
-        bundle.agent_rules,
-        replace_all=replace_all,
-    )
+    expected_orch = merge_managed_block(current_orch, bundle.orchestrator_rules, replace_all=replace_all)
+    expected_agent = merge_managed_block(current_agent, bundle.agent_rules, replace_all=replace_all)
 
     orch_needed = _normalize_newlines(current_orch).strip() != expected_orch.strip()
     agent_needed = _normalize_newlines(current_agent).strip() != expected_agent.strip()

@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import errno
+import hashlib
 import json
 import ntpath
 import os
@@ -117,6 +118,30 @@ def append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
     with path.open("a", encoding="utf-8") as fh:
         fh.write(line)
         fh.flush()
+
+
+def file_fingerprint(path: Path, *, stat_fallback: bool = False) -> str:
+    """A stable identity for a state file: its path and the hash of its bytes.
+
+    Without `stat_fallback`, a file that cannot be read is just "unreadable". The
+    tick asks for the fallback, so a file it cannot hash still gets a distinct
+    identity from its modification time and size before giving up.
+    """
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return f"{resolved}:sha256:{digest}"
+    except OSError:
+        if not stat_fallback:
+            return "unreadable"
+        try:
+            stat = path.stat()
+            return f"{resolved}:stat:{stat.st_mtime_ns}:{stat.st_size}"
+        except OSError:
+            return f"{resolved}:unreadable"
 
 
 class OsLock:

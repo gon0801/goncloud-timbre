@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from timbre import keys
-from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger
+from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger, Mark
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
@@ -239,6 +239,91 @@ class TestTheWholeStateRoundTrip(unittest.TestCase):
         self.assertEqual(ledger.baseline, Baseline())
         self.assertEqual(ledger.f1_anchors, {})
         self.assertIn("f9:proj-1:worker-1", ledger.marks)
+
+
+class TestTheMarkRoundTrip(unittest.TestCase):
+    def _mark(self) -> Mark:
+        return Mark(
+            status="sent",
+            updated_at=T0,
+            target="david",
+            kind="quota_wait",
+            client_message_id="cid-1",
+            orch_id="orch-1",
+            covered=("k1", "k2"),
+            spoken_for=("f1:proj-1:w-1:2026-11-29T11:50:00Z",),
+            recover_failures=2,
+            sticky=True,
+            anchor=F1Anchor(
+                project_id="proj-1",
+                idle_at="2026-11-29T11:50:00Z",
+                orch_last_at="2026-11-29T11:50:00Z",
+                orch_id="orch-1",
+                sent_at=T0,
+                wake_turn_id="turn-1",
+            ),
+            extra={"nota": "campo que v2 no conoce"},
+        )
+
+    def test_a_full_mark_returns_identical_and_keeps_unknown_fields(self) -> None:
+        mark = self._mark()
+
+        payload = mark.to_dict()
+
+        self.assertEqual(
+            list(payload),
+            [
+                "status",
+                "updated_at",
+                "target",
+                "kind",
+                "client_message_id",
+                "orch_id",
+                "covered",
+                "spoken_for",
+                "recover_failures",
+                "sticky",
+                "anchor",
+                "nota",
+            ],
+        )
+        self.assertEqual(payload["nota"], "campo que v2 no conoce")
+        self.assertEqual(Mark.from_dict(payload), mark)
+        self.assertEqual(Mark.from_dict(payload).to_dict(), payload)
+
+    def test_an_empty_mark_writes_no_option(self) -> None:
+        self.assertEqual(Mark().to_dict(), {})
+
+    def test_a_field_of_the_wrong_type_degrades_alone(self) -> None:
+        payload = {
+            "status": 5,
+            "updated_at": "no-es-fecha",
+            "target": 3,
+            "kind": [],
+            "client_message_id": {},
+            "orch_id": 9,
+            "covered": "no-es-lista",
+            "spoken_for": [1, "f1:proj-1:w-1:2026-11-29T11:50:00Z"],
+            "recover_failures": True,
+            "sticky": "yes",
+            "anchor": "no-es-objeto",
+            "nota": "se conserva",
+        }
+
+        mark = Mark.from_dict(payload)
+
+        self.assertIsNone(mark.status)
+        self.assertIsNone(mark.updated_at)
+        self.assertIsNone(mark.target)
+        self.assertIsNone(mark.kind)
+        self.assertIsNone(mark.client_message_id)
+        self.assertIsNone(mark.orch_id)
+        self.assertEqual(mark.covered, ())
+        self.assertEqual(mark.spoken_for, ("f1:proj-1:w-1:2026-11-29T11:50:00Z",))
+        self.assertEqual(mark.recover_failures, 0)
+        self.assertFalse(mark.sticky)
+        self.assertIsNone(mark.anchor)
+        self.assertEqual(mark.extra, {"nota": "se conserva"})
 
 
 if __name__ == "__main__":

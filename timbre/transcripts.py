@@ -174,6 +174,70 @@ class ParsedTurns:
     completed: tuple[TurnSnapshot, ...] = ()
 
 
+def _unknown_turn_position(item: Mapping[str, Any]) -> datetime | None:
+    """The moment an unreadable-state turn claims, or None when it cannot be placed."""
+    raw = item.get("requestedAt") or item.get("startedAt")
+    if isinstance(raw, str) and raw:
+        try:
+            return parse_utc_timestamp(raw)
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_turn(item: Mapping[str, Any], turn_id: str, state: str) -> TurnSnapshot | str | None:
+    """One readable turn, or the reason a finished one cannot be read.
+
+    An in-flight turn with no usable date cannot place itself on the timeline, so it
+    is skipped instead of aborting the tick; a finished one is a contract error.
+    """
+    if state in _RUNNING_TURN_STATES:
+        # A running turn is timed from when it started, not when it was asked for:
+        # the real successor was requested at 00:49:25Z and started at 01:03:06Z,
+        # and using the request time hides 14 minutes of silence.
+        started_raw = item.get("startedAt") or item.get("requestedAt")
+    else:
+        started_raw = item.get("requestedAt") or item.get("startedAt")
+    if not isinstance(started_raw, str) or not started_raw:
+        return "finished turn missing 'requestedAt'" if state in _FINISHED_TURN_STATES else None
+    try:
+        started_at = parse_utc_timestamp(started_raw)
+    except ValueError as exc:
+        return f"turn invalid 'requestedAt': {exc}" if state in _FINISHED_TURN_STATES else None
+    completed_at: datetime | None = None
+    completed_raw = item.get("completedAt")
+    if isinstance(completed_raw, str) and completed_raw:
+        try:
+            completed_at = parse_utc_timestamp(completed_raw)
+        except ValueError as exc:
+            if state in _FINISHED_TURN_STATES:
+                return f"turn invalid 'completedAt': {exc}"
+    raw_error = item.get("errorMessage")
+    if raw_error is not None and not isinstance(raw_error, str):
+        return "turn 'errorMessage' must be a string or null"
+    return TurnSnapshot(
+        id=turn_id,
+        state=state,  # type: ignore[arg-type]
+        started_at=started_at,
+        completed_at=completed_at,
+        error=raw_error or None,
+    )
+
+
+def _newest_orderable(
+    turns: list[TurnSnapshot],
+    unknown_positions: list[datetime],
+    unorderable_unknown: bool,
+) -> TurnSnapshot | None:
+    """The newest turn, unless an unreadable-state turn could be newer still."""
+    if not turns or unorderable_unknown:
+        return None
+    newest = max(turns, key=lambda turn: (turn.started_at, turn.id))
+    if unknown_positions and max(unknown_positions) >= newest.started_at:
+        return None
+    return newest
+
+
 def _parse_turns(payload: Any) -> ParsedTurns | str:
     """Pick the newest finished and running turns, and retain all failures and completions."""
     if not isinstance(payload, dict):
@@ -199,77 +263,21 @@ def _parse_turns(payload: Any) -> ParsedTurns | str:
             return "turn item missing string 'id'"
         state = item.get("state")
         if not isinstance(state, str) or state not in VALID_TURN_STATES:
-            unknown_raw = item.get("requestedAt") or item.get("startedAt")
-            if isinstance(unknown_raw, str) and unknown_raw:
-                try:
-                    unknown_positions.append(parse_utc_timestamp(unknown_raw))
-                except ValueError:
-                    unorderable_unknown = True
-            else:
+            position = _unknown_turn_position(item)
+            if position is None:
                 unorderable_unknown = True
+            else:
+                unknown_positions.append(position)
             continue
-        if state in _RUNNING_TURN_STATES:
-            # A running turn is timed from when it started, not when it was asked
-            # for: the real successor was requested at 00:49:25Z and started at
-            # 01:03:06Z, and using the request time hides 14 minutes of silence.
-            started_raw = item.get("startedAt") or item.get("requestedAt")
-        else:
-            started_raw = item.get("requestedAt") or item.get("startedAt")
-        if not isinstance(started_raw, str) or not started_raw:
-            if state in _FINISHED_TURN_STATES:
-                return "finished turn missing 'requestedAt'"
-            # An undated in-flight turn cannot place itself on the timeline. Skip it
-            # rather than abort the tick: one bad turn must not stop the whole cycle.
+        snapshot = _parse_turn(item, turn_id, state)
+        if isinstance(snapshot, str):
+            return snapshot
+        if snapshot is None:
             continue
-        try:
-            started_at = parse_utc_timestamp(started_raw)
-        except ValueError as exc:
-            if state in _FINISHED_TURN_STATES:
-                return f"turn invalid 'requestedAt': {exc}"
-            # Same for an in-flight turn with a date we cannot read: the tick keeps
-            # running for every other project.
-            continue
-        completed_at: datetime | None = None
-        completed_raw = item.get("completedAt")
-        if isinstance(completed_raw, str) and completed_raw:
-            try:
-                completed_at = parse_utc_timestamp(completed_raw)
-            except ValueError as exc:
-                if state in _FINISHED_TURN_STATES:
-                    return f"turn invalid 'completedAt': {exc}"
-                completed_at = None
-        raw_error = item.get("errorMessage")
-        if raw_error is not None and not isinstance(raw_error, str):
-            return "turn 'errorMessage' must be a string or null"
-        snapshot = TurnSnapshot(
-            id=turn_id,
-            state=state,  # type: ignore[arg-type]
-            started_at=started_at,
-            completed_at=completed_at,
-            error=raw_error or None,
-        )
         if state in _FINISHED_TURN_STATES:
             finished.append(snapshot)
         elif state in _RUNNING_TURN_STATES:
             running.append(snapshot)
-
-    newest_finished: TurnSnapshot | None = None
-    if finished:
-        if unorderable_unknown:
-            newest_finished = None
-        else:
-            newest_finished = max(finished, key=lambda turn: (turn.started_at, turn.id))
-            if unknown_positions and max(unknown_positions) >= newest_finished.started_at:
-                newest_finished = None
-
-    newest_running: TurnSnapshot | None = None
-    if running:
-        if unorderable_unknown:
-            newest_running = None
-        else:
-            newest_running = max(running, key=lambda turn: (turn.started_at, turn.id))
-            if unknown_positions and max(unknown_positions) >= newest_running.started_at:
-                newest_running = None
 
     failed = tuple(
         sorted(
@@ -279,8 +287,8 @@ def _parse_turns(payload: Any) -> ParsedTurns | str:
         )
     )
     return ParsedTurns(
-        last_finished=newest_finished,
-        running=newest_running,
+        last_finished=_newest_orderable(finished, unknown_positions, unorderable_unknown),
+        running=_newest_orderable(running, unknown_positions, unorderable_unknown),
         failed=failed,
         completed=tuple(turn for turn in finished if turn.state == "completed"),
     )

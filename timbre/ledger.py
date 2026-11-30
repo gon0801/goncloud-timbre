@@ -13,7 +13,7 @@ fingerprint. A version this code does not know is still a `state_error`.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container, Mapping
+from collections.abc import Container, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
@@ -37,6 +37,7 @@ from timbre.quota import QuotaBook, QuotaWait
 from timbre.store import (
     StateCorruptionError,
     atomic_write_json,
+    file_fingerprint,
 )
 
 STATE_VERSION = 2
@@ -138,21 +139,6 @@ class RetryBatch:
     """One phase of the queue, in queue order: what to send, discard and leave."""
 
     decisions: tuple[RetryDecision, ...]
-
-    @property
-    def send(self) -> tuple[QueuedAlert, ...]:
-        return tuple(d.alert for d in self.decisions if d.action is RetryAction.SEND)
-
-    @property
-    def dropped(self) -> tuple[tuple[QueuedAlert, str], ...]:
-        return tuple(
-            (d.alert, d.reason) for d in self.decisions
-            if d.action is RetryAction.DROP and d.reason is not None
-        )
-
-    @property
-    def waiting(self) -> tuple[QueuedAlert, ...]:
-        return tuple(d.alert for d in self.decisions if d.action is RetryAction.WAIT)
 
 
 class AlertQueue:
@@ -319,7 +305,6 @@ class Ledger:
     # Bookkeeping for the one warning a version 1 file earns, never persisted.
     remigrated_v1: bool = False
     remigrated_fingerprint: str | None = None
-    event_sink: Callable[[dict[str, Any]], None] | None = None
 
     # -- load / save -----------------------------------------------------------------
 
@@ -345,7 +330,7 @@ class Ledger:
             # would resend everything still in force. The warning is decided before
             # the first write turns it into version 2, so its evidence is not lost.
             ledger.remigrated_v1 = True
-            ledger.remigrated_fingerprint = _file_fingerprint(path)
+            ledger.remigrated_fingerprint = file_fingerprint(path)
         return ledger
 
     @classmethod
@@ -448,10 +433,6 @@ class Ledger:
         atomic_write_json(path, self.to_dict())
         self.source_version = STATE_VERSION
 
-    def _emit(self, event: dict[str, Any]) -> None:
-        if self.event_sink is not None:
-            self.event_sink(event)
-
     # -- anchors ---------------------------------------------------------------------
 
     def absorb_anchors(self, keys_: tuple[str, ...], *, at: datetime) -> None:
@@ -522,16 +503,3 @@ class Ledger:
             # The sticky mark is the only memory; keep the one writer of that flag.
             self.mark_nonstandard_notified(key, at)
 
-
-def _file_fingerprint(path: Path) -> str:
-    import hashlib
-
-    try:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return "unreadable"
-    try:
-        resolved = str(path.resolve())
-    except OSError:
-        resolved = str(path)
-    return f"{resolved}:sha256:{digest}"
