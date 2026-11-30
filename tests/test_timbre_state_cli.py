@@ -506,12 +506,12 @@ class TestStateAndCli(unittest.TestCase):
             self.assertEqual(strict_parsed["orchestrator_rules"], "Regla: 🚀 ✅ verificar PR")
 
     def test_david_telegram_alerts_use_plain_spanish_and_friendly_machine_names(self) -> None:
-        from timbre.decide import _format_david_hecho_message, _friendly_machine_name
         from timbre.models import Hecho
+        from timbre.texts import david_hecho_message, friendly_machine_name
 
-        self.assertEqual(_friendly_machine_name("Mac.lan"), "MacBook Pro")
-        self.assertEqual(_friendly_machine_name("Gons-Mac-Mini-2.local"), "Mac Mini")
-        self.assertEqual(_friendly_machine_name("Gon-PC"), "Gon-PC")
+        self.assertEqual(friendly_machine_name("Mac.lan"), "MacBook Pro")
+        self.assertEqual(friendly_machine_name("Gons-Mac-Mini-2.local"), "Mac Mini")
+        self.assertEqual(friendly_machine_name("Gon-PC"), "Gon-PC")
 
         f4 = Hecho(
             kind="F4_orch_terminated",
@@ -522,7 +522,7 @@ class TestStateAndCli(unittest.TestCase):
             detected_at=_utc(2026, 11, 22, 10, 0, 0),
             summary="orchestrator orch-1 terminated with pending work in goncloud-orbit",
         )
-        msg_f4 = _format_david_hecho_message(f4, "Mac.lan")
+        msg_f4 = david_hecho_message(f4, "Mac.lan")
         self.assertIn("MacBook Pro", msg_f4)
         self.assertIn("Se cerró el coordinador", msg_f4)
         self.assertNotIn("F4_orch_terminated", msg_f4)
@@ -536,7 +536,7 @@ class TestStateAndCli(unittest.TestCase):
             detected_at=_utc(2026, 11, 22, 10, 0, 0),
             summary="project orbit-temporada-01 stalled for 7200s with pending work",
         )
-        msg_f5 = _format_david_hecho_message(f5, "Gons-Mac-Mini-2.local")
+        msg_f5 = david_hecho_message(f5, "Gons-Mac-Mini-2.local")
         self.assertIn("Mac Mini", msg_f5)
         self.assertIn("más de 2 horas sin avance", msg_f5)
         self.assertNotIn("F5_stalled_2h", msg_f5)

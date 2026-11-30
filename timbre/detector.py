@@ -22,62 +22,20 @@ from timbre.models import (
     ReviewSnapshot,
     SessionSnapshot,
     TurnSnapshot,
-    fit_body,
-    format_utc_timestamp,
 )
 from timbre.quota import is_quota_error
-
-_F1_ACTION = (
-    "Lee el último reporte: ao session get {session} --transcript 20. "
-    "Si dejó un lote en segundo plano, pídele vigilarlo dentro del turno y "
-    "reportar al acabar (no esperes sin turno). "
-    "Si llegan reportes viejos, compáralos con el estado actual."
+from timbre.texts import (
+    f1_summary,
+    f2a_summary,
+    f2b_summary,
+    f3a_summary,
+    f3b_summary,
+    f5_summary,
+    f6_summary,
+    f7_summary,
+    f8_summary,
+    f9_summary,
 )
-
-_F6_ACTION = (
-    "Lee el estado real: ao session get {session} --transcript 60. "
-    "Si ya terminó, sigue el plan; si no, reanúdalo con ao send "
-    "o reinícialo con ao spawn, sin cambiar de modelo."
-)
-
-_F7_ACTION = (
-    "Revisa qué alcanzó a hacer: ao session get {session} --transcript 20. "
-    "Si el trabajo quedó a medias, reanúdalo con ao send o reinícialo sin cambiar de modelo."
-)
-
-_F8_ACTION = (
-    "Lee el último reporte: ao session get {session} --transcript 20. "
-    "Compáralo con el estado actual y sigue el plan desde ahí."
-)
-
-_REVIEW_ACTION = "Lanza otra con ao review trigger {worker} --rerun o con otro revisor."
-
-# F2a carries `passing` or `none`, F2b `passing` or `failing`, F3a `cancelled` or
-# `failed`, F3b `running` or `pending`: the detector never emits any other.
-# Without CI the global rules allow the merge once the real test output is in the PR.
-_APPROVED = {
-    "passing": (
-        "PR #{pr} aprobado sobre {short} con CI en verde. "
-        "Intégralo con gh pr merge {pr} --merge --match-head-commit {sha}."
-    ),
-    "none": (
-        "PR #{pr} aprobado sobre {short} y no tiene CI. Pega en el PR la salida real de las "
-        "pruebas e intégralo con gh pr merge {pr} --merge --match-head-commit {sha}."
-    ),
-}
-# Each phrase is as long as the English one it replaced: an F2b shares its notice
-# with the worker's F1, and the length decides where that notice splits and so the
-# client_message_id it goes out under.
-_CI_DONE = {"passing": "con éxito", "failing": "con fallo"}
-_REVIEW_ENDED = {"cancelled": "se canceló", "failed": "falló"}
-_REVIEW_WAITING = {"running": "en curso", "pending": "pendiente"}
-
-_F9_ACTION = (
-    "Trabajador nuevo; lee su encargo: ao session get {session} --transcript 40. "
-    "Si lo lanzaste tú y ya cumple la Compuerta de plan, no hagas nada; si no, "
-    "adóptalo y aplícale la Compuerta de plan antes de que siga programando."
-)
-
 
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
 # silence. These are the strings AO 0.15.x writes into the turn's errorMessage.
@@ -124,56 +82,6 @@ def _stall_reference(session: SessionSnapshot) -> tuple[datetime, str] | None:
     if not references:
         return None
     return max(references, key=lambda item: item[0])
-
-
-def _hung_summary(
-    project_id: str,
-    session_id: str,
-    stalled_seconds: int,
-    since: datetime,
-    since_label: str,
-    step: str,
-    action: str,
-    *,
-    unknown_progress: bool = False,
-) -> str:
-    """Build the F6 notice so the action survives the message cap undamaged.
-
-    The glimpsed last step is the only variable part: it shrinks to whatever the
-    rest of the notice leaves, so no listener ever receives a cut-off action.
-    """
-    silence = "sin salida visible" if unknown_progress else "sin avance"
-    head = (
-        f"{session_id} lleva {stalled_seconds}s {silence} "
-        f"({since_label} {format_utc_timestamp(since)}; último paso: "
-    )
-    return fit_body(
-        "F6_worker_hung",
-        project_id,
-        head,
-        " ".join(step.split()),
-        f"). {action}",
-        min_room=12,
-        fallback="sin detalle",
-    )
-
-
-def _report_summary(
-    project_id: str,
-    session_id: str,
-    reports: tuple[PendingReport, ...],
-) -> str:
-    """Build the F8 notice, keeping the action whole under the message cap."""
-    newest = max(reports, key=lambda report: (report.created_at, report.id))
-    when = format_utc_timestamp(newest.created_at.replace(microsecond=0))
-    if len(reports) == 1:
-        head = f"{session_id} dejó un reporte sin entregar ({when}). "
-    else:
-        head = (
-            f"{session_id} dejó {len(reports)} reportes sin entregar "
-            f"(el último {when}). "
-        )
-    return fit_body("F8_worker_report", project_id, "", head, _F8_ACTION.format(session=session_id))
 
 
 def _coordinator_seen_at(orch: SessionSnapshot) -> datetime:
@@ -402,8 +310,7 @@ def _f7(p: _Project, session: SessionSnapshot, cut: TurnSnapshot, cut_at: dateti
         "F7_turn_cut",
         p,
         keys.f7(p.id, session.id, cut.id),
-        f"AO cortó el turno de {session.id} por falta de respuesta "
-        f"(falló {format_utc_timestamp(cut_at)}). " + _F7_ACTION.format(session=session.id),
+        f7_summary(session.id, cut_at),
         session_id=session.id,
         event_at=cut_at,
     )
@@ -425,7 +332,7 @@ def _f6(
     stalled_seconds = int((p.captured_at - since).total_seconds())
     if stalled_seconds < t.config.worker_stall_seconds:
         return None
-    step = "ninguna salida desde que empezó el turno"
+    step: str | None = None
     unknown_progress = False
     if session.progress is not None and session.progress.last_entry_at >= since:
         step = session.progress.last_step
@@ -433,19 +340,17 @@ def _f6(
         # The window started after the turn did, so silence here is ours,
         # not proof about the worker.
         unknown_progress = True
-        step = "no puedo saber si avanza"
     return _fact(
         "F6_worker_hung",
         p,
         keys.f6(p.id, session.id, since),
-        _hung_summary(
+        f6_summary(
             p.id,
             session.id,
             stalled_seconds,
             since,
-            "última entrada" if since_label == "entrada" else "empezó el turno",
-            step,
-            _F6_ACTION.format(session=session.id),
+            from_transcript=since_label == "entrada",
+            step=step,
             unknown_progress=unknown_progress,
         ),
         session_id=session.id,
@@ -497,7 +402,7 @@ def _f1(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
                 "F1_worker_idle",
                 p,
                 keys.f1(p.id, session.id, session.last_activity_at),
-                f"{int(idle_seconds)}s sin actividad. " + _F1_ACTION.format(session=session.id),
+                f1_summary(session.id, idle_seconds),
                 session_id=session.id,
             )
         )
@@ -530,7 +435,7 @@ def _f8(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
                 "F8_worker_report",
                 p,
                 keys.f8(p.id, session.id, newest.id),
-                _report_summary(p.id, session.id, unseen),
+                f8_summary(p.id, session.id, unseen),
                 session_id=session.id,
                 event_at=newest.created_at,
             )
@@ -552,7 +457,7 @@ def _f9(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
             "F9_worker_new",
             p,
             keys.f9(p.id, session.id),
-            _F9_ACTION.format(session=session.id),
+            f9_summary(session.id),
             session_id=session.id,
         )
         for session in p.sessions
@@ -573,7 +478,7 @@ def _review_fact(p: _Project, t: _Tick, review: ReviewSnapshot, pr: PrSnapshot) 
             "F2_pr_approved",
             p,
             keys.f2a(p.id, pr.number, pr.head_sha),
-            _APPROVED[pr.ci_state].format(pr=pr.number, short=pr.head_sha[:8], sha=pr.head_sha),
+            f2a_summary(pr.number, pr.head_sha, pr.ci_state),
             pr_number=pr.number,
         )
     if review.status in ("cancelled", "failed"):
@@ -581,8 +486,7 @@ def _review_fact(p: _Project, t: _Tick, review: ReviewSnapshot, pr: PrSnapshot) 
             "F3_review_cancelled",
             p,
             keys.f3a(p.id, pr.number, review.run_id),
-            f"La revisión {review.run_id} del PR #{pr.number} {_REVIEW_ENDED[review.status]}. "
-            + _REVIEW_ACTION.format(worker=review.session_id),
+            f3a_summary(review.run_id, pr.number, review.status, review.session_id),
             pr_number=pr.number,
         )
     if review.status not in ("running", "pending"):
@@ -594,9 +498,13 @@ def _review_fact(p: _Project, t: _Tick, review: ReviewSnapshot, pr: PrSnapshot) 
         "F3_review_stalled",
         p,
         keys.f3b(p.id, pr.number, review.run_id),
-        f"La revisión {review.run_id} del PR #{pr.number} lleva {int(stalled_seconds)}s "
-        f"{_REVIEW_WAITING[review.status]} sin veredicto. "
-        + _REVIEW_ACTION.format(worker=review.session_id),
+        f3b_summary(
+            review.run_id,
+            pr.number,
+            int(stalled_seconds),
+            review.status,
+            review.session_id,
+        ),
         pr_number=pr.number,
     )
 
@@ -641,7 +549,7 @@ def _f2b(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
                 "F2_ci_done",
                 p,
                 keys.f2b(p.id, num, pr.head_sha, pr.ci_state),
-                f"PR #{num} en {pr.head_sha[:8]}: CI terminó {_CI_DONE[pr.ci_state]}",
+                f2b_summary(num, pr.head_sha, pr.ci_state),
                 session_id=owners[0].id if len(owners) == 1 else None,
                 pr_number=num,
             )
@@ -673,8 +581,7 @@ def _f5(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
             "F5_stalled_2h",
             p,
             keys.f5(p.id, last_move, bucket, to_orch=True),
-            "2 h sin avance: revisa trabajadores y sigue el plan "
-            f"(sin movimiento desde {format_utc_timestamp(last_move)})",
+            f5_summary(last_move),
             target="orchestrator",
         ),
     ]

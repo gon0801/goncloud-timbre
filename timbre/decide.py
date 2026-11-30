@@ -43,6 +43,14 @@ from timbre.models import (
     parse_utc_timestamp,
 )
 from timbre.quota import QuotaStep, is_quota_error, step as quota_step
+from timbre.texts import (
+    david_hecho_message,
+    friendly_machine_name,
+    gap_contract_text,
+    nonstandard_alert,
+    remigrated_text,
+    unreadable_text,
+)
 
 if TYPE_CHECKING:  # no runtime import: the tick owns the config and imports this module
     from timbre.tick import TickConfig
@@ -381,112 +389,8 @@ def plan_notices(
     return tuple(planned)
 
 
-# -- the texts David reads ----------------------------------------------------------
-
 # Re-exported for whoever imports it from here; the key lives in `timbre.keys`.
 fact_client_message_id = timbre_keys.client_message_id
-
-_FRIENDLY_MACHINES: dict[str, str] = {
-    "mac.lan": "MacBook Pro",
-    "gons-mac-mini-2.local": "Mac Mini",
-    "gons-mac-mini.local": "Mac Mini",
-    "gons-mac-mini-2": "Mac Mini",
-    "gon-pc": "Gon-PC",
-}
-
-_GAP_REASONS: dict[str, str] = {
-    "transient": "Agent Orchestrator tardó demasiado en responder",
-    "missing": "una sesión desapareció mientras Timbre la leía",
-    "rejected": "Agent Orchestrator rechazó la lectura por permisos",
-    "contract": "Agent Orchestrator devolvió una respuesta que Timbre no entiende",
-}
-
-
-def _friendly_machine_name(machine: str) -> str:
-    return _FRIENDLY_MACHINES.get(machine.strip().lower(), machine)
-
-
-def _format_david_hecho_message(hecho: Hecho, machine: str) -> str:
-    friendly = _friendly_machine_name(machine)
-    pid = hecho.project_id
-    if hecho.kind == "F4_orch_terminated":
-        return (
-            f"Timbre en {friendly}, proyecto {pid}.\n"
-            f"Se cerró el coordinador y queda trabajo pendiente. "
-            f"Abre Agent Orchestrator en {friendly} para reanudarlo."
-        )
-    if hecho.kind == "F5_stalled_2h":
-        return (
-            f"Timbre en {friendly}, proyecto {pid}.\n"
-            f"El proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. "
-            f"Revisa Agent Orchestrator en {friendly} para ver si está detenido."
-        )
-    return f"Timbre en {friendly}, proyecto {pid}.\n{hecho.summary}"
-
-
-def _format_nonstandard_alert(session: SessionSnapshot, machine: str) -> str:
-    friendly = _friendly_machine_name(machine)
-    if session.activity == "waiting_input":
-        return (
-            f"Timbre en {friendly}.\n"
-            f"La sesión {session.id} del proyecto {session.project_id} está esperando a una persona.\n"
-            "Qué significa: no va a avanzar hasta que alguien le responda, y Timbre no la despierta. "
-            f"Hace falta que revises Agent Orchestrator en {friendly} y le contestes. "
-            "Este aviso llega una sola vez por sesión."
-        )
-    raw = session.activity_detail or "desconocida"
-    return (
-        f"Timbre en {friendly}.\n"
-        f"La sesión {session.id} del proyecto {session.project_id} reporta una actividad "
-        f"que Timbre no conoce ({raw}).\n"
-        "Qué significa: ese proyecto puede quedarse quieto sin aviso mientras dure, y Timbre "
-        "no despierta la sesión. No hace falta que hagas nada si pasa una sola vez; si se repite, "
-        f"revisa la versión de Agent Orchestrator en {friendly}. "
-        "Este aviso llega una sola vez por sesión."
-    )
-
-
-def _gap_drift_text(gap: ReadGap, machine: str, ao_version: str) -> str:
-    friendly = _friendly_machine_name(machine)
-    project = gap.project_ids[0] if gap.project_ids else None
-    if gap.scope is GapScope.PROJECT:
-        outcome = "Timbre dejó ese proyecto sin revisar y siguió con los demás proyectos."
-    else:
-        outcome = "Timbre ignoró esa sesión y siguió con los demás proyectos."
-    return (
-        f"Timbre en {friendly}.\n"
-        f"Contrato roto con Agent Orchestrator {ao_version}: devolvió una respuesta "
-        "que Timbre no entiende.\n"
-        f"Proyecto: {project or 'sin determinar'}. "
-        f"Sesión: {gap.session_id or 'sin determinar'}.\n"
-        f"{outcome} No hace falta que hagas nada si pasa una sola vez; si se repite, "
-        f"revisa la versión de Agent Orchestrator en {friendly}."
-    )
-
-
-def _unreadable_text(project_id: str, gap: ReadGap, since: datetime, machine: str) -> str:
-    friendly = _friendly_machine_name(machine)
-    session = f" Sesión: {gap.session_id}." if gap.session_id else ""
-    reason = _GAP_REASONS.get(gap.fault, "Timbre no pudo leerlo")
-    return (
-        f"Timbre en {friendly}, proyecto {project_id}.\n"
-        f"Timbre no puede revisar este proyecto desde las {since.strftime('%H:%M')} UTC; "
-        "los demás proyectos siguen revisándose.\n"
-        f"Motivo: {reason}.{session}\n"
-        f"Si sigue así, revisa Agent Orchestrator en {friendly}."
-    )
-
-
-def _remigrated_text(machine: str) -> str:
-    friendly = _friendly_machine_name(machine)
-    return (
-        f"Timbre en {friendly}.\n"
-        "El estado interno volvió a la versión 1 después de haberse migrado, así que "
-        "Timbre lo migrará otra vez.\n"
-        "Qué significa: algún clon o proceso viejo escribió en esa carpeta; no se "
-        "repetirán los avisos que ya se entregaron.\n"
-        "Si no lo hiciste tú, revisa qué versión de Timbre corre en esa máquina."
-    )
 
 
 # -- the plan -----------------------------------------------------------------------
@@ -579,7 +483,7 @@ def remigrated_alert(ledger: Ledger, machine: str) -> Remigrated | None:
     fingerprint = ledger.remigrated_fingerprint or ""
     return Remigrated(
         fact_key=timbre_keys.remigrated_v1(machine, fingerprint),
-        text=_remigrated_text(machine),
+        text=remigrated_text(machine),
         machine=machine,
         fingerprint=fingerprint,
     )
@@ -695,7 +599,7 @@ def plan_gaps(foto: Foto, state: Ledger) -> tuple[DriftGap, ...]:
             ):
                 alert = DavidAlert(
                     fact_key=drift_key,
-                    text=_gap_drift_text(gap, foto.machine, foto.ao_version),
+                    text=gap_contract_text(gap, foto.machine, foto.ao_version),
                     kind="cli_contract_error",
                 )
             announced.add(drift_key)
@@ -734,7 +638,7 @@ def plan_nonstandard(foto: Foto, state: Ledger, silence: "SilenceStore", view: V
                 activity_detail=session.activity_detail,
                 alert=DavidAlert(
                     fact_key=key,
-                    text=_format_nonstandard_alert(session, foto.machine),
+                    text=nonstandard_alert(session, foto.machine),
                     kind=f"{session.activity}_activity",
                     project_id=session.project_id,
                     sticky=True,
@@ -786,7 +690,7 @@ def plan_unreadable(
                 project_id=pid,
                 alert=DavidAlert(
                     fact_key=key,
-                    text=_unreadable_text(pid, gap, since, foto.machine) if gap is not None else "",
+                    text=unreadable_text(pid, gap, since, foto.machine) if gap is not None else "",
                     kind="project_unreadable",
                     project_id=pid,
                 ),
@@ -847,6 +751,56 @@ def _wake_events(
     return tuple(planned)
 
 
+def _retention_outputs(
+    retention: Retention, ledger: Ledger, foto: Foto
+) -> tuple[tuple[tuple[tuple[str, int], HoldReason], ...], tuple[PlannedNotice | DavidAlert, ...]]:
+    """The CI edges a hold keeps and the notices this tick sends."""
+    ci_holds = tuple(
+        (edge, item.reason) for item in retention.held
+        if (edge := ci_edge(item.hecho)) is not None and ci_kept_by(item.reason, [edge])
+    )
+    sessions_by_id = {session.id: session for session in foto.sessions}
+    recovery_cids: dict[str, str] = {}
+    for hecho in retention.kept:
+        prior = ledger.marks.get(hecho.fact_key)
+        if prior is not None and prior.status == "pending_send":
+            cid = prior.client_message_id or fact_client_message_id(hecho.fact_key)
+            recovery_cids[hecho.fact_key] = cid
+
+    notices: list[PlannedNotice | DavidAlert] = []
+    for notice, recovery_cid in plan_notices(retention.kept, recovery_cids):
+        if notice.target == "david":
+            notices.append(
+                DavidAlert(
+                    fact_key=notice.fact_key,
+                    text=david_hecho_message(notice.lead, foto.machine),
+                    kind=notice.kind_label,
+                    project_id=notice.project_id,
+                )
+            )
+            continue
+        keys = tuple(hecho.fact_key for hecho in notice.facts)
+        keys += tuple(
+            key for hecho in notice.facts if KINDS[hecho.kind].covers_reports
+            for key in retention.covered_f8.get(hecho.session_id or "", ())
+        )
+        orch = sessions_by_id.get(notice.orchestrator_id or "")
+        notices.append(
+            PlannedNotice(
+                notice=notice,
+                recovery_cid=recovery_cid,
+                keys=keys,
+                spoken_for=_spoken_for_keys(notice, sessions_by_id),
+                anchors=(
+                    _anchors_for(notice, sessions_by_id, orch, foto.captured_at)
+                    if orch is not None
+                    else {}
+                ),
+            )
+        )
+    return ci_holds, tuple(notices)
+
+
 def decide(
     foto: Foto,
     ledger: Ledger,
@@ -863,7 +817,7 @@ def decide(
         foto,
         projects=scope,
         now=foto.captured_at,
-        machine=_friendly_machine_name(foto.machine),
+        machine=friendly_machine_name(foto.machine),
         default_provider=default_provider,
     )
     resets = frozenset(
@@ -906,54 +860,7 @@ def decide(
         quota_back=quota.probes,
     )
 
-    ci_holds: list[tuple[tuple[str, int], HoldReason]] = []
-    for item in retention.held:
-        edge = ci_edge(item.hecho)
-        if edge is not None and ci_kept_by(item.reason, [edge]):
-            ci_holds.append((edge, item.reason))
-
-    sessions_by_id = {session.id: session for session in foto.sessions}
-    recovery_cids: dict[str, str] = {}
-    for hecho in retention.kept:
-        prior = ledger.marks.get(hecho.fact_key)
-        if prior is not None and prior.status == "pending_send":
-            recovery_cids[hecho.fact_key] = (
-                prior.client_message_id or fact_client_message_id(hecho.fact_key)
-            )
-
-    notices: list[PlannedNotice | DavidAlert] = []
-    for notice, recovery_cid in plan_notices(retention.kept, recovery_cids):
-        if notice.target == "david":
-            notices.append(
-                DavidAlert(
-                    fact_key=notice.fact_key,
-                    text=_format_david_hecho_message(notice.lead, foto.machine),
-                    kind=notice.kind_label,
-                    project_id=notice.project_id,
-                )
-            )
-            continue
-        keys: tuple[str, ...] = tuple(hecho.fact_key for hecho in notice.facts)
-        keys += tuple(
-            key
-            for hecho in notice.facts
-            if KINDS[hecho.kind].covers_reports
-            for key in retention.covered_f8.get(hecho.session_id or "", ())
-        )
-        orch = sessions_by_id.get(notice.orchestrator_id or "")
-        notices.append(
-            PlannedNotice(
-                notice=notice,
-                recovery_cid=recovery_cid,
-                keys=keys,
-                spoken_for=_spoken_for_keys(notice, sessions_by_id),
-                anchors=(
-                    _anchors_for(notice, sessions_by_id, orch, foto.captured_at)
-                    if orch is not None
-                    else {}
-                ),
-            )
-        )
+    ci_holds, notices = _retention_outputs(retention, ledger, foto)
 
     return Plan(
         view=view,
