@@ -327,6 +327,33 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
         self.assertEqual(code, 0)
         self.assertIn("hechos", json.loads(buf.getvalue()))
 
+    def test_a_snapshot_with_two_bad_fields_returns_input_error(self) -> None:
+        # The old decoder checked every collection before decoding a record, so the
+        # malformed `sessions` wins over the null project. The CLI turns that
+        # ValueError into `input_error` instead of ending in a traceback.
+        foto_path = self.state_dir / "foto.json"
+        foto_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "machine": "gon-pc",
+                    "ao_version": "0.15.7",
+                    "captured_at": "2026-11-29T10:50:00Z",
+                    "projects": [None],
+                    "sessions": None,
+                    "reviews": [],
+                    "open_prs": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        buf = io.StringIO()
+        code = main(["detect", "--foto", str(foto_path), "--json"], stdout=buf)
+        self.assertEqual(code, 1)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "input_error")
+        self.assertEqual(payload["detail"], "field 'sessions' must be a list")
+
     def test_detect_reads_the_delivery_memory_of_the_state(self) -> None:
         # The first tick left its delivered facts in `sent_keys`; declaring the F1 of
         # `w-a` delivered makes both commands drop it, because both read the marks.
