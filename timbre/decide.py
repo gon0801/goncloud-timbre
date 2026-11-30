@@ -231,13 +231,11 @@ def retain(
                 still_live.append(hecho)
         kept = still_live
 
+    # Every hold that keeps a CI edge does it through the F2b row, the one rule. The
+    # delivery extends this same set when a notice is deferred, so the tick carries one
+    # value from here to `Baseline.advance`.
     ci_kept: set[tuple[str, int]] = set(held_ci)
     for item in held:
-        # The quota hold freezes the project's PR baseline through `pr_frozen`, so it
-        # needs no separate keep; only the two holds the old code kept edges for do.
-        # The F2b row decides: since PR-F2b a silence keeps it too, like F9 and F7.
-        if item.reason not in (HoldReason.NONSTANDARD, HoldReason.SILENCED):
-            continue
         edge = ci_edge(item.hecho)
         if edge is not None:
             ci_kept.update(ci_kept_by(item.reason, [edge]))
@@ -437,6 +435,23 @@ class NonstandardNote:
 
 
 @dataclass(frozen=True, slots=True)
+class NonstandardPlan:
+    """The notes to sound and the projects whose coordinators wait this tick."""
+
+    notes: tuple[NonstandardNote, ...]
+    held_projects: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class UnreadablePlan:
+    """A project left unread: the notes to sound, the episodes starting and cleared."""
+
+    notes: tuple[UnreadableNote, ...]
+    started: tuple[str, ...]
+    cleared: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class WakeEvent:
     """A wake notice the coordinator answered, or failed to answer, this tick."""
 
@@ -497,15 +512,12 @@ class Plan:
     quota: QuotaStep
     quota_scope: frozenset[str]
     wake: tuple[WakeEvent, ...]
-    nonstandard: tuple[NonstandardNote, ...]
+    nonstandard: NonstandardPlan
     drift: tuple[DriftGap, ...]
-    unreadable: tuple[UnreadableNote, ...]
-    unreadable_clears: tuple[str, ...]
-    unreadable_started: tuple[str, ...]
+    unreadable: UnreadablePlan
     notices: tuple[PlannedNotice | DavidAlert, ...]
     held: tuple[Held, ...]
-    held_ci: frozenset[tuple[str, int]]
-    ci_holds: tuple[tuple[tuple[str, int], HoldReason], ...]
+    kept_ci: frozenset[tuple[str, int]]
     baseline: Baseline
     anchors: dict[str, F1Anchor]
     hechos_count: int
@@ -608,27 +620,20 @@ def plan_gaps(foto: Foto, state: Ledger) -> tuple[DriftGap, ...]:
     return tuple(planned)
 
 
-def plan_nonstandard(foto: Foto, state: Ledger, silence: "SilenceStore", view: View) -> tuple[NonstandardNote, ...]:
-    """One note per session in an activity Timbre neither wakes nor understands."""
+def plan_nonstandard(
+    foto: Foto, state: Ledger, silence: "SilenceStore", view: View
+) -> NonstandardPlan:
+    """One note per session Timbre neither wakes nor understands, and the projects it holds."""
     planned: list[NonstandardNote] = []
+    held: set[str] = set()
     for session in foto.sessions:
-        if session.is_terminated or session.activity not in ("waiting_input", "unknown"):
+        if not session.is_nonstandard or not view.allows(session.project_id):
             continue
-        if not view.allows(session.project_id):
-            continue
+        if session.role == "orchestrator":
+            held.add(session.project_id)
         key = timbre_keys.nonstandard(foto.machine, session)
-        if silence.is_silenced(session.project_id):
-            planned.append(
-                NonstandardNote(
-                    project_id=session.project_id,
-                    session_id=session.id,
-                    activity=session.activity,
-                    activity_detail=session.activity_detail,
-                    suppressed=True,
-                )
-            )
-            continue
-        if state.nonstandard_notified(key):
+        suppressed = silence.is_silenced(session.project_id)
+        if not suppressed and state.nonstandard_notified(key):
             continue
         planned.append(
             NonstandardNote(
@@ -636,21 +641,26 @@ def plan_nonstandard(foto: Foto, state: Ledger, silence: "SilenceStore", view: V
                 session_id=session.id,
                 activity=session.activity,
                 activity_detail=session.activity_detail,
-                alert=DavidAlert(
-                    fact_key=key,
-                    text=nonstandard_alert(session, foto.machine),
-                    kind=f"{session.activity}_activity",
-                    project_id=session.project_id,
-                    sticky=True,
+                alert=(
+                    None
+                    if suppressed
+                    else DavidAlert(
+                        fact_key=key,
+                        text=nonstandard_alert(session, foto.machine),
+                        kind=f"{session.activity}_activity",
+                        project_id=session.project_id,
+                        sticky=True,
+                    )
                 ),
+                suppressed=suppressed,
             )
         )
-    return tuple(planned)
+    return NonstandardPlan(notes=tuple(planned), held_projects=frozenset(held))
 
 
 def plan_unreadable(
     foto: Foto, state: Ledger, silence: "SilenceStore", view: View
-) -> tuple[tuple[UnreadableNote, ...], ...]:
+) -> UnreadablePlan:
     """Keep `unreadable_since` per project and sound once per episode after ten minutes.
 
     Answers the alerts, the episodes that start now, and the projects this tick reads
@@ -697,7 +707,7 @@ def plan_unreadable(
                 suppressed=silence.is_silenced(pid),
             )
         )
-    return tuple(notes), tuple(started), cleared
+    return UnreadablePlan(notes=tuple(notes), started=tuple(started), cleared=cleared)
 
 
 def _wake_events(
@@ -724,41 +734,31 @@ def _wake_events(
         turn = orch.last_turn
         if turn is None or turn.started_at < sent_at:
             continue
-        if turn.state == "completed":
-            finished_at = turn.completed_at or orch.last_activity_at
-            planned.append(
-                WakeEvent(
-                    outcome="confirmed",
-                    project_id=pid,
-                    orch_id=orch.id,
-                    fact_key=rec.fact_key or "",
-                    turn_id=turn.id,
-                    wake_latency_s=int((finished_at - sent_at).total_seconds()),
-                )
+        if turn.state not in ("completed", "failed"):
+            continue
+        confirmed = turn.state == "completed"
+        finished_at = turn.completed_at or orch.last_activity_at
+        planned.append(
+            WakeEvent(
+                outcome="confirmed" if confirmed else "failed",
+                project_id=pid,
+                orch_id=orch.id,
+                fact_key=rec.fact_key or "",
+                turn_id=turn.id,
+                wake_latency_s=(
+                    int((finished_at - sent_at).total_seconds()) if confirmed else None
+                ),
+                quota_failed=not confirmed and is_quota_error(turn.error),
+                detail=None if confirmed else (turn.error or "")[:200],
             )
-        elif turn.state == "failed":
-            planned.append(
-                WakeEvent(
-                    outcome="failed",
-                    project_id=pid,
-                    orch_id=orch.id,
-                    fact_key=rec.fact_key or "",
-                    turn_id=turn.id,
-                    quota_failed=is_quota_error(turn.error),
-                    detail=(turn.error or "")[:200],
-                )
-            )
+        )
     return tuple(planned)
 
 
-def _retention_outputs(
+def _notices_for(
     retention: Retention, ledger: Ledger, foto: Foto
-) -> tuple[tuple[tuple[tuple[str, int], HoldReason], ...], tuple[PlannedNotice | DavidAlert, ...]]:
-    """The CI edges a hold keeps and the notices this tick sends."""
-    ci_holds = tuple(
-        (edge, item.reason) for item in retention.held
-        if (edge := ci_edge(item.hecho)) is not None and ci_kept_by(item.reason, [edge])
-    )
+) -> tuple[PlannedNotice | DavidAlert, ...]:
+    """The notices this tick sends."""
     sessions_by_id = {session.id: session for session in foto.sessions}
     recovery_cids: dict[str, str] = {}
     for hecho in retention.kept:
@@ -798,7 +798,7 @@ def _retention_outputs(
                 ),
             )
         )
-    return ci_holds, tuple(notices)
+    return tuple(notices)
 
 
 def decide(
@@ -828,7 +828,7 @@ def decide(
     blocked = quota.blocked
 
     drift = plan_gaps(foto, ledger)
-    unreadable, started, cleared = plan_unreadable(foto, ledger, silence, view)
+    unreadable = plan_unreadable(foto, ledger, silence, view)
     nonstandard = plan_nonstandard(foto, ledger, silence, view)
     wake = _wake_events(foto, ledger, view, resets, blocked)
 
@@ -842,25 +842,15 @@ def decide(
     )
     baseline, cut_events = ledger.baseline.remember_cuts(detection.hechos)
 
-    nonstandard_pids = {
-        session.project_id
-        for session in foto.sessions
-        if session.role == "orchestrator"
-        and not session.is_terminated
-        and session.activity in ("waiting_input", "unknown")
-        and view.allows(session.project_id)
-    }
     retention = retain(
         detection.hechos,
         blocked=blocked,
-        nonstandard=frozenset(nonstandard_pids),
+        nonstandard=nonstandard.held_projects,
         silenced=silence.is_silenced,
         delivered=ledger.marks.delivered,
         held_ci=detection.held_ci,
         quota_back=quota.probes,
     )
-
-    ci_holds, notices = _retention_outputs(retention, ledger, foto)
 
     return Plan(
         view=view,
@@ -870,28 +860,12 @@ def decide(
         nonstandard=nonstandard,
         drift=drift,
         unreadable=unreadable,
-        unreadable_clears=cleared,
-        unreadable_started=started,
-        notices=tuple(notices),
+        notices=_notices_for(retention, ledger, foto),
         held=retention.held,
-        held_ci=detection.held_ci,
-        ci_holds=tuple(ci_holds),
+        kept_ci=retention.ci_kept,
         baseline=baseline,
         anchors=dict(surviving_anchors),
         hechos_count=len(retention.counted),
         cut_events=tuple(cut_events),
         reports_error=foto.reports_error,
     )
-
-
-def kept_ci(
-    plan: Plan,
-    deferrals: Sequence[tuple[tuple[str, int], Deferral]],
-) -> frozenset[tuple[str, int]]:
-    """The CI edges this tick keeps: the detector's holds, the gate holds and the deferrals."""
-    kept = set(plan.held_ci)
-    for edge, reason in plan.ci_holds:
-        kept.update(ci_kept_by(reason, [edge]))
-    for edge, reason in deferrals:
-        kept.update(ci_kept_by(reason, [edge]))
-    return frozenset(kept)

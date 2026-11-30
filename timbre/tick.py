@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 from timbre.ao import AO_READ_TIMEOUT_SECONDS, AoClient
 from timbre import keys as timbre_keys
-from timbre.decide import DavidAlert, Plan, View, decide, kept_ci, remigrated_alert
+from timbre.decide import DavidAlert, Plan, View, decide, remigrated_alert
 from timbre.delivery import (
     DryOutlet,
     Meta,
@@ -356,7 +356,7 @@ class TickEnv:
             self.foto,
             processed=plan.view.processed,
             pr_frozen=plan.view.pr_frozen | frozenset(plan.quota.blocked),
-            kept_ci=kept_ci(plan, outcome.deferrals),
+            kept_ci=outcome.kept_ci,
             delivered=ledger.marks.delivered,
             cut_fresh_seconds=self.config.detector.cut_turn_fresh_seconds,
             now=at,

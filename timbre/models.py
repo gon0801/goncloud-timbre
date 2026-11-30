@@ -301,6 +301,11 @@ class SessionSnapshot:
     progress_covers_turn: bool = True
     completed_turns: tuple[TurnSnapshot, ...] = ()
 
+    @property
+    def is_nonstandard(self) -> bool:
+        """A live session in an activity Timbre neither wakes nor understands."""
+        return not self.is_terminated and self.activity in ("waiting_input", "unknown")
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,

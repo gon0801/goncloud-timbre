@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from timbre import TickConfig, run_tick
+from timbre.ledger import Baseline, CutMemo
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
@@ -186,6 +187,63 @@ class TestTheCiEdgeAcrossAGhOutage(unittest.TestCase):
             self.assertIn("F2_ci_done", messages[0])
             self.assertIn("PR #10", messages[0])
             self.assertNotIn("PR #20", messages[0])
+
+
+class TestTheBaselineRoundTrip(unittest.TestCase):
+    def test_a_full_baseline_returns_identical(self) -> None:
+        baseline = Baseline(
+            sessions=frozenset({("proj-1", "w-1"), ("proj-2", "w-2")}),
+            pr_ci={("proj-1", 10): "pending", ("proj-2", 20): "failing"},
+            cuts={
+                "f7:proj-1:w-1:2026-11-29T11:50:00Z": CutMemo(
+                    project_id="proj-1",
+                    session_id="w-1",
+                    summary="AO cortó el turno",
+                    cut_at=T0,
+                )
+            },
+        )
+
+        payload = baseline.to_dict()
+
+        self.assertEqual(payload["pr_ci"], [["proj-1", 10, "pending"], ["proj-2", 20, "failing"]])
+        self.assertEqual(Baseline.from_dict(payload), baseline)
+        self.assertEqual(Baseline.from_dict(payload).to_dict(), payload)
+
+    def test_a_never_observed_baseline_keeps_none(self) -> None:
+        baseline = Baseline()
+
+        payload = baseline.to_dict()
+
+        self.assertIsNone(payload["sessions"])
+        self.assertIsNone(Baseline.from_dict(payload).sessions)
+        self.assertEqual(Baseline.from_dict(payload), baseline)
+
+    def test_each_malformed_field_degrades_alone_and_unknown_keys_are_ignored(self) -> None:
+        payload = {
+            "sessions": "no es una lista",
+            "pr_ci": [
+                ["proj-1", True, "pending"],
+                ["proj-1", 10, "pending"],
+                ["proj-2", 20],
+                "no es una lista",
+            ],
+            "cuts": {
+                "sin-objeto": "no es un objeto",
+                "f7:proj-1:w-1": {
+                    "project_id": "proj-1",
+                    "summary": "AO cortó el turno",
+                    "cut_at": "2026-11-29T12:00:00Z",
+                },
+            },
+            "un_campo_que_timbre_no_conoce": {"lo": "ignora"},
+        }
+
+        baseline = Baseline.from_dict(payload)
+
+        self.assertEqual(baseline.sessions, frozenset())
+        self.assertEqual(baseline.pr_ci, {("proj-1", 10): "pending"})
+        self.assertEqual(set(baseline.cuts), {"f7:proj-1:w-1"})
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from timbre import keys
-from timbre.ledger import Ledger
+from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
@@ -138,6 +138,107 @@ class TestTheV2Loader(unittest.TestCase):
             self.assertEqual(report.status, "state_error")
             self.assertEqual(len(world.telegrams), 1)
             self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+
+class TestTheWholeStateRoundTrip(unittest.TestCase):
+    def _ledger(self) -> Ledger:
+        return Ledger(
+            baseline=Baseline(
+                sessions=frozenset({("proj-1", "worker-1")}),
+                pr_ci={("proj-1", 10): "pending", ("proj-1", 20): "passing"},
+                cuts={
+                    "f7:proj-1:worker-1": CutMemo(
+                        project_id="proj-1",
+                        session_id="worker-1",
+                        summary="AO cortó el turno",
+                        cut_at=T0,
+                    )
+                },
+            ),
+            f1_anchors={
+                "worker-1": F1Anchor(
+                    project_id="proj-1",
+                    idle_at="2026-11-29T11:50:00Z",
+                    orch_last_at="2026-11-29T11:50:00Z",
+                    orch_id="orch-1",
+                    sent_at=T0,
+                )
+            },
+            unreadable_since={"proj-2": "2026-11-29T11:58:00Z"},
+        )
+
+    def test_baseline_anchors_and_unreadable_come_back_identical(self) -> None:
+        ledger = self._ledger()
+
+        payload = ledger.to_dict()
+
+        self.assertEqual(
+            payload["baseline"]["pr_ci"],
+            [["proj-1", 10, "pending"], ["proj-1", 20, "passing"]],
+        )
+        self.assertIn("f7:proj-1:worker-1", payload["baseline"]["cuts"])
+        self.assertEqual(payload["unreadable_since"], {"proj-2": "2026-11-29T11:58:00Z"})
+        back = Ledger.from_dict(payload)
+        self.assertEqual(back.to_dict(), payload)
+        self.assertEqual(back.baseline.pr_ci, ledger.baseline.pr_ci)
+        self.assertEqual(back.baseline.cuts, ledger.baseline.cuts)
+        self.assertEqual(back.f1_anchors, ledger.f1_anchors)
+        self.assertEqual(back.unreadable_since, ledger.unreadable_since)
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "state.json"
+            ledger.save(path)
+            self.assertEqual(Ledger.load(path).to_dict(), payload)
+
+    def test_each_malformed_field_degrades_alone_and_unknown_keys_are_ignored(self) -> None:
+        payload = {
+            "version": 2,
+            "sent_keys": {"f9:proj-1:worker-1": {"status": "sent"}},
+            "baseline": {
+                "sessions": "no es una lista",
+                "pr_ci": [["proj-1", 10, "pending"], ["proj-1", True, "passing"]],
+                "cuts": {"f7:proj-1:worker-1": {"project_id": "proj-1"}},
+                "un_campo_que_timbre_no_conoce": 1,
+            },
+            "f1_anchors": {"worker-1": {"project_id": "proj-1"}},
+            "unreadable_since": {"proj-2": 5, "proj-3": "2026-11-29T11:58:00Z"},
+            "campo_desconocido": True,
+        }
+
+        ledger = Ledger.from_dict(payload)
+
+        self.assertEqual(ledger.baseline.sessions, frozenset())
+        self.assertEqual(ledger.baseline.pr_ci, {("proj-1", 10): "pending"})
+        self.assertEqual(ledger.baseline.cuts, {})
+        self.assertEqual(ledger.f1_anchors, {})
+        self.assertEqual(ledger.unreadable_since, {"proj-3": "2026-11-29T11:58:00Z"})
+        self.assertIn("f9:proj-1:worker-1", ledger.marks)
+
+    def test_a_v1_state_keeps_its_marks_and_starts_baseline_and_anchors_empty(self) -> None:
+        payload = {
+            "version": 1,
+            "sent_keys": {"f9:proj-1:worker-1": {"status": "sent"}},
+            "baseline": {
+                "sessions": [["proj-1", "worker-1"]],
+                "pr_ci": [["proj-1", 10, "pending"]],
+                "cuts": {},
+            },
+            "f1_anchors": {
+                "worker-1": {
+                    "project_id": "proj-1",
+                    "idle_at": "2026-11-29T11:50:00Z",
+                    "orch_last_at": "2026-11-29T11:50:00Z",
+                    "orch_id": "orch-1",
+                    "sent_at": "2026-11-29T11:55:00Z",
+                }
+            },
+        }
+
+        ledger = Ledger.from_dict(payload)
+
+        self.assertEqual(ledger.baseline, Baseline())
+        self.assertEqual(ledger.f1_anchors, {})
+        self.assertIn("f9:proj-1:worker-1", ledger.marks)
 
 
 if __name__ == "__main__":
