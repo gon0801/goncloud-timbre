@@ -457,6 +457,7 @@ class GapScope(str, Enum):
 
     PROJECT = "project"  # the project is not processed this tick; its memory stays frozen
     ITEM = "item"  # one session item was ignored (unknown role, no readable project); nothing freezes
+    PRS = "prs"  # the project's PRs are unknown; its CI baseline stays frozen
 
 
 @dataclass(frozen=True, slots=True)
