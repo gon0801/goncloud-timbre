@@ -238,10 +238,32 @@ _LIST_MUTATORS = frozenset(
 )
 
 
-def _names_a_wait(expr: ast.expr) -> bool:
-    """`wait`, `held.wait` and `state.quota.waits[pid]` all name a wait; `self` does not."""
-    text = ast.unparse(expr).lower()
-    return "wait" in text or "quota" in text
+def _field_written(target: ast.expr, fields: frozenset[str]) -> str | None:
+    """The write into a `QuotaWait` field this assignment target performs, if any.
+
+    Covers `wait.kind = ...`, `state.quota.waits[pid].kind = ...` and the in-place
+    forms that assign through a field: `wait.seen_turn_ids[0] = ...` and
+    `seen_turn_ids[0] = ...`. It keys on the field name, never on the variable name.
+    """
+    if isinstance(target, ast.Attribute) and target.attr in fields:
+        return ast.unparse(target)
+    if isinstance(target, ast.Subscript):
+        base = target.value
+        if isinstance(base, ast.Attribute) and base.attr in fields:
+            return ast.unparse(target)
+        if isinstance(base, ast.Name) and base.id in fields:
+            return ast.unparse(target)
+    return None
+
+
+def _mutates_a_field(func: ast.Attribute, fields: frozenset[str]) -> bool:
+    """`wait.seen_turn_ids.extend(...)` and `seen_turn_ids.append(...)` both mutate."""
+    owner = func.value
+    if isinstance(owner, ast.Attribute):
+        return owner.attr in fields
+    if isinstance(owner, ast.Name):
+        return owner.id in fields
+    return False
 
 
 def _quota_wait_fields(root: Path = PACKAGE) -> frozenset[str]:
@@ -285,19 +307,14 @@ def quota_wait_mutations(root: Path = PACKAGE) -> list[str]:
             else:
                 targets = []
             for target in targets:
-                if (
-                    isinstance(target, ast.Attribute)
-                    and target.attr in fields
-                    and _names_a_wait(target.value)
-                ):
-                    found.add((where, node.lineno, ast.unparse(target)))
+                written = _field_written(target, fields)
+                if written is not None:
+                    found.add((where, node.lineno, written))
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr in _LIST_MUTATORS
-                and isinstance(node.func.value, ast.Attribute)
-                and node.func.value.attr in fields
-                and _names_a_wait(node.func.value.value)
+                and _mutates_a_field(node.func, fields)
             ):
                 found.add((where, node.lineno, ast.unparse(node.func)))
     return [f"{where}:{line}:{expr}" for where, line, expr in sorted(found)]
@@ -327,8 +344,10 @@ class TestQuotaWaitChangesOnlyInQuota(unittest.TestCase):
             )
             (pkg / "dispatch.py").write_text(
                 "wait.kind = kind\n"
-                "wait.seen_turn_ids.extend(ids)\n"
-                "held.kind = kind\n"
+                "wait.seen_turn_ids[0] = turn_id\n"
+                "seen_turn_ids.append(turn_id)\n"
+                "other.kind = kind\n"
+                'book["proj"] = wait\n'
                 "ok = quota.step(book, foto)\n"
                 "total = len(waits)\n",
                 encoding="utf-8",
@@ -337,7 +356,11 @@ class TestQuotaWaitChangesOnlyInQuota(unittest.TestCase):
                 quota_wait_mutations(pkg),
                 [
                     "timbre/dispatch.py:1:wait.kind",
-                    "timbre/dispatch.py:2:wait.seen_turn_ids.extend",
+                    "timbre/dispatch.py:2:wait.seen_turn_ids[0]",
+                    "timbre/dispatch.py:3:seen_turn_ids.append",
+                    # The field name decides, not the variable: `other.kind` is a write
+                    # into the same declared field.
+                    "timbre/dispatch.py:4:other.kind",
                 ],
             )
 

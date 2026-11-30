@@ -13,6 +13,7 @@ from timbre.quota import (
     ProviderStopKind,
     QuotaBook,
     QuotaWait,
+    ack_notice,
     after_probes,
     classify_provider_stop,
     entry_next_check,
@@ -399,6 +400,9 @@ class TestStep(unittest.TestCase):
         self.assertIn("Proveedor por defecto del proyecto: DeepSeek.", notice.text)
         self.assertIn("Recarga saldo", notice.text)
         self.assertNotIn("Vancouver", notice.text)
+        # The machine leaves the notice pending: only the caller that delivers it
+        # acknowledges it, and only for its own project.
+        self.assertTrue(wait.notice_pending)
 
         # Purity: the book that went in was not touched.
         original = book.get(STEP_PID)
@@ -637,6 +641,31 @@ class TestAfterProbes(unittest.TestCase):
         assert untouched is not None
         self.assertEqual(untouched.probe_seq, 0)
         self.assertEqual(events, ())
+
+
+class TestAckNotice(unittest.TestCase):
+    def test_one_acknowledgment_never_touches_the_other_pending_wait(self) -> None:
+        book = QuotaBook(
+            {
+                STEP_PID: _wait(notice_pending=True),
+                "proj-b": _wait(notice_pending=True),
+            },
+            {"proj-b": ["turn-2", "turn-1"]},
+        )
+        acked = ack_notice(book, STEP_PID)
+
+        self.assertFalse(acked.get(STEP_PID).notice_pending)
+        self.assertTrue(acked.get("proj-b").notice_pending)
+        self.assertEqual(acked.to_answered(), {"proj-b": ["turn-2", "turn-1"]})
+
+        # Purity: the received book keeps both waits pending.
+        self.assertTrue(book.get(STEP_PID).notice_pending)
+        self.assertTrue(book.get("proj-b").notice_pending)
+
+    def test_acknowledging_an_unknown_project_changes_nothing(self) -> None:
+        book = QuotaBook({STEP_PID: _wait(notice_pending=True)})
+        acked = ack_notice(book, "nobody")
+        self.assertTrue(acked.get(STEP_PID).notice_pending)
 
 
 if __name__ == "__main__":

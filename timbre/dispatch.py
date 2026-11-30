@@ -56,7 +56,13 @@ from timbre.models import (
     notice_head,
     parse_utc_timestamp,
 )
-from timbre.quota import EntryNotice, after_probes, is_quota_error, step as quota_step
+from timbre.quota import (
+    EntryNotice,
+    ack_notice,
+    after_probes,
+    is_quota_error,
+    step as quota_step,
+)
 from timbre.state import (
     PidLock,
     SilenceStore,
@@ -586,7 +592,7 @@ def ci_kept_by(
     return frozenset()
 
 
-def _notify_quota_entry(
+def _deliver_entry_notice(
     *,
     notice: EntryNotice,
     captured_at: datetime,
@@ -597,12 +603,14 @@ def _notify_quota_entry(
     record_event: Callable[[dict[str, Any]], None],
     silence: SilenceStore,
 ) -> None:
-    """Send the one Telegram a project gets when it enters a provider wait.
+    """Announce one project entering a provider wait, acknowledging it first.
 
-    The wait was already marked `notice_pending = False` by the pure machine, and
-    the state is saved before the Telegram goes out (`_send_or_queue_david`), so a
-    crash here neither repeats the notice nor loses the wait.
+    The acknowledgment goes into the book before the notice goes out, and the state
+    is saved with that notice (`_send_or_queue_david`). A tick that dies between two
+    notices therefore leaves only the delivered one acknowledged: the next tick sends
+    the other exactly once, and never repeats this one.
     """
+    state.quota = ack_notice(state.quota, notice.project_id)
     pid = notice.project_id
     captured_str = format_utc_timestamp(captured_at)
     if config.dry_run:
@@ -1398,7 +1406,7 @@ def run_tick(
         blocked_pids = set(quota_res.blocked)
         quota_back = list(quota_res.probes)
         for notice in quota_res.notices:
-            _notify_quota_entry(
+            _deliver_entry_notice(
                 notice=notice,
                 captured_at=captured_at,
                 state=state,

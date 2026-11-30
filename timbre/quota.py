@@ -520,7 +520,9 @@ def step(
         blocked.add(pid)
         orch = find_live_orchestrator(foto.sessions, pid)
         if wait.notice_pending:
-            wait.notice_pending = False
+            # The wait stays pending until its own notice is delivered: the caller
+            # acknowledges each one as it is sent (see `ack_notice`), so a tick that
+            # dies between two notices does not lose the second one.
             notices.append(
                 EntryNotice(
                     project_id=pid,
@@ -805,6 +807,21 @@ def after_probes(
             )
         )
     return QuotaBook(waits, book.answered), tuple(events)
+
+
+def ack_notice(book: QuotaBook, project_id: str) -> QuotaBook:
+    """Mark one entry notice as delivered, leaving every other wait as it was.
+
+    Pure. The caller acks a project right before it sends or queues that project's
+    notice, so the acknowledgment is saved with that notice and nothing else: a tick
+    that dies between two notices leaves the second one pending for the next tick.
+    """
+    waits = {pid: _copy_wait(wait) for pid, wait in book.waits.items()}
+    wait = waits.get(project_id)
+    if wait is None:
+        return QuotaBook(waits, book.answered)
+    wait.notice_pending = False
+    return QuotaBook(waits, book.answered)
 
 
 def _copy_wait(wait: QuotaWait) -> QuotaWait:
