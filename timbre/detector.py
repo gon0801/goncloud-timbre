@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from timbre import keys
+from timbre.ledger import Baseline
 from timbre.models import (
     KINDS,
     QUIET_REPORT_STATES,
@@ -288,10 +289,10 @@ def _worker_settled(
 
 @dataclass(frozen=True, slots=True)
 class Detection:
-    """This tick's facts, plus the CI-done PRs held until their worker settles."""
+    """This tick's facts and the CI-done PRs held until their worker settles."""
 
     hechos: tuple[Hecho, ...]
-    held_ci_prs: frozenset[tuple[str, int]] = frozenset()
+    held_ci: frozenset[tuple[str, int]] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,8 +313,7 @@ class _Tick:
     """What every rule reads besides its project, and the CI edges held back."""
 
     foto: Foto
-    prev_foto: Foto | None
-    prev_session_ids: frozenset[str] | None
+    baseline: Baseline
     config: DetectorConfig
     f1_baselines: Mapping[str, datetime]
     held: set[tuple[str, int]] = field(default_factory=set)
@@ -351,13 +351,15 @@ def _fact(
     )
 
 
-def _projects(foto: Foto) -> list[_Project]:
+def _projects(foto: Foto, projects: frozenset[str] | None = None) -> list[_Project]:
     """Every project with a coordinator, sorted by id, with what its rules share."""
     project_ids = sorted(
         {project.id for project in foto.projects} | {session.project_id for session in foto.sessions}
     )
     found: list[_Project] = []
     for pid in project_ids:
+        if projects is not None and pid not in projects:
+            continue
         sessions = tuple(s for s in foto.sessions if s.project_id == pid)
         all_orchs = [s for s in sessions if s.role == "orchestrator"]
         if not all_orchs:
@@ -537,12 +539,13 @@ def _f8(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
 
 
 def _f9(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
-    """F9: a worker that was not in the previous Foto.
+    """F9: a worker that was not in the baseline (the sessions Timbre already knows).
 
-    Without one (Timbre just started) every live worker would look new, so nothing
-    is reported.
+    Without a baseline (Timbre just started) every live worker would look new, so
+    nothing is reported.
     """
-    if t.prev_session_ids is None:
+    known = t.baseline.known_session_ids()
+    if known is None:
         return []
     return [
         _fact(
@@ -555,7 +558,7 @@ def _f9(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
         for session in p.sessions
         if session.role == "worker"
         and not session.is_terminated
-        and session.id not in t.prev_session_ids
+        and session.id not in known
     ]
 
 
@@ -618,19 +621,13 @@ def _f2b(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
 
     While a worker that owns the PR may still push, the edge is held, not reported.
     """
-    if t.prev_foto is None:
-        return []
-    prev_open_prs = _open_prs(t.prev_foto.open_prs, p.id)
     emitted: list[Hecho] = []
     for num, pr in p.open_prs.items():
         if num not in p.owned_prs:
             continue
-        prev_pr = prev_open_prs.get(num)
-        if (
-            prev_pr is None
-            or prev_pr.ci_state != "pending"
-            or pr.ci_state not in ("passing", "failing")
-        ):
+        if t.baseline.pr_ci.get((p.id, num)) != "pending":
+            continue
+        if pr.ci_state not in ("passing", "failing"):
             continue
         owners = _pr_owner_workers(p, t.foto.reviews, num)
         if not all(
@@ -689,39 +686,70 @@ def _f5(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
 _RULES: tuple[_Rule, ...] = (_f6_f7, _f1, _f8, _f9, _reviews, _f2b, _f5)
 
 
-def detect(
-    prev_foto: Foto | None,
-    curr_foto: Foto,
-    *,
-    config: DetectorConfig = DetectorConfig(),
-) -> tuple[Hecho, ...]:
-    """Detect deterministic facts from previous and current Foto snapshots."""
-    return detect_with_held(prev_foto, curr_foto, config=config).hechos
+def _remembered_cuts(
+    t: _Tick,
+    project_index: Mapping[str, _Project],
+    projects: frozenset[str] | None,
+    fresh_keys: frozenset[str],
+) -> list[Hecho]:
+    """The F7 cuts seen on an earlier tick and not delivered yet, keyed as before.
 
-
-def detect_with_held(
-    prev_foto: Foto | None,
-    curr_foto: Foto,
-    *,
-    config: DetectorConfig = DetectorConfig(),
-    f1_baselines: Mapping[str, datetime] | None = None,
-) -> Detection:
-    """Detect facts and report which finished-CI PRs wait for their worker to settle.
-
-    `f1_baselines` maps a worker to the coordinator activity its F1 is measured
-    against when a newer coordinator turn was only the F9 wake about that worker.
+    AO's transcript window scrolls past a cut; the memo keeps it alive until it is
+    sent or it stops being recent. A cut whose coordinator is gone waits for the
+    next tick, exactly as `_remember_cuts` did.
     """
+    replayed: list[Hecho] = []
+    for key, memo in t.baseline.cut_items():
+        if key in fresh_keys:
+            continue
+        if projects is not None and memo.project_id not in projects:
+            continue
+        project = project_index.get(memo.project_id)
+        if project is None or project.orch.is_terminated:
+            continue
+        if (t.foto.captured_at - memo.cut_at).total_seconds() > t.config.cut_turn_fresh_seconds:
+            continue
+        replayed.append(
+            Hecho(
+                kind="F7_turn_cut",
+                project_id=memo.project_id,
+                target="orchestrator",
+                orchestrator_id=project.orch.id,
+                fact_key=key,
+                detected_at=t.foto.captured_at,
+                summary=memo.summary,
+                session_id=memo.session_id,
+            )
+        )
+    return replayed
+
+
+def detect(
+    foto: Foto,
+    *,
+    baseline: Baseline | None = None,
+    projects: frozenset[str] | None = None,
+    f1_anchors: Mapping[str, datetime] | None = None,
+    config: DetectorConfig = DetectorConfig(),
+) -> Detection:
+    """Detect deterministic facts from the real Foto and its edge baseline.
+
+    `baseline` is what the coordinator has already been told (F9 sessions, F2b CI and
+    F7 cuts). `projects` is the set this tick may act on; a project outside it gets
+    no facts and its memory is left to `Baseline.advance`. `f1_anchors` maps a worker
+    to the coordinator activity its F1 is measured against when a newer coordinator
+    turn was only the F9 wake about that worker.
+    """
+    active = baseline if baseline is not None else Baseline()
     tick = _Tick(
-        foto=curr_foto,
-        prev_foto=prev_foto,
-        prev_session_ids=(
-            None if prev_foto is None else frozenset(s.id for s in prev_foto.sessions)
-        ),
+        foto=foto,
+        baseline=active,
         config=config,
-        f1_baselines=f1_baselines or {},
+        f1_baselines=f1_anchors or {},
     )
+    project_index = {project.id: project for project in _projects(foto, projects)}
     emitted: list[Hecho] = []
-    for project in _projects(curr_foto):
+    for project in project_index.values():
         flagged: set[str] = set()
         rules: Sequence[_Rule] = (_f4,) if project.orch.is_terminated else _RULES
         for rule in rules:
@@ -730,7 +758,19 @@ def detect_with_held(
     deduped: dict[str, Hecho] = {}
     for hecho in emitted:
         deduped.setdefault(hecho.fact_key, hecho)
+    fresh = sorted(deduped.values(), key=lambda h: (h.project_id, h.kind, h.fact_key))
+    fresh_keys = frozenset(hecho.fact_key for hecho in fresh)
+    replayed = _remembered_cuts(tick, project_index, projects, fresh_keys)
+    if replayed:
+        # A replayed cut already explains the session, so its F1 would be a second
+        # send for the same stop.
+        cut_sessions = {hecho.session_id for hecho in replayed if hecho.session_id}
+        fresh = [
+            hecho
+            for hecho in fresh
+            if not (hecho.kind == "F1_worker_idle" and hecho.session_id in cut_sessions)
+        ]
     return Detection(
-        hechos=tuple(sorted(deduped.values(), key=lambda h: (h.project_id, h.kind, h.fact_key))),
-        held_ci_prs=frozenset(tick.held),
+        hechos=tuple(fresh) + tuple(replayed),
+        held_ci=frozenset(tick.held),
     )

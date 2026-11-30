@@ -7,7 +7,7 @@ from timbre.autostart import (
     render_windows_uninstall_args,
     uninstall_autostart,
 )
-from timbre.detector import Detection, detect, detect_with_held
+from timbre.detector import Detection, detect
 from timbre.dispatch import (
     ActionGuard,
     Notice,
@@ -76,7 +76,7 @@ from timbre.rules import (
     merge_managed_block,
     sync_project_rules,
 )
-from timbre.ledger import Ledger, Mark, Marks
+from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger, Mark, Marks, resolve_anchors
 from timbre.state import (
     PidLock,
     QuotaWait,
@@ -130,9 +130,13 @@ __all__ = [
     "SilenceStore",
     "TickConfig",
     "TickReport",
+    "Baseline",
+    "CutMemo",
+    "F1Anchor",
     "Ledger",
     "Mark",
     "Marks",
+    "resolve_anchors",
     "TurnSnapshot",
     "append_jsonl",
     "atomic_write_json",
@@ -140,7 +144,6 @@ __all__ = [
     "default_rules_dir",
     "default_state_dir",
     "detect",
-    "detect_with_held",
     "execute_guarded",
     "fact_client_message_id",
     "format_notice_message",

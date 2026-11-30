@@ -82,11 +82,13 @@ class TestTheStateFixturesAreNeutral(unittest.TestCase):
 
 class TestTheStateFixturesLoad(unittest.TestCase):
     def test_the_three_states_load_and_keep_their_marks(self) -> None:
+        # pc's v1 top-level `covered_idle[sess-62]` becomes the F1 mark that says the
+        # spell was delivered, exactly as §4.3 says; every other mark is kept.
         counts = {}
         for machine in MACHINES:
             ledger = Ledger.load(STATE_FIXTURES / machine / "state.json")
             counts[machine] = len(ledger.marks)
-        self.assertEqual(counts, {"mac": 169, "mini": 7, "pc": 256})
+        self.assertEqual(counts, {"mac": 169, "mini": 7, "pc": 257})
 
     def test_the_three_fotos_load(self) -> None:
         for machine in MACHINES:

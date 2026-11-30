@@ -933,8 +933,6 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertEqual(len(world.send_calls), 1)
             message = world.send_calls[0][world.send_calls[0].index("--message") + 1]
             self.assertTrue(message.startswith("[TIMBRE] F7_turn_cut"))
-            events = [a["event"] for a in second.actions]
-            self.assertIn("f1_replaced_by_cut", events)
 
             # The replaced F1 must not come back once the cut is gone.
             third = run_tick(
@@ -1008,8 +1006,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             )
             self.assertEqual(second.status, "ok")
             self.assertEqual(later.send_calls, [])
-            events = [a["event"] for a in second.actions]
-            self.assertIn("f1_covered_by_cut", events)
+            self.assertEqual(second.actions, ())
 
     def test_a_cut_that_never_arrives_leaves_the_f1_free_to_sound(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1046,7 +1043,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 now=lambda: _utc(2026, 11, 24, 1, 18, 0),
             )
             self.assertEqual(second.status, "ok")
-            self.assertIn("f1_replaced_by_cut", [a["event"] for a in second.actions])
+            self.assertIn("deferred_active", [a["event"] for a in second.actions])
 
             # The cut expires before delivery; that same F1 has to sound now.
             world = self._world()
@@ -2553,7 +2550,6 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual([a["event"] for a in report.actions], ["send_error"])
             on_disk = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
             mark = on_disk["sent_keys"][fk]
-            self.assertEqual(mark["covered_idle"], {})
             self.assertEqual(
                 list(mark),
                 [
@@ -2562,7 +2558,6 @@ class TestDispatchFlows(unittest.TestCase):
                     "client_message_id",
                     "orch_id",
                     "covered",
-                    "covered_idle",
                 ],
             )
 
@@ -2720,12 +2715,9 @@ class TestDispatchFlows(unittest.TestCase):
                 [(a["project_id"], a["kind"], a["event"]) for a in r2.actions],
                 [("proj-a", "F2_ci_done", "sent")],
             )
-            from timbre.state import load_last_foto
-
-            saved_tick2 = load_last_foto(state_dir / "last_foto.json")
-            self.assertIsNotNone(saved_tick2)
-            assert saved_tick2 is not None
-            self.assertEqual(saved_tick2.failed_gh_repos, ("gon0801/repo-b",))
+            saved_tick2 = Ledger.load(state_dir / "state.json")
+            self.assertEqual(saved_tick2.baseline.pr_ci[("proj-b", 20)], "pending")
+            self.assertEqual(saved_tick2.baseline.pr_ci[("proj-a", 10)], "passing")
 
             # Tick 3: repo-b recovers as passing -> proj-b alerted, proj-a NOT re-alerted
             world.gh_errors_by_repo.clear()
@@ -2917,12 +2909,8 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual([a["event"] for a in r2.actions], ["held_ci_done"])
             self.assertEqual(r2.actions[0]["pr"], 10)
             self.assertEqual(world.send_calls, [])
-            kept = load_last_foto(state_dir / "last_foto.json")
-            assert kept is not None
-            self.assertEqual(
-                [(pr.number, pr.head_sha, pr.ci_state) for pr in kept.open_prs],
-                [(10, head, "pending")],
-            )
+            kept = Ledger.load(state_dir / "state.json")
+            self.assertEqual(kept.baseline.pr_ci[( "proj-a", 10)], "pending")
 
             # The worker settles two minutes after its last activity: one notice, on its head
             world.sessions[1] = worker("idle", t0 + timedelta(minutes=1))
@@ -3015,14 +3003,8 @@ class TestDispatchFlows(unittest.TestCase):
             world.sessions = sessions("active", t0 + timedelta(minutes=2), t0 + timedelta(minutes=5))
             r3 = tick(world, state_dir, t0 + timedelta(minutes=2))
             self.assertEqual(r3.actions, ())
-            from timbre.state import load_last_foto
-
-            dropped = load_last_foto(state_dir / "last_foto.json")
-            assert dropped is not None
-            self.assertEqual(
-                [(pr.number, pr.head_sha, pr.ci_state) for pr in dropped.open_prs],
-                [(10, second_head, "pending")],
-            )
+            dropped = Ledger.load(state_dir / "state.json")
+            self.assertEqual(dropped.baseline.pr_ci[( "proj-a", 10)], "pending")
 
             # CI on the second head finishes, still held, then the worker settles
             world.prs_by_repo[repo] = [

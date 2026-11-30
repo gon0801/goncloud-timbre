@@ -22,10 +22,10 @@ from timbre import (
     SessionSnapshot,
     TurnSnapshot,
     detect,
-    detect_with_held,
     parse_utc_timestamp,
 )
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
+from timbre.ledger import Baseline
 from timbre.dispatch import _plan_notices, fact_client_message_id
 from timbre.lector import CmdResult
 from timbre.models import KINDS
@@ -119,11 +119,11 @@ class TestFourRealStops(unittest.TestCase):
             )
 
         # At +119s -> 0 hechos
-        hechos_119 = detect(None, build_foto(worker_ts + timedelta(seconds=119)))
+        hechos_119 = detect(build_foto(worker_ts + timedelta(seconds=119))).hechos
         self.assertEqual(hechos_119, ())
 
         # At +120s -> 1 F1_worker_idle
-        hechos_120 = detect(None, build_foto(worker_ts + timedelta(seconds=120)))
+        hechos_120 = detect(build_foto(worker_ts + timedelta(seconds=120))).hechos
         self.assertEqual(len(hechos_120), 1)
         fact = hechos_120[0]
         self.assertEqual(fact.kind, "F1_worker_idle")
@@ -146,10 +146,10 @@ class TestFourRealStops(unittest.TestCase):
         self.assertEqual(fact.session_id, "orbit-temporada-01-11")
 
         # Simulate worst-case 60s tick alignment (+59s, +119s, +179s): detects by <= 179s
-        tick_59 = detect(None, build_foto(worker_ts + timedelta(seconds=59)))
-        tick_119 = detect(None, build_foto(worker_ts + timedelta(seconds=119)))
-        tick_179 = detect(None, build_foto(worker_ts + timedelta(seconds=179)))
-        tick_239 = detect(None, build_foto(worker_ts + timedelta(seconds=239)))
+        tick_59 = detect(build_foto(worker_ts + timedelta(seconds=59))).hechos
+        tick_119 = detect(build_foto(worker_ts + timedelta(seconds=119))).hechos
+        tick_179 = detect(build_foto(worker_ts + timedelta(seconds=179))).hechos
+        tick_239 = detect(build_foto(worker_ts + timedelta(seconds=239))).hechos
         self.assertEqual(tick_59, ())
         self.assertEqual(tick_119, ())
         self.assertEqual(len(tick_179), 1)
@@ -159,13 +159,10 @@ class TestFourRealStops(unittest.TestCase):
         self.assertEqual(tick_239[0].fact_key, fact.fact_key)
 
         # Once orchestrator moves past 09:42:21Z -> 0 hechos
-        after_orch_moves = detect(
-            None,
-            build_foto(
+        after_orch_moves = detect(build_foto(
                 worker_ts + timedelta(seconds=300),
                 current_orch_ts=worker_ts + timedelta(seconds=1),
-            ),
-        )
+            )).hechos
         self.assertEqual(after_orch_moves, ())
 
     def test_real_stop_2_2026_11_22_175544z_worker_idle_before_161s_manual(self) -> None:
@@ -191,14 +188,14 @@ class TestFourRealStops(unittest.TestCase):
                 ),
             ),
         )
-        self.assertEqual(detect(None, foto_119), ())
+        self.assertEqual(detect(foto_119).hechos, ())
 
         foto_120 = _make_foto(
             worker_ts + timedelta(seconds=120),
             projects=foto_119.projects,
             sessions=foto_119.sessions,
         )
-        hechos = detect(None, foto_120)
+        hechos = detect(foto_120).hechos
         self.assertEqual(len(hechos), 1)
         self.assertEqual(hechos[0].kind, "F1_worker_idle")
         self.assertEqual(hechos[0].target, "orchestrator")
@@ -230,13 +227,10 @@ class TestFourRealStops(unittest.TestCase):
         projects = (ProjectInfo(id="orbit-temporada-01", github_repo="gon0801/goncloud-Orbit"),)
 
         self.assertEqual(
-            detect(None, _make_foto(worker_ts + timedelta(seconds=119), projects=projects, sessions=sessions)),
+            detect(_make_foto(worker_ts + timedelta(seconds=119), projects=projects, sessions=sessions)).hechos,
             (),
         )
-        hechos = detect(
-            None,
-            _make_foto(worker_ts + timedelta(seconds=120), projects=projects, sessions=sessions),
-        )
+        hechos = detect(_make_foto(worker_ts + timedelta(seconds=120), projects=projects, sessions=sessions)).hechos
         self.assertEqual(len(hechos), 1)
         self.assertEqual(hechos[0].kind, "F1_worker_idle")
         self.assertEqual(
@@ -290,16 +284,13 @@ class TestFourRealStops(unittest.TestCase):
         )
 
         # Emits ONLY 1 F2_pr_approved immediately (0s) and NO F1_worker_idle
-        hechos = detect(
-            None,
-            _make_foto(
+        hechos = detect(_make_foto(
                 approved_ts,
                 projects=projects,
                 sessions=sessions,
                 reviews=(review,),
                 open_prs=(pr,),
-            ),
-        )
+            )).hechos
         self.assertEqual(len(hechos), 1)
         self.assertEqual(hechos[0].kind, "F2_pr_approved")
         self.assertEqual(hechos[0].target, "orchestrator")
@@ -315,16 +306,13 @@ class TestFourRealStops(unittest.TestCase):
             ci_state="none",
             updated_at=approved_ts,
         )
-        hechos_none = detect(
-            None,
-            _make_foto(
+        hechos_none = detect(_make_foto(
                 approved_ts,
                 projects=projects,
                 sessions=sessions,
                 reviews=(review,),
                 open_prs=(pr_none_ci,),
-            ),
-        )
+            )).hechos
         self.assertEqual([h.kind for h in hechos_none], ["F2_pr_approved"])
 
         # Mismatched SHA does NOT emit F2_pr_approved
@@ -339,16 +327,13 @@ class TestFourRealStops(unittest.TestCase):
             created_at=approved_ts,
         )
         self.assertEqual(
-            detect(
-                None,
-                _make_foto(
+            detect(_make_foto(
                     approved_ts,
                     projects=projects,
                     sessions=sessions,
                     reviews=(stale_review,),
                     open_prs=(pr,),
-                ),
-            ),
+                )).hechos,
             (),
         )
 
@@ -363,16 +348,13 @@ class TestFourRealStops(unittest.TestCase):
                 updated_at=approved_ts,
             )
             self.assertEqual(
-                detect(
-                    None,
-                    _make_foto(
+                detect(_make_foto(
                         approved_ts,
                         projects=projects,
                         sessions=sessions,
                         reviews=(review,),
                         open_prs=(pr_bad_ci,),
-                    ),
-                ),
+                    )).hechos,
                 (),
             )
 
@@ -396,7 +378,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 ),
             ),
         )
-        self.assertEqual(detect(None, foto), ())
+        self.assertEqual(detect(foto).hechos, ())
 
     def test_finished_project_workers_older_than_orchestrator_emits_zero(self) -> None:
         orch_ts = _ts("2026-11-22T12:00:00Z")
@@ -426,7 +408,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 *workers,
             ),
         )
-        self.assertEqual(detect(None, foto), ())
+        self.assertEqual(detect(foto).hechos, ())
 
     def test_project_without_orchestrator_is_skipped(self) -> None:
         worker_ts = _ts("2026-11-22T10:00:00Z")
@@ -444,7 +426,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 ),
             ),
         )
-        self.assertEqual(detect(None, foto), ())
+        self.assertEqual(detect(foto).hechos, ())
 
     def test_f2_ci_done_transitions_and_non_transitions(self) -> None:
         t0 = _ts("2026-11-22T12:00:00Z")
@@ -489,10 +471,10 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
         )
 
         # Without prev_foto -> no F2_ci_done
-        self.assertEqual(detect(None, curr), ())
+        self.assertEqual(detect(curr).hechos, ())
 
         # With prev_foto -> pending->passing and pending->failing emit, passing->passing does not
-        hechos = detect(prev_pending, curr)
+        hechos = detect(curr, baseline=Baseline.from_foto(prev_pending)).hechos
         self.assertEqual(len(hechos), 2)
         self.assertEqual([h.kind for h in hechos], ["F2_ci_done", "F2_ci_done"])
         self.assertEqual(
@@ -548,21 +530,21 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 open_prs=(PrSnapshot("proj-hold", 40, "OPEN", "sha40", "passing", now),),
             )
 
-        active = detect_with_held(prev, at(60, "active"))
+        active = detect(at(60, "active"), baseline=Baseline.from_foto(prev))
         self.assertEqual(active.hechos, ())
-        self.assertEqual(active.held_ci_prs, frozenset({("proj-hold", 40)}))
+        self.assertEqual(active.held_ci, frozenset({("proj-hold", 40)}))
 
-        moving = detect_with_held(prev, at(119, "idle"))
+        moving = detect(at(119, "idle"), baseline=Baseline.from_foto(prev))
         self.assertEqual(moving.hechos, ())
-        self.assertEqual(moving.held_ci_prs, frozenset({("proj-hold", 40)}))
+        self.assertEqual(moving.held_ci, frozenset({("proj-hold", 40)}))
 
-        settled = detect_with_held(prev, at(120, "idle"))
+        settled = detect(at(120, "idle"), baseline=Baseline.from_foto(prev))
         self.assertEqual([h.kind for h in settled.hechos], ["F2_ci_done"])
         self.assertEqual(
             settled.hechos[0].fact_key, "f2b:proj-hold:pr40:sha40:passing"
         )
         self.assertEqual(settled.hechos[0].session_id, "proj-hold-2")
-        self.assertEqual(settled.held_ci_prs, frozenset())
+        self.assertEqual(settled.held_ci, frozenset())
 
     def test_f2_pr_approved_is_not_held_by_an_active_worker(self) -> None:
         t0 = _ts("2026-11-22T12:00:00Z")
@@ -589,7 +571,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             open_prs=(PrSnapshot("proj-ok", 50, "OPEN", "sha50", "passing", t0),),
         )
 
-        self.assertEqual([h.kind for h in detect(None, foto)], ["F2_pr_approved"])
+        self.assertEqual([h.kind for h in detect(foto).hechos], ["F2_pr_approved"])
 
     def test_f2_ci_done_waits_for_a_worker_linked_only_by_its_review(self) -> None:
         t0 = _ts("2026-11-22T12:00:00Z")
@@ -626,9 +608,9 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             open_prs=(PrSnapshot("proj-rev", 60, "OPEN", "sha60", "passing", t0),),
         )
 
-        detection = detect_with_held(prev, curr)
+        detection = detect(curr, baseline=Baseline.from_foto(prev))
         self.assertEqual(detection.hechos, ())
-        self.assertEqual(detection.held_ci_prs, frozenset({("proj-rev", 60)}))
+        self.assertEqual(detection.held_ci, frozenset({("proj-rev", 60)}))
 
     def test_f3_review_cancelled_and_failed_open_vs_closed_pr(self) -> None:
         now = _ts("2026-11-22T12:10:00Z")
@@ -645,10 +627,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             ReviewSnapshot("proj-r-2", "proj-r", 22, "sha22", "run-merged", "cancelled", "", now),
             ReviewSnapshot("proj-r-2", "proj-r", 23, "sha23", "run-closed", "failed", "", now),
         )
-        hechos = detect(
-            None,
-            _make_foto(now, projects=projects, sessions=sessions, reviews=reviews, open_prs=open_prs),
-        )
+        hechos = detect(_make_foto(now, projects=projects, sessions=sessions, reviews=reviews, open_prs=open_prs)).hechos
         self.assertEqual(len(hechos), 2)
         self.assertEqual([h.kind for h in hechos], ["F3_review_cancelled", "F3_review_cancelled"])
         self.assertEqual(
@@ -665,9 +644,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
 
         def run_at(delta_sec: int, status: str) -> tuple[Hecho, ...]:
             now = created + timedelta(seconds=delta_sec)
-            return detect(
-                None,
-                _make_foto(
+            return detect(_make_foto(
                     now,
                     projects=projects,
                     sessions=(
@@ -686,8 +663,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                         ),
                     ),
                     open_prs=(PrSnapshot("proj-s", 30, "OPEN", "sha30", "passing", now),),
-                ),
-            )
+                )).hechos
 
         for status in ("running", "pending"):
             self.assertEqual(run_at(2699, status), ())
@@ -724,15 +700,12 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             updated_at=term_ts,
             pr_numbers=(40,),
         )
-        hechos_pr = detect(
-            None,
-            _make_foto(
+        hechos_pr = detect(_make_foto(
                 now,
                 projects=projects,
                 sessions=(dead_orch, dead_worker_pr),
                 open_prs=(PrSnapshot("proj-f4", 40, "OPEN", "sha40", "passing", term_ts),),
-            ),
-        )
+            )).hechos
         self.assertEqual(len(hechos_pr), 1)
         self.assertEqual(hechos_pr[0].kind, "F4_orch_terminated")
         self.assertEqual(hechos_pr[0].target, "david")
@@ -743,9 +716,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
         )
 
         # Case 2: terminated orchestrator + live non-merged worker -> F4_orch_terminated
-        hechos_worker = detect(
-            None,
-            _make_foto(
+        hechos_worker = detect(_make_foto(
                 now,
                 projects=projects,
                 sessions=(
@@ -760,14 +731,11 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                         last_activity_at=now,
                     ),
                 ),
-            ),
-        )
+            )).hechos
         self.assertEqual([h.kind for h in hechos_worker], ["F4_orch_terminated"])
 
         # Case 3: all work done (no open PR, worker is merged or terminated) -> 0 hechos
-        hechos_done = detect(
-            None,
-            _make_foto(
+        hechos_done = detect(_make_foto(
                 now,
                 projects=projects,
                 sessions=(
@@ -791,8 +759,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                         last_activity_at=now,
                     ),
                 ),
-            ),
-        )
+            )).hechos
         self.assertEqual(hechos_done, ())
 
         # Case 4: newer live orchestrator exists -> NO F4_orch_terminated
@@ -806,15 +773,12 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             last_activity_at=now,
             updated_at=now,
         )
-        hechos_live = detect(
-            None,
-            _make_foto(
+        hechos_live = detect(_make_foto(
                 now,
                 projects=projects,
                 sessions=(dead_orch, live_orch),
                 open_prs=(PrSnapshot("proj-f4", 40, "OPEN", "sha40", "passing", now),),
-            ),
-        )
+            )).hechos
         self.assertEqual(hechos_live, ())
 
     def test_f5_stalled_2h_boundary_and_pending_work(self) -> None:
@@ -834,28 +798,22 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
 
         # At last_move + 7199s -> 0 hechos
         self.assertEqual(
-            detect(
-                None,
-                _make_foto(
+            detect(_make_foto(
                     pr_ts + timedelta(seconds=7199),
                     projects=projects,
                     sessions=sessions,
                     open_prs=open_prs,
-                ),
-            ),
+                )).hechos,
             (),
         )
 
         # At last_move + 7200s -> F5 for David and for the orchestrator
-        hechos = detect(
-            None,
-            _make_foto(
+        hechos = detect(_make_foto(
                 pr_ts + timedelta(seconds=7200),
                 projects=projects,
                 sessions=sessions,
                 open_prs=open_prs,
-            ),
-        )
+            )).hechos
         self.assertEqual(len(hechos), 2)
         self.assertEqual([h.kind for h in hechos], ["F5_stalled_2h", "F5_stalled_2h"])
         self.assertEqual([h.target for h in hechos], ["david", "orchestrator"])
@@ -870,15 +828,12 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
         self.assertIn("revisa trabajadores y sigue el plan", hechos[1].summary)
 
         # At last_move + 4h the F5 pair repeats in a new 2h bucket
-        hechos_4h = detect(
-            None,
-            _make_foto(
+        hechos_4h = detect(_make_foto(
                 pr_ts + timedelta(hours=4),
                 projects=projects,
                 sessions=sessions,
                 open_prs=open_prs,
-            ),
-        )
+            )).hechos
         self.assertEqual(len(hechos_4h), 2)
         self.assertEqual(
             [h.fact_key for h in hechos_4h],
@@ -890,15 +845,12 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
 
         # Without pending work -> 0 hechos even after 5 hours
         self.assertEqual(
-            detect(
-                None,
-                _make_foto(
+            detect(_make_foto(
                     orch_ts + timedelta(hours=5),
                     projects=projects,
                     sessions=sessions,
                     open_prs=(),
-                ),
-            ),
+                )).hechos,
             (),
         )
 
@@ -928,17 +880,14 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             pr_numbers=(738,),
         )
         # PR #744 was opened on another machine (or manually) and is not owned by any local session/review
-        hechos = detect(
-            None,
-            _make_foto(
+        hechos = detect(_make_foto(
                 now,
                 projects=projects,
                 sessions=(dead_orch, dead_worker),
                 open_prs=(
                     PrSnapshot("goncloud-orbit", 744, "OPEN", "sha744", "passing", now),
                 ),
-            ),
-        )
+            )).hechos
         self.assertEqual(hechos, ())
 
     def test_f4_triggers_when_owned_pr_remains_open(self) -> None:
@@ -966,17 +915,14 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             updated_at=term_ts,
             pr_numbers=(741,),
         )
-        hechos = detect(
-            None,
-            _make_foto(
+        hechos = detect(_make_foto(
                 now,
                 projects=projects,
                 sessions=(dead_orch, dead_worker),
                 open_prs=(
                     PrSnapshot("goncloud-orbit", 741, "OPEN", "sha741", "passing", term_ts),
                 ),
-            ),
-        )
+            )).hechos
         self.assertEqual([h.kind for h in hechos], ["F4_orch_terminated"])
 
     def test_f5_ignores_foreign_open_pr_and_its_timestamp(self) -> None:
@@ -991,17 +937,14 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             _session("goncloud-orbit-1", "goncloud-orbit", role="orchestrator", last_activity_at=orch_ts),
         )
         self.assertEqual(
-            detect(
-                None,
-                _make_foto(
+            detect(_make_foto(
                     now,
                     projects=projects,
                     sessions=idle_only,
                     open_prs=(
                         PrSnapshot("goncloud-orbit", 744, "OPEN", "sha744", "passing", owned_pr_ts),
                     ),
-                ),
-            ),
+                )).hechos,
             (),
         )
 
@@ -1019,9 +962,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                 pr_numbers=(741,),
             ),
         )
-        hechos = detect(
-            None,
-            _make_foto(
+        hechos = detect(_make_foto(
                 now,
                 projects=projects,
                 sessions=sessions_with_owned,
@@ -1029,8 +970,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
                     PrSnapshot("goncloud-orbit", 741, "OPEN", "sha741", "passing", owned_pr_ts),
                     PrSnapshot("goncloud-orbit", 744, "OPEN", "sha744", "passing", foreign_pr_ts),
                 ),
-            ),
-        )
+            )).hechos
         self.assertEqual(len(hechos), 2)
         self.assertEqual(hechos[0].kind, "F5_stalled_2h")
         self.assertEqual(hechos[0].target, "david")
@@ -1056,7 +996,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
         )
         # Round-trip serialization must accept ci_state="unknown"
         self.assertEqual(Foto.from_dict(foto.to_dict()), foto)
-        self.assertEqual(detect(None, foto), ())
+        self.assertEqual(detect(foto).hechos, ())
 
     def test_f3_ignores_cancelled_and_stalled_reviews_on_obsolete_target_sha(self) -> None:
         now = _ts("2026-11-22T13:00:00Z")
@@ -1102,7 +1042,7 @@ class TestDetectorNegativesAndBoundaries(unittest.TestCase):
             ),
             open_prs=(PrSnapshot("proj-sha", 88, "OPEN", new_sha, "passing", now),),
         )
-        hechos = detect(None, foto)
+        hechos = detect(foto).hechos
         self.assertEqual([h.kind for h in hechos], ["F2_pr_approved"])
         self.assertEqual(hechos[0].fact_key, f"f2a:proj-sha:pr88:{new_sha}")
 
@@ -1304,7 +1244,7 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
             projects=(ProjectInfo(id="goncloud-orbit", github_repo=None),),
             sessions=(orch, worker),
         )
-        return detect(None, foto)
+        return detect(foto).hechos
 
     def test_open_turn_with_no_new_entry_is_hung_after_the_threshold(self) -> None:
         orch, worker = self._pair()
@@ -1336,10 +1276,8 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
             projects=(ProjectInfo(id="goncloud-orbit", github_repo=None),),
             sessions=(orch, worker),
         )
-        self.assertEqual(detect(None, foto), ())
-        hechos = detect(
-            None, foto, config=DetectorConfig(worker_stall_seconds=60)
-        )
+        self.assertEqual(detect(foto).hechos, ())
+        hechos = detect(foto, config=DetectorConfig(worker_stall_seconds=60)).hechos
         self.assertEqual([h.kind for h in hechos], ["F6_worker_hung"])
 
     def test_each_stop_point_gets_its_own_key(self) -> None:
@@ -1783,7 +1721,7 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
         reports = (
             self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
         )
-        hechos = detect(None, self._foto("2026-11-24T17:45:01Z", reports=reports))
+        hechos = detect(self._foto("2026-11-24T17:45:01Z", reports=reports)).hechos
         self.assertEqual([h.kind for h in hechos], ["F8_worker_report"])
         hecho = hechos[0]
         self.assertEqual(hecho.target, "orchestrator")
@@ -1802,23 +1740,20 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
         reports = (
             self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z"),
         )
-        hechos = detect(
-            None,
-            self._foto(
+        hechos = detect(self._foto(
                 "2026-11-24T18:29:01Z",
                 orch=self._orch("2026-11-24T18:28:23Z"),
                 worker=self._worker("2026-11-24T18:26:24.8092607Z"),
                 reports=reports,
-            ),
-        )
+            )).hechos
         self.assertEqual(hechos, ())
 
     def test_the_same_report_keeps_the_same_key_while_it_waits(self) -> None:
         reports = (
             self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
         )
-        first = detect(None, self._foto("2026-11-24T17:45:01Z", reports=reports))
-        later = detect(None, self._foto("2026-11-24T17:52:01Z", reports=reports))
+        first = detect(self._foto("2026-11-24T17:45:01Z", reports=reports)).hechos
+        later = detect(self._foto("2026-11-24T17:52:01Z", reports=reports)).hechos
         self.assertEqual([h.fact_key for h in first], [h.fact_key for h in later])
 
     def test_two_reports_in_one_tick_are_one_fact_keyed_by_the_newest(self) -> None:
@@ -1826,7 +1761,7 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
             self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
             self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z"),
         )
-        hechos = detect(None, self._foto("2026-11-24T17:45:01Z", reports=reports))
+        hechos = detect(self._foto("2026-11-24T17:45:01Z", reports=reports)).hechos
         self.assertEqual([h.kind for h in hechos], ["F8_worker_report"])
         self.assertTrue(hechos[0].fact_key.endswith("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b"))
         self.assertIn("2 reportes sin entregar", hechos[0].summary)
@@ -1836,8 +1771,8 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
         old = self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z")
         new = self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z")
         self.assertNotEqual(
-            detect(None, self._foto("2026-11-24T17:43:20Z", reports=(old,)))[0].fact_key,
-            detect(None, self._foto("2026-11-24T17:45:01Z", reports=(old, new)))[0].fact_key,
+            detect(self._foto("2026-11-24T17:43:20Z", reports=(old,))).hechos[0].fact_key,
+            detect(self._foto("2026-11-24T17:45:01Z", reports=(old, new))).hechos[0].fact_key,
         )
 
     def test_a_terminated_worker_report_is_news(self) -> None:
@@ -1845,14 +1780,11 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
         reports = (
             self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
         )
-        hechos = detect(
-            None,
-            self._foto(
+        hechos = detect(self._foto(
                 "2026-11-24T17:45:01Z",
                 worker=self._worker(is_terminated=True),
                 reports=reports,
-            ),
-        )
+            )).hechos
         self.assertEqual([h.kind for h in hechos], ["F8_worker_report"])
 
     def test_a_report_written_during_the_coordinators_turn_is_not_seen(self) -> None:
@@ -1877,7 +1809,7 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
             ),
         )
         report = self._report("rpt_d8945793-0495-4cee-80da-fbf796a932f5", "2026-11-24T17:17:15Z")
-        hechos = detect(None, self._foto("2026-11-24T17:19:01Z", orch=orch, reports=(report,)))
+        hechos = detect(self._foto("2026-11-24T17:19:01Z", orch=orch, reports=(report,))).hechos
         self.assertEqual([h.kind for h in hechos], ["F8_worker_report"])
 
     def test_a_report_before_the_coordinators_last_turn_is_seen(self) -> None:
@@ -1900,7 +1832,7 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
             ),
         )
         report = self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z")
-        hechos = detect(None, self._foto("2026-11-24T18:29:01Z", orch=orch, reports=(report,)))
+        hechos = detect(self._foto("2026-11-24T18:29:01Z", orch=orch, reports=(report,))).hechos
         self.assertEqual(hechos, ())
 
     def test_a_checkpoint_is_not_something_to_read(self) -> None:
@@ -1912,7 +1844,7 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
             created_at=_ts("2026-11-24T17:42:32.575454Z"),
         )
         self.assertEqual(
-            detect(None, self._foto("2026-11-24T17:45:01Z", reports=(checkpoint,))), ()
+            detect(self._foto("2026-11-24T17:45:01Z", reports=(checkpoint,))).hechos, ()
         )
 
     def test_the_notice_fits_the_message_cap_with_production_ids(self) -> None:
@@ -1920,7 +1852,7 @@ class TestTheReportTheCoordinatorNeverSaw(unittest.TestCase):
             self._report("rpt_94574b08-8552-4ca4-85ce-b8bd2c60de64", "2026-11-24T17:42:32.575454Z"),
             self._report("rpt_9b1a5e42-b41b-4ea8-87dc-e08875e27e5b", "2026-11-24T17:44:15.6168078Z"),
         )
-        hecho = detect(None, self._foto("2026-11-24T17:45:01Z", reports=reports))[0]
+        hecho = detect(self._foto("2026-11-24T17:45:01Z", reports=reports)).hechos[0]
         notice = f"[TIMBRE] {hecho.kind} ({hecho.project_id}): {hecho.summary}"
         self.assertLessEqual(len(notice), 400)
 
@@ -1950,7 +1882,7 @@ class TestTheWorkerNobodyAnnounced(unittest.TestCase):
         prev = self._foto(0, self._orch(), self._worker("orbit-2"))
         curr = self._foto(60, self._orch(), self._worker("orbit-2"), self._worker("orbit-3"))
 
-        hechos = detect(prev, curr)
+        hechos = detect(curr, baseline=Baseline.from_foto(prev)).hechos
 
         self.assertEqual([h.kind for h in hechos], ["F9_worker_new"])
         self.assertEqual(hechos[0].session_id, "orbit-3")
@@ -1960,11 +1892,11 @@ class TestTheWorkerNobodyAnnounced(unittest.TestCase):
         self.assertIn("Compuerta de plan", hechos[0].summary)
 
         later = self._foto(120, self._orch(), self._worker("orbit-2"), self._worker("orbit-3"))
-        self.assertEqual(detect(curr, later), ())
+        self.assertEqual(detect(later, baseline=Baseline.from_foto(curr)).hechos, ())
 
     def test_without_a_previous_foto_no_worker_counts_as_new(self) -> None:
         curr = self._foto(60, self._orch(), self._worker("orbit-2"), self._worker("orbit-3"))
-        self.assertEqual(detect(None, curr), ())
+        self.assertEqual(detect(curr).hechos, ())
 
     def test_a_new_coordinator_or_a_dead_worker_is_not_announced(self) -> None:
         prev = self._foto(0, self._orch())
@@ -1974,13 +1906,13 @@ class TestTheWorkerNobodyAnnounced(unittest.TestCase):
             self._orch("orbit-9"),
             self._worker("orbit-4", is_terminated=True),
         )
-        self.assertEqual(detect(prev, curr), ())
+        self.assertEqual(detect(curr, baseline=Baseline.from_foto(prev)).hechos, ())
 
     def test_the_notice_keeps_its_action_whole_under_the_cap(self) -> None:
         long_id = "goncloud-orbit-temporada-invierno-" + "x" * 30
         prev = self._foto(0, self._orch())
         curr = self._foto(60, self._orch(), self._worker(long_id))
-        (hecho,) = detect(prev, curr)
+        (hecho,) = detect(curr, baseline=Baseline.from_foto(prev)).hechos
         message = f"[TIMBRE] {hecho.kind} (orbit): {hecho.summary}"
         self.assertLessEqual(len(message), 400)
         self.assertTrue(message.endswith("antes de que siga programando."))
@@ -2019,7 +1951,7 @@ class TestTheCiFactsCarryTheirPr(unittest.TestCase):
             )
 
         newcomer = _session("proj-ci-3", "proj-ci", activity="active", last_activity_at=t1)
-        hechos = detect(foto(t0, "pending"), foto(t1, "passing", newcomer))
+        hechos = detect(foto(t1, "passing", newcomer), baseline=Baseline.from_foto(foto(t0, "pending"))).hechos
 
         self.assertEqual(
             [(h.kind, h.fact_key, h.pr_number) for h in hechos if h.kind.startswith(("F2", "F3"))],
@@ -2091,7 +2023,7 @@ class TestTheCoordinatorReadsSpanish(unittest.TestCase):
         )
 
     def test_coordinator_summaries_are_spanish(self) -> None:
-        hechos = detect(self._foto(self.t0, "pending"), self._foto(self.t1, "passing"))
+        hechos = detect(self._foto(self.t1, "passing"), baseline=Baseline.from_foto(self._foto(self.t0, "pending"))).hechos
         rerun = "Lanza otra con ao review trigger proj-es-2 --rerun o con otro revisor."
 
         self.assertEqual(
@@ -2130,7 +2062,7 @@ class TestTheCoordinatorReadsSpanish(unittest.TestCase):
             "pr0": 99900,
         }
         late = self.t0 + timedelta(days=7)
-        hechos = detect(self._foto(self.t0, "pending", **long), self._foto(late, "passing", **long))
+        hechos = detect(self._foto(late, "passing", **long), baseline=Baseline.from_foto(self._foto(self.t0, "pending", **long))).hechos
         self.assertEqual(len(hechos), 8)
         for hecho in hechos:
             with self.subTest(fact_key=hecho.fact_key):
@@ -2179,7 +2111,7 @@ class TestTheCoordinatorReadsSpanish(unittest.TestCase):
                             open_prs=(PrSnapshot(pid, 10, "OPEN", _sha(10), ci, at),),  # type: ignore[arg-type]
                         )
 
-                    hechos = detect(foto(self.t0, "pending"), foto(self.t0 + timedelta(seconds=1001), state))
+                    hechos = detect(foto(self.t0 + timedelta(seconds=1001), state), baseline=Baseline.from_foto(foto(self.t0, "pending"))).hechos
                     self.assertEqual([h.kind for h in hechos], ["F1_worker_idle", "F2_ci_done"])
                     spanish = plan(hechos)
                     self.assertEqual(spanish, plan(tuple(english(h) for h in hechos)))
