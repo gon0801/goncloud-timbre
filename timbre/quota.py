@@ -494,7 +494,9 @@ def step(
     named no provider for; it is injected so the machine itself never reads AO.
     """
     waits = {pid: _copy_wait(wait) for pid, wait in book.waits.items()}
-    answered = {pid: set(ids) for pid, ids in book.answered.items()}
+    # Ordered, not a set: a project this tick does not touch must come back with the
+    # same `ignored_failed_turns` order the state file had.
+    answered = {pid: list(ids) for pid, ids in book.answered.items()}
     blocked: set[str] = set()
     probes: list[Hecho] = []
     notices: list[EntryNotice] = []
@@ -549,7 +551,7 @@ def step(
         )
 
     return QuotaStep(
-        book=QuotaBook(waits, {pid: sorted(ids) for pid, ids in answered.items()}),
+        book=QuotaBook(waits, answered),
         blocked=frozenset(blocked),
         probes=tuple(probes),
         notices=tuple(notices),
@@ -560,7 +562,7 @@ def step(
 def _resolve_wait(
     pid: str,
     waits: dict[str, QuotaWait],
-    answered: dict[str, set[str]],
+    answered: dict[str, list[str]],
     turns: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
     now: datetime,
     default_provider: ProviderLookup,
@@ -585,7 +587,7 @@ def _close_on_healthy_turn(
     pid: str,
     wait: QuotaWait | None,
     turns: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
-    answered: dict[str, set[str]],
+    answered: dict[str, list[str]],
     events: list[Event],
 ) -> tuple[QuotaWait | None, list[tuple[datetime, SessionSnapshot, TurnSnapshot]]]:
     """A completion after the wait closes it and answers every failure it hides."""
@@ -619,7 +621,7 @@ def _close_on_healthy_turn(
             )
         )
     if ignored:
-        answered[pid] = ignored
+        answered[pid] = sorted(ignored)
     return wait, active
 
 

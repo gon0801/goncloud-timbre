@@ -441,6 +441,8 @@ class TestStep(unittest.TestCase):
                     kind=ProviderStopKind.QUOTA_WITH_TIME,
                     resume_at=_utc("2026-11-24T11:06:11Z"),
                     next_check=_utc("2026-11-24T11:06:11Z"),
+                    seen_turn_ids=["turn-z", "turn-q"],
+                    source_turn_id="turn-q",
                 )
             }
         )
@@ -448,14 +450,32 @@ class TestStep(unittest.TestCase):
         result = _step(book, _foto(now, _session(completed=(healthy,))), now=now)
 
         self.assertTrue(result.book.is_empty())
-        self.assertEqual(result.book.answered_for(STEP_PID), frozenset({"turn-q"}))
-        # The answered order the state file had is kept, not re-sorted.
-        self.assertEqual(result.book.to_answered(), {STEP_PID: ["turn-q"]})
+        self.assertEqual(result.book.answered_for(STEP_PID), frozenset({"turn-q", "turn-z"}))
+        # The answered turns a completion retires are written sorted, as the old
+        # in-place machine did.
+        self.assertEqual(result.book.to_answered(), {STEP_PID: ["turn-q", "turn-z"]})
         self.assertEqual(
             [(event.name, event.fields["turn_id"]) for event in result.events],
             [("quota_wait_exit", "turn-back")],
         )
         self.assertEqual(result.blocked, frozenset())
+
+    def test_answered_order_survives_for_a_project_the_machine_did_not_touch(self) -> None:
+        now = _utc("2026-11-24T09:15:00Z")
+        book = QuotaBook(
+            {STEP_PID: _wait()},
+            {STEP_PID: ["turn-9"], "proj-b": ["turn-2", "turn-1"]},
+        )
+        result = _step(book, _foto(now), now=now)
+
+        # Neither project had a healthy turn this tick, so nothing is re-sorted: the
+        # state file's order goes back exactly as it came.
+        self.assertEqual(
+            result.book.to_answered(),
+            {STEP_PID: ["turn-9"], "proj-b": ["turn-2", "turn-1"]},
+        )
+        original = book.to_answered()
+        self.assertEqual(original, {STEP_PID: ["turn-9"], "proj-b": ["turn-2", "turn-1"]})
 
     def test_a_new_hour_visible_later_is_adopted_without_a_new_kind(self) -> None:
         now = _utc("2026-11-24T10:05:00Z")
