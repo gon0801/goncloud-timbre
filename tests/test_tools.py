@@ -241,8 +241,10 @@ class TestRedactState(unittest.TestCase):
 
 class TestReplayDiffGuards(unittest.TestCase):
     def test_a_reversal_that_needs_export_v1_says_so_instead_of_running(self) -> None:
+        from unittest import mock
+
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with mock.patch.object(replay_diff, "has_export_v1", return_value=False), contextlib.redirect_stdout(out):
             code = replay_diff.main(["--base", "c46fabe", "--seeds", "1", "--reverse", "3", "--variant", "a"])
         self.assertEqual(code, replay_diff.EXIT_NEEDS_LATER_PR)
         self.assertIn("requiere PR5", out.getvalue())
@@ -512,8 +514,8 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
     def test_the_lost_f2b_of_seed_17_is_an_undeclared_difference(self) -> None:
         # Seed 17 had a full gh page at tick 4; the old tool called anything after it B7.
         with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "                paused_project_ids=frozenset(blocked_pids),\n",
-                                 "                paused_project_ids=frozenset(),\n")
+            head = _mutated_tree(Path(tmp), "                frozenset(blocked_pids)\n                | failed_project_ids\n",
+                                 "                frozenset()\n                | failed_project_ids\n")
             code, output = self._diff(head, "--seed-list", "17")
         self.assertEqual(code, replay_diff.EXIT_DIFF)
         self.assertIn("semilla 17: DISTINTA en el tick 13", output)
@@ -527,6 +529,17 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
         for seed in (17, 24, 43):
             self.assertRegex(output, rf"semilla {seed}: DISTINTA en el tick \d+")
         self.assertIn("3 semillas, 3 con diferencias no declaradas", output)
+
+    def test_the_first_head_tick_can_be_told_not_to_write(self) -> None:
+        # P1-3: after a cut, the head's first tick may end without saving; the replay
+        # still has to see the difference a real regression leaves.
+        with tempfile.TemporaryDirectory() as tmp:
+            head = _mutated_tree(Path(tmp), "hexdigest()[:24]", "hexdigest()[:23]", module="keys.py")
+            code, output = self._diff(
+                head, "--seed-list", "17", "--cut-migration", "5", "--no-write-first"
+            )
+        self.assertEqual(code, replay_diff.EXIT_DIFF)
+        self.assertIn("semilla 17: DISTINTA", output)
 
     def test_the_spanish_f2b_is_declared_and_a_bent_one_is_not(self) -> None:
         spanish = 'f"PR #{num} en {pr.head_sha[:8]}: CI terminó {_CI_DONE[pr.ci_state]}"'

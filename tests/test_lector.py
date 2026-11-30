@@ -12,6 +12,7 @@ import unittest
 
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
 from timbre.detector import detect
+from timbre.ledger import Baseline
 from timbre.lector import (
     MACOS_AO_FALLBACK,
     CmdResult,
@@ -1263,7 +1264,7 @@ class TestReadFoto(unittest.TestCase):
         )
         # Unowned PRs (not in any local session's pr_numbers or reviews) must not trigger F4
         # so PRs opened on other machines sharing this repo do not fire false alerts.
-        hechos = detect(None, outcome.foto)
+        hechos = detect(outcome.foto).hechos
         self.assertEqual(hechos, ())
 
     def test_shared_repo_unowned_pr_does_not_attribute_to_historical_finished_project(
@@ -1376,7 +1377,7 @@ class TestReadFoto(unittest.TestCase):
             [(pr.project_id, pr.number) for pr in out_active.foto.open_prs],
             [("orbit-current", 800)],
         )
-        self.assertEqual(detect(None, out_active.foto), ())
+        self.assertEqual(detect(out_active.foto).hechos, ())
 
         # Subcase B: orbit-old finished last month; orbit-current has live idle orch (0 workers)
         runner_idle = FakeRunner(
@@ -1471,7 +1472,7 @@ class TestReadFoto(unittest.TestCase):
             [(pr.project_id, pr.number) for pr in out_idle.foto.open_prs],
             [("orbit-current", 801)],
         )
-        self.assertEqual(detect(None, out_idle.foto), ())
+        self.assertEqual(detect(out_idle.foto).hechos, ())
 
     def test_shared_repo_recent_crash_not_masked_by_sibling_live_worker(self) -> None:
         captured = datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc)
@@ -1580,7 +1581,7 @@ class TestReadFoto(unittest.TestCase):
             [(pr.project_id, pr.number) for pr in outcome.foto.open_prs],
         )
         # Unowned PR #735 does not trigger F4 unless owned by a local session/review.
-        hechos = detect(None, outcome.foto)
+        hechos = detect(outcome.foto).hechos
         self.assertEqual(hechos, ())
 
     def test_shared_repo_crashed_pr_attribution_stable_across_24h_wall_clock(self) -> None:
@@ -1684,7 +1685,7 @@ class TestReadFoto(unittest.TestCase):
                     [("orbit-temporada-01", 735)],
                 )
                 # Unowned PR #735 does not trigger F4 across multi-machine shared repos.
-                hechos = detect(None, out.foto)
+                hechos = detect(out.foto).hechos
                 self.assertEqual(hechos, ())
 
     def test_standalone_projectless_session_is_skipped_without_blinding_projects(self) -> None:
@@ -3164,7 +3165,7 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
         self.assertEqual(outcome.foto.reviews[0].status, "complete")
         self.assertEqual(outcome.foto.reviews[0].verdict, "approved")
 
-        detected = detect(None, outcome.foto)
+        detected = detect(outcome.foto).hechos
         kinds = {h.kind for h in detected}
         self.assertIn("F2_pr_approved", kinds)
 

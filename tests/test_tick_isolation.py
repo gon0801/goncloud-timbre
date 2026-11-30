@@ -154,13 +154,17 @@ class TestTickIsolation(unittest.TestCase):
             self.assertEqual(report.status, "ok")
             self.assertEqual(world.sends, ["alpha-orch"])
             self.assertEqual(telegram.texts, [])
-            saved = json.loads((Path(td) / "last_foto.json").read_text(encoding="utf-8"))
-            # The session whose read failed stays in the Foto, with its gap.
-            self.assertIn("beta-1", [s["id"] for s in saved["sessions"]])
-            self.assertEqual(
-                [(g["scope"], g["fault"], g["project_ids"], g["session_id"]) for g in saved["gaps"]],
-                [("project", "missing", ["beta"], "beta-1")],
+            saved = json.loads((Path(td) / "state.json").read_text(encoding="utf-8"))
+            # The session whose read failed stays known in the baseline, so reading it
+            # again is not a new worker.
+            self.assertTrue(
+                {("alpha", "alpha-1"), ("beta", "beta-1")}
+                <= {tuple(pair) for pair in saved["baseline"]["sessions"]}
             )
+            world.sends.clear()
+            second = tick(Path(td), world, telegram, NOW)
+            self.assertEqual(second.status, "ok")
+            self.assertEqual(world.sends, [])
 
     def test_drift_alert_sounds_once_per_template_not_per_session(self) -> None:
         # Case F: today one vanished worker per tick is one Telegram each. A vanished

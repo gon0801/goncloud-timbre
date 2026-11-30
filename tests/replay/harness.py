@@ -177,7 +177,7 @@ def project_state(state_dir: Path) -> dict[str, Any]:
     sent = {
         key: [entry.get("status"), entry.get("client_message_id")]
         for key, entry in sorted((state.get("sent_keys") or {}).items())
-        if isinstance(entry, dict)
+        if isinstance(entry, dict) and not entry.get("legacy_covered_idle")
     }
     quota = {
         pid: {name: wait.get(name) for name in

@@ -154,7 +154,7 @@ class TestTheCodeReadsTheTable(unittest.TestCase):
 
         foto = Foto(SCHEMA_VERSION, "m", "0.15.7", T0, (), (session("orch", "orchestrator", "idle"),
                     session("w1", "worker", "active")), (), ())
-        hechos = detect(None, foto)
+        hechos = detect(foto).hechos
         self.assertEqual(
             sorted((h.kind, h.target) for h in hechos),
             [("F5_stalled_2h", "david"), ("F5_stalled_2h", "orchestrator")],
