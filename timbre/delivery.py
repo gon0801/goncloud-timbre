@@ -31,11 +31,11 @@ from timbre.decide import (
     Plan,
     PlannedNotice,
     Remigrated,
-    _friendly_machine_name,
     ci_edge,
     fact_client_message_id,
     format_notice_message,
 )
+from timbre.texts import escalation_text
 from timbre.guard import Notifier, NotifyResult, make_ssh_telegram_notifier
 from timbre.ledger import (
     AlertPhase,
@@ -532,13 +532,7 @@ class _Delivery:
             )
             return
         streak_count = self.ledger.attention.streak(pid)
-        friendly = _friendly_machine_name(self.machine)
-        text = (
-            f"Timbre en {friendly}, proyecto {pid}.\n"
-            f"El coordinador no respondió después de {streak_count} avisos seguidos. "
-            f"Pausé las alertas de este proyecto. "
-            f"Revisa Agent Orchestrator en {friendly} y reactívalo con timbre silence rm {pid}."
-        )
+        text = escalation_text(self.machine, pid, streak_count)
         out = self.say(
             DavidAlert(
                 timbre_keys.escalation(pid, self.at),

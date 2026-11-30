@@ -50,6 +50,7 @@ from timbre.models import (
     format_utc_timestamp,
 )
 from timbre.quota import after_probes
+from timbre.texts import contract_text, state_corruption_text
 from timbre.source import code_commit
 from timbre.store import (
     OsLock,
@@ -202,14 +203,7 @@ class TickEnv:
         return self.ledger
 
     def _state_error(self, exc: StateCorruptionError, marker: Path) -> None:
-        friendly = _friendly_name(self.machine)
-        text = (
-            f"Timbre en {friendly}.\n"
-            f"El archivo interno {exc.path.name} está dañado y Timbre se detuvo para no repetir avisos.\n"
-            "Qué significa: en esa máquina el timbre no puede llevar la cuenta de avisos hasta que "
-            "el archivo se repare.\n"
-            f"Hace falta que alguien borre o repare {exc.path} y vuelva a arrancar el timbre."
-        )
+        text = state_corruption_text(self.machine, exc.path)
         fingerprint = _corrupt_fingerprint(exc.path)
         notified = False
         deduped = False
@@ -310,15 +304,13 @@ class TickEnv:
     def _contract_error(self, outcome: CliContractError) -> None:
         """A global command broke its contract: one alert per machine, version and template."""
         drift_key = timbre_keys.drift(self.machine, outcome.ao_version, outcome.command)
-        text = (
-            f"Timbre en {_friendly_name(self.machine)}.\n"
-            f"Contrato roto con Agent Orchestrator {outcome.ao_version}: devolvió una respuesta "
-            "que Timbre no entiende y este ciclo se detuvo.\n"
-            f"Proyecto: {outcome.project_id or 'sin determinar'}. "
-            f"Sesión: {outcome.session_id or 'sin determinar'}.\n"
-            "Significa que ese ciclo no pudo revisar el estado; los demás ciclos siguen. "
-            "No hace falta que hagas nada si pasa una sola vez; si se repite, revisa la versión "
-            f"de Agent Orchestrator en {_friendly_name(self.machine)}."
+        text = contract_text(
+            machine=self.machine,
+            ao_version=outcome.ao_version,
+            project_id=outcome.project_id,
+            session_id=outcome.session_id,
+            stopped=True,
+            follow_up="Significa que ese ciclo no pudo revisar el estado; los demás ciclos siguen.",
         )
         alert = DavidAlert(
             fact_key=drift_key, text=text, kind="cli_contract_error"
@@ -390,12 +382,6 @@ class TickEnv:
             ao_version=ao_version,
             code_commit=self.commit,
         )
-
-
-def _friendly_name(machine: str) -> str:
-    from timbre.decide import _friendly_machine_name
-
-    return _friendly_machine_name(machine)
 
 
 def _corrupt_fingerprint(path: Path) -> str:

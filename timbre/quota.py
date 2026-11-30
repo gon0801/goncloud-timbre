@@ -34,6 +34,7 @@ from timbre.models import (
     format_utc_timestamp,
     parse_utc_timestamp,
 )
+from timbre.texts import entry_text, probe_summary
 
 QUOTA_GRACE = timedelta(minutes=2)
 QUOTA_TEXT_TZ = timezone(timedelta(hours=8))
@@ -180,85 +181,6 @@ def next_check_after_probe(
     if kind is ProviderStopKind.QUOTA_WITH_TIME and resume_at is not None and resume_at > now:
         return resume_at
     return now + probe_interval(kind)
-
-
-def entry_text(
-    *,
-    kind: ProviderStopKind,
-    project_id: str,
-    machine_name: str,
-    provider: str | None,
-    default_provider: str | None = None,
-    resume_at: datetime | None,
-    now: datetime,
-) -> str:
-    """The one notice David gets when a project enters a provider wait.
-
-    `provider` is the account the error text named, which is certain. A session can
-    be spawned with a model of its own, so the project default is context, never a
-    claim about which account is empty: sending David to top up the wrong one costs
-    a top-up and leaves the project stopped.
-    """
-    if (
-        kind is ProviderStopKind.QUOTA_WITH_TIME
-        and resume_at is not None
-        and resume_at > now
-    ):
-        hour = format_vancouver_hhmm(resume_at)
-        return (
-            f"Se acabó la cuota en {project_id} (Timbre en {machine_name}).\n"
-            f"Retomo solo a las {hour} Vancouver. No necesitas hacer nada."
-        )
-    if kind is ProviderStopKind.BALANCE:
-        if provider is not None:
-            return (
-                f"Se acabó el saldo en {provider} para {project_id} "
-                f"(Timbre en {machine_name}).\n"
-                "Recarga saldo; retomo solo cuando haya. No necesitas hacer nada más."
-            )
-        hint = (
-            f"Proveedor por defecto del proyecto: {default_provider}. "
-            if default_provider is not None
-            else ""
-        )
-        return (
-            f"Se acabó el saldo en {project_id} (Timbre en {machine_name}).\n"
-            f"{hint}Recarga saldo; retomo solo cuando haya. No necesitas hacer nada más."
-        )
-    return (
-        f"Se paró el proveedor en {project_id} (Timbre en {machine_name}).\n"
-        "No sé cuándo vuelve; pruebo cada 15 min. No necesitas hacer nada."
-    )
-
-
-def probe_summary(kind: ProviderStopKind, provider: str | None) -> str:
-    """What the coordinator is told on each touch while the project is held."""
-    who = provider or "el proveedor"
-    if kind is ProviderStopKind.QUOTA_WITH_TIME:
-        return (
-            "volvió la cuota. Revisa los trabajadores con turno fallido y "
-            "reanúdalos con ao send; luego sigue el plan."
-        )
-    if kind is ProviderStopKind.BALANCE:
-        return (
-            f"puede que ya haya saldo en {who}. Revisa los trabajadores con turno "
-            "fallido y reanúdalos con ao send, sin cambiar de modelo; luego sigue el plan."
-        )
-    return (
-        "prueba si el proveedor ya responde. Revisa los trabajadores con turno "
-        "fallido y reanúdalos con ao send, sin cambiar de modelo; luego sigue el plan."
-    )
-
-
-def format_vancouver_hhmm(instant: datetime) -> str:
-    """Format an instant as HH:MM in Vancouver (America/Vancouver, UTC-7 on 2026-11-23)."""
-    try:
-        from zoneinfo import ZoneInfo
-
-        local = instant.astimezone(ZoneInfo("America/Vancouver"))
-    except Exception:
-        local = instant.astimezone(timezone(timedelta(hours=-7)))
-    return local.strftime("%H:%M")
 
 
 # -- the persisted piece ------------------------------------------------------------

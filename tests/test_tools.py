@@ -811,13 +811,13 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
             self.assertIn("2 semillas, 2 con diferencias no declaradas", out.getvalue())
 
     def test_the_spanish_f2b_is_declared_and_a_bent_one_is_not(self) -> None:
-        spanish = 'f"PR #{num} en {pr.head_sha[:8]}: CI terminó {_CI_DONE[pr.ci_state]}"'
+        spanish = 'f"PR #{pr_number} en {head_sha[:8]}: CI terminó {_CI_DONE[ci_state]}"'
         with tempfile.TemporaryDirectory() as tmp:
             english = _mutated_tree(Path(tmp) / "en", spanish,
-                                    'f"PR #{num} CI pending -> {pr.ci_state} on {pr.head_sha[:8]}"',
-                                    module="detector.py")
+                                    'f"PR #{pr_number} CI pending -> {ci_state} on {head_sha[:8]}"',
+                                    module="texts.py")
             bent = _mutated_tree(Path(tmp) / "bent", '"passing": "con éxito", "failing": "con fallo"',
-                                 '"passing": "con fallo", "failing": "con éxito"', module="detector.py")
+                                 '"passing": "con fallo", "failing": "con éxito"', module="texts.py")
             outputs = {}
             for name, head in (("cabeza", ROOT), ("doblada", bent)):
                 out = io.StringIO()

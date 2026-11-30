@@ -22,8 +22,9 @@ from timbre.lector import (
     read_project,
     resolve_ao_binary,
 )
-from timbre.models import NOTICE_PREFIX, CliContractError, DaemonOffline, SessionSnapshot
+from timbre.models import CliContractError, DaemonOffline, SessionSnapshot
 from timbre.store import atomic_write_json, atomic_write_text, default_state_dir
+from timbre.texts import rules_synced_notice
 
 BLOCK_BEGIN = "<!-- TIMBRE-RULES:BEGIN -->"
 BLOCK_END = "<!-- TIMBRE-RULES:END -->"
@@ -330,10 +331,7 @@ def _notify_live_coordinators(
     except OSError as exc:
         return None, (), (*errors, f"{path}: {exc}")
 
-    message = (
-        f"{NOTICE_PREFIX}Reglas del coordinador actualizadas: lee entero {path} y aplícalas "
-        "desde ahora; reemplazan las reglas Timbre que recibiste al arrancar."
-    )
+    message = rules_synced_notice(path)
     guard = ActionGuard(coordinators)
     notified: list[str] = []
     for session in coordinators:

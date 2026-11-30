@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "timbre"
 NOTICE_PREFIX_LITERAL = "[TIMBRE]"
 # The modules that build or check a coordinator notice: none may spell the cap.
-NOTICE_MODULES = ("guard.py", "decide.py", "delivery.py", "detector.py", "rules.py")
+NOTICE_MODULES = ("guard.py", "decide.py", "delivery.py", "detector.py", "rules.py", "texts.py")
 
 
 # The modules that build fact keys: each key comes from its function in `keys.py`.

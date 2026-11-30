@@ -17,15 +17,13 @@ from timbre.quota import (
     after_probes,
     classify_provider_stop,
     entry_next_check,
-    entry_text,
-    format_vancouver_hhmm,
     is_quota_error,
     next_check_after_probe,
     probe_interval,
-    probe_summary,
     step,
     supersedes,
 )
+from timbre.texts import entry_text, format_vancouver_hhmm, probe_summary
 
 REAL_2311 = (
     'ACP session/prompt: {"code":-32603,"message":"Internal error: Usage limit reached '
