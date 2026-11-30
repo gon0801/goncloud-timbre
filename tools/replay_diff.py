@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Compare Timbre's outward behaviour between a base commit and the working tree.
 
-    python3 tools/replay_diff.py --base 0ff120c --seeds 500
-    python3 tools/replay_diff.py --base 0ff120c --seeds 500 --cut-migration 5
-    python3 tools/replay_diff.py --base 0ff120c --seeds 500 --cut-migration 5 --no-write-first
-    python3 tools/replay_diff.py --base 0ff120c --seeds 500 --reverse 6 --variant emergency
-    python3 tools/replay_diff.py --base c46fabe --seeds 50 --write-golden tests/replay/golden
+    python3 tools/replay_diff.py --base 3cad82d --seeds 500
+    python3 tools/replay_diff.py --base 3cad82d --seeds 50 --write-golden tests/replay/golden
 
 Which base. A refactor is compared against the commit it changes, with no declared
 differences at all. For the rest of wave 1 that is `0ff120c` (main with B4 and B7);
@@ -20,19 +17,9 @@ harness (`tests/replay/`). Traces are compared tick by tick: `ao send` and
 `--recover-only` argv, Telegram texts, silences added, dry-run announcements, the
 semantic state projection and the tick status.
 
-Modes:
-- default: base and head run the whole scenario; the traces must match.
-- `--cut-migration K`: the base runs ticks [0, K) and the head the rest on the same
-  state dir; the result must match the base alone (a migration neither resends nor
-  loses). `--no-write-first` makes the head's first tick end without saving (AO
-  down on tick K, in the reference too), the case of §4.3.
-- `--reverse K --variant V`: the head runs K ticks and an older tree takes over on
-  the same state dir (§4.4). `emergency` (checkout without export) runs today. `a`,
-  `b` and `c` need `timbre state export-v1` (PR5); `c` and `d` need the PR4 merge
-  (`--pr4 <sha>`). Without them the tool says so and exits 3: it never pretends.
-- `--write-golden DIR`: record the base traces for the seeds. A seed whose head
-  trace differs is written only when `declared_difference` names it (B4, textos or
-  both), and then the head trace goes next to it under `head_ticks`.
+`--write-golden DIR` records the base traces for the seeds. A seed whose head
+trace differs is written only when `declared_difference` names it (B4, textos or
+both), and then the head trace goes next to it under `head_ticks`.
 
 A difference is declared only when it is proven, never because of what the scenario
 contains:
@@ -67,7 +54,7 @@ contains:
     nothing is declared. `F2b-silencio+textos` when PR-ES's text is the other half.
   `--strict` turns all of them off.
 
-Standard library only. Exit codes: 0 same, 1 differences, 2 usage, 3 needs a later PR.
+Standard library only. Exit codes: 0 same, 1 differences, 2 usage.
 """
 
 from __future__ import annotations
@@ -89,7 +76,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "tests" / "replay" / "run_scenario.py"
 GOLDEN_DIR = ROOT / "tests" / "replay" / "golden"
-EXIT_SAME, EXIT_DIFF, EXIT_USAGE, EXIT_NEEDS_LATER_PR = 0, 1, 2, 3
+EXIT_SAME, EXIT_DIFF, EXIT_USAGE = 0, 1, 2
 ESCALATION_MARK = "El coordinador no respondió"
 
 
@@ -109,17 +96,6 @@ def remove_worktree(path: Path) -> None:
     subprocess.run(["git", "-C", str(ROOT), "worktree", "prune"], capture_output=True, text=True)
 
 
-def has_export_v1(tree: Path) -> bool:
-    """True once the tree's CLI has `timbre state export-v1` (PR5)."""
-    probe = (
-        "import sys; sys.path.insert(0, sys.argv[1]); from timbre.cli import main\n"
-        "try:\n    main(['state', 'export-v1', '--help'])\nexcept SystemExit as e:\n"
-        "    sys.exit(0 if e.code in (0, None) else 1)\nsys.exit(1)"
-    )
-    res = subprocess.run([sys.executable, "-I", "-c", probe, str(tree)], capture_output=True, text=True)
-    return res.returncode == 0
-
-
 # -- running -------------------------------------------------------------------------
 
 
@@ -133,24 +109,6 @@ def run_full(tree: Path, seed: int, *, include_gaps: bool, offline_at: int | Non
     if state_json:
         cmd.append("--state-json")
     return _run(cmd)
-
-
-def run_chain(segments: list[tuple[Path, int, int, bool]], seed: int, *, include_gaps: bool,
-              offline_at: int | None = None) -> list[dict[str, Any]]:
-    """Run consecutive tick ranges, each in its tree, on one shared workspace."""
-    ticks: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(prefix="replay-chain-") as work:
-        for tree, start, stop, export_after in segments:
-            cmd = [sys.executable, "-I", str(RUNNER), "--tree", str(tree), "--seeds", str(seed),
-                   "--work", work, "--ticks", f"{start}:{stop}"]
-            if include_gaps:
-                cmd.append("--include-gaps")
-            if offline_at is not None:
-                cmd += ["--offline-at", str(offline_at)]
-            if export_after:
-                cmd.append("--export-after")
-            ticks.extend(_run(cmd)["ticks"])
-    return ticks
 
 
 def _run(cmd: list[str]) -> dict[str, Any]:
@@ -724,6 +682,37 @@ def _held_before(base_held: list[Any], head_held: list[Any], key: str, index: in
     return any(key in (base_held[i] or {}) and key in (head_held[i] or {}) for i in range(index))
 
 
+def sticky_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
+    """True only when every difference is the sticky nonstandard marks the base pruned.
+
+    PR11 keeps a sticky mark forever, so after a clock jump over the 7-day TTL the
+    base's `sent-` lists the `nonstd:` keys it dropped and the head's does not. The
+    marks of two sessions may expire on different ticks, so every differing tick is
+    checked, not only the first: each one must remove only `nonstd:` keys and add
+    none, and every other field and tick must be identical.
+    """
+    if len(base) != len(head):
+        return False
+    differing = [index for index in range(len(base)) if base[index] != head[index]]
+    if not differing:
+        return False
+    removed_any = False
+    for index in differing:
+        b, h = base[index], head[index]
+        if any(b.get(field) != h.get(field) for field in (set(b) | set(h)) - {"state"}):
+            return False
+        before, after = b.get("state") or {}, h.get("state") or {}
+        if any(before.get(field) != after.get(field) for field in (set(before) | set(after))
+               if field != "sent-"):
+            return False
+        removed = set(before.get("sent-") or []) - set(after.get("sent-") or [])
+        added = set(after.get("sent-") or []) - set(before.get("sent-") or [])
+        if added or not removed or not all(key.startswith("nonstd:") for key in removed):
+            return False
+        removed_any = True
+    return removed_any
+
+
 def _newly_held_keys(base_held: list[Any], head_held: list[Any]) -> set[str]:
     """The F2b keys the head kept that the base did not, over the whole run."""
     return {
@@ -744,11 +733,13 @@ def declared_difference(
 
     `textos` when giving back the base's text to the sends PR-ES rewrote leaves the
     base itself; `B4` when `b4_difference` holds; `B4+textos` when B4 holds once the
-    text is given back; `dry_run_after_wake` when the one differing tick is a rehearsal
-    that now announces the send the tick makes instead of the escalation the base's
-    rehearsal showed, with the confirmed wake of that tick as evidence (plan §3.3);
-    `F2b-silencio` when every difference is an F2b notice whose edge outlived a
-    silence or an escalation, with the F2b edges each run kept as evidence (§11 #5).
+    text is given back; `sticky` when the only difference is the sticky nonstandard
+    marks the base pruned after the 7-day TTL (PR11); `dry_run_after_wake` when the
+    one differing tick is a rehearsal that now announces the send the tick makes
+    instead of the escalation the base's rehearsal showed, with the confirmed wake of
+    that tick as evidence (plan §3.3); `F2b-silencio` when every difference is an F2b
+    notice whose edge outlived a silence or an escalation, with the F2b edges each run
+    kept as evidence (§11 #5).
     """
     if base == head:
         return None
@@ -758,6 +749,8 @@ def declared_difference(
         return "textos"
     if b4_difference(base, restored):
         return "B4+textos" if texts else "B4"
+    if restored == head and sticky_difference(base, head):
+        return "sticky"
     if dry_run_after_wake(base, restored, wake_evidence):
         return "dry_run_after_wake"
     if f2b_silence(base, restored, ci_evidence):
@@ -829,12 +822,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-bytes", action="store_true",
                         help="also require the state.json left behind to match the base byte for byte "
                              "(without the fields PR4 declares dead)")
-    parser.add_argument("--cut-migration", type=int, metavar="K")
-    parser.add_argument("--no-write-first", action="store_true",
-                        help="with --cut-migration: the head's first tick saves nothing")
-    parser.add_argument("--reverse", type=int, metavar="K")
-    parser.add_argument("--variant", choices=["a", "b", "c", "d", "emergency"], default="emergency")
-    parser.add_argument("--pr4", help="merge commit of PR4, for --reverse variants c and d")
     parser.add_argument("--write-golden", type=Path, metavar="DIR")
     parser.add_argument("--base-label", help="name stored in golden files (default: --base)")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
@@ -846,20 +833,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--base-tree is the head itself: the comparison would always match")
     if args.write_golden is not None and args.base is None:
         parser.error("--write-golden records from a commit: use --base")
-    if args.cut_migration is not None and args.reverse is not None:
-        parser.error("--cut-migration and --reverse are separate runs")
-    if args.state_bytes and (args.cut_migration is not None or args.reverse is not None):
-        parser.error("--state-bytes compares two whole runs: it goes without --cut-migration or --reverse")
-    if args.no_write_first and args.cut_migration is None:
-        parser.error("--no-write-first goes with --cut-migration")
-    if args.reverse is not None and args.variant in ("c", "d") and not args.pr4:
-        print(f"--reverse variante {args.variant}: requiere PR4. Pasa --pr4 <sha del merge del PR4>; "
-              "hasta que exista, esta variante no corre.")
-        return EXIT_NEEDS_LATER_PR
-    if args.reverse is not None and args.variant in ("a", "b", "c") and not has_export_v1(args.head.resolve()):
-        print(f"--reverse variante {args.variant}: requiere PR5 (`timbre state export-v1`), que esta "
-              "cabeza no tiene. No se simula: la variante queda lista para cuando exista.")
-        return EXIT_NEEDS_LATER_PR
 
     seeds = parse_seeds(args.seed_list) if args.seed_list else list(range(args.first_seed, args.first_seed + args.seeds))
     tmp = Path(tempfile.mkdtemp(prefix="replay-diff-"))
@@ -872,12 +845,7 @@ def main(argv: list[str] | None = None) -> int:
             base_tree = add_worktree(args.base, tmp, "base")
             trees.append(base_tree)
             base_commit = resolve_commit(args.base)
-        pr4_tree = None
-        if args.pr4:
-            pr4_tree = add_worktree(args.pr4, tmp, "pr4")
-            trees.append(pr4_tree)
         head = args.head.resolve()
-        full_run = args.cut_migration is None and args.reverse is None
 
         def one(seed: int) -> tuple[int, str, list[dict[str, Any]], list[dict[str, Any]],
                                      tuple[str, str], str | None, str | None,
@@ -888,37 +856,6 @@ def main(argv: list[str] | None = None) -> int:
                 got = run_full(head, seed, include_gaps=args.include_gaps, state_json=True)
                 return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
                         ref.get("state_json"), got.get("state_json"), None, None)
-            if args.cut_migration is not None:
-                k = args.cut_migration
-                offline = k if args.no_write_first else None
-                ref = run_full(base_tree, seed, include_gaps=args.include_gaps, offline_at=offline)
-                n = len(ref["ticks"])
-                got = run_chain([(base_tree, 0, k, False), (head, k, n, False)], seed,
-                                include_gaps=args.include_gaps, offline_at=offline)
-                return (seed, ref["scenario"], ref["ticks"], got, ("base", f"base<{k}+cabeza"),
-                        None, None, None, None)
-            if args.reverse is not None:
-                k = args.reverse
-                if args.variant == "d":
-                    ref = run_full(head, seed, include_gaps=args.include_gaps)
-                    n = len(ref["ticks"])
-                    mid = k + max(1, (n - k) // 2)
-                    got = run_chain([(head, 0, k, False), (pr4_tree, k, mid, False), (head, mid, n, False)],
-                                    seed, include_gaps=args.include_gaps)
-                    return (seed, ref["scenario"], ref["ticks"], got, ("cabeza", "cabeza>PR4>cabeza"),
-                            None, None, None, None)
-                ref = run_full(base_tree, seed, include_gaps=args.include_gaps)
-                n = len(ref["ticks"])
-                older = pr4_tree if args.variant == "c" else base_tree
-                if args.variant == "emergency":
-                    segments = [(head, 0, k, False), (older, k, n, False)]
-                elif args.variant == "b":
-                    segments = [(head, 0, k, True), (head, k, k + 1, False), (older, k + 1, n, False)]
-                else:
-                    segments = [(head, 0, k, True), (older, k, n, False)]
-                got = run_chain(segments, seed, include_gaps=args.include_gaps)
-                return (seed, ref["scenario"], ref["ticks"], got,
-                        ("base", f"cabeza<{k}+{args.variant}"), None, None, None, None)
             ref = run_full(base_tree, seed, include_gaps=args.include_gaps)
             got = run_full(head, seed, include_gaps=args.include_gaps)
             return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
@@ -960,7 +897,7 @@ def main(argv: list[str] | None = None) -> int:
             if at is None:
                 print(f"semilla {seed}: igual ({len(ref)} ticks)")
                 continue
-            golden = recorded_golden(seed, scenario, base_commit) if full_run and not args.strict else None
+            golden = recorded_golden(seed, scenario, base_commit) if not args.strict else None
             if golden is not None and golden.get("expected_diff"):
                 if golden["ticks"] == ref and golden.get("head_ticks") == got:
                     print(f"semilla {seed}: distinta en el tick {at} (diferencia esperada: "

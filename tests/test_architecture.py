@@ -168,18 +168,14 @@ _PERSISTENT_MAPS = frozenset({
     "last_alert_check",
     "unanswered_streak",
     "quota_wait",
-    "covered_idle",
-    "pending_cuts",
-    "notified_nonstandard",
-    "hourly_sends",
     "ignored_failed_turns",
     "unreadable_since",
     "cuts",
 })
 LEDGER_MODULE = "ledger.py"
-# The ledger family: `baseline.py` and `v1_compat.py` are the typed owners of the
-# edge memory and of the v1 export that used to be methods of `Ledger`.
-LEDGER_MODULES = frozenset({"ledger.py", "baseline.py", "v1_compat.py"})
+# The ledger family: `baseline.py` is the typed owner of the edge memory that used
+# to live inside `Ledger`.
+LEDGER_MODULES = frozenset({"ledger.py", "baseline.py"})
 
 
 def persistent_map_touches(root: Path = PACKAGE) -> list[str]:
@@ -216,7 +212,7 @@ class TestOnlyTheLedgerTouchesPersistentMaps(unittest.TestCase):
             (pkg / "delivery.py").write_text(
                 'a = state.sent_keys["f1"]\n'
                 'b = state.quota_wait.get(pid)\n'
-                'c = state.notified_nonstandard\n'
+                'c = state.unreadable_since\n'
                 'ok = state.marks.delivered("f1")\n',
                 encoding="utf-8",
             )
@@ -225,7 +221,7 @@ class TestOnlyTheLedgerTouchesPersistentMaps(unittest.TestCase):
                 [
                     "timbre/delivery.py:1:sent_keys",
                     "timbre/delivery.py:2:quota_wait",
-                    "timbre/delivery.py:3:notified_nonstandard",
+                    "timbre/delivery.py:3:unreadable_since",
                 ],
             )
 
@@ -909,6 +905,89 @@ class TestNoCodeFileExceeds1000Lines(unittest.TestCase):
             (root / "tools" / "big.py").write_text("x = 1\n" * (SOURCE_MAX_LINES + 1), encoding="utf-8")
             (root / "tools" / "small.py").write_text("x = 1\n", encoding="utf-8")
             self.assertEqual(over_long_sources(root), [f"tools/big.py: {SOURCE_MAX_LINES + 1} lines"])
+
+
+# PR11: the v1 compatibility path is gone. A `version: 1` file is a cold start,
+# never a migration, and nothing in the package may name the old mirrors again.
+V1_COMPAT_TOKENS = frozenset({
+    "v1_compat", "migrate_v1", "export_v1", "export-v1", "notified_nonstandard",
+    "covered_idle", "f1_baseline", "pending_cuts", "load_last_foto", "legacy_last_foto",
+    "needs_v1_backup", "LEGACY_STATE_VERSION", "legacy_covered_idle", "legacy_nonstandard",
+})
+
+
+def _v1_token(node: ast.AST) -> str | None:
+    """The v1 name a symbol or literal spells, if any."""
+    if isinstance(node, ast.Name):
+        return node.id if node.id in V1_COMPAT_TOKENS else None
+    if isinstance(node, ast.Attribute):
+        return node.attr if node.attr in V1_COMPAT_TOKENS else None
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name if node.name in V1_COMPAT_TOKENS else None
+    if isinstance(node, ast.arg):
+        return node.arg if node.arg in V1_COMPAT_TOKENS else None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value if node.value in V1_COMPAT_TOKENS else None
+    return None
+
+
+def v1_compat_offenders(root: Path = PACKAGE) -> list[str]:
+    """Every module, import, symbol, attribute or literal of the v1 path, as `file:line:token`."""
+    found: set[tuple[str, int, str]] = set()
+    for path in sorted(root.glob("*.py")):
+        where = path.relative_to(root.parent).as_posix()
+        if path.stem in V1_COMPAT_TOKENS:
+            found.add((where, 1, path.stem))
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [alias.name for alias in node.names]
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    names.append(node.module)
+                for name in names:
+                    short = name.rsplit(".", 1)[-1]
+                    if short in V1_COMPAT_TOKENS:
+                        found.add((where, node.lineno, short))
+                continue
+            token = _v1_token(node)
+            if token is not None:
+                found.add((where, node.lineno, token))
+    return [f"{where}:{line}:{token}" for where, line, token in sorted(found)]
+
+
+class TestNoV1CodePathsRemain(unittest.TestCase):
+    def test_no_v1_code_paths_remain(self) -> None:
+        self.assertEqual(
+            v1_compat_offenders(), [],
+            "version 1 is a cold start: no module, import, symbol or literal of the old path",
+        )
+
+    def test_the_lint_catches_each_kind_of_v1_reference(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "v1_compat.py").write_text("x = 1\n", encoding="utf-8")
+            (pkg / "ledger.py").write_text(
+                "from timbre import v1_compat\n"
+                "def migrate_v1(state):\n"
+                "    return state.notified_nonstandard\n"
+                'mode = "export-v1"\n'
+                'field = "covered_idle"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                v1_compat_offenders(pkg),
+                [
+                    "timbre/ledger.py:1:v1_compat",
+                    "timbre/ledger.py:2:migrate_v1",
+                    "timbre/ledger.py:3:notified_nonstandard",
+                    "timbre/ledger.py:4:export-v1",
+                    "timbre/ledger.py:5:covered_idle",
+                    "timbre/v1_compat.py:1:v1_compat",
+                ],
+            )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 """The delivery marks of the ledger: one typed `Mark` per `fact_key`.
 
 `Marks` is the only writer of the `sent_keys` map; `Mark.to_dict` keeps the v2 shape
-and writes no empty option, so a quiet state stays byte for byte what v1 wrote.
+and writes no empty option. A sticky mark is the only memory a nonstandard alert
+needs, so `prune` never drops it: a clock jump must not make David hear it again.
 """
 
 from __future__ import annotations
@@ -45,17 +46,6 @@ def _entry_timestamp(mark: Mark) -> datetime | None:
         if parsed is not None:
             return parsed
     return None
-
-
-def _spoken_spells(mark: Mark) -> dict[str, str]:
-    """The `covered_idle` map a mark's `spoken_for` stands for, as v1 wrote it."""
-    spells: dict[str, str] = {}
-    for fact_key in mark.spoken_for:
-        parsed = keys.parse_f1(fact_key)
-        if parsed is not None:
-            _, session_id, spell = parsed
-            spells[session_id] = spell
-    return spells
 
 
 @dataclass
@@ -125,10 +115,7 @@ class Mark:
         extra = {
             key: value
             for key, value in data.items()
-            # `covered_idle` is the v1 compatibility mirror of `spoken_for` that a v2
-            # file also carries until PR11 (see `Ledger.to_dict`): it is derived on
-            # every write, never read back as if it were a field of its own.
-            if key not in _MARK_FIELDS and key != "covered_idle"
+            if key not in _MARK_FIELDS
         }
         return cls(
             status=data.get("status") if isinstance(data.get("status"), str) else None,
@@ -178,10 +165,6 @@ class Marks:
     def delivered(self, key: str) -> bool:
         """True if this key was sent, directly or as the F1 a delivered cut spoke for."""
         mark = self._marks.get(key)
-        if mark is not None and mark.extra.get("legacy_covered_idle"):
-            # The v1 top-level `covered_idle` said this spell was already covered,
-            # even when its own mark was still pending_send.
-            return True
         if mark is not None and mark.status == "sent":
             return True
         return any(
@@ -280,7 +263,9 @@ class Marks:
         self._marks = {
             key: mark
             for key, mark in self._marks.items()
-            if (stamp := _entry_timestamp(mark)) is None or stamp >= cutoff
+            # A sticky mark is the only memory of its nonstandard alert, so it never
+            # expires: a clock jump over the TTL must not make David hear it again.
+            if mark.sticky or (stamp := _entry_timestamp(mark)) is None or stamp >= cutoff
         }
 
     def to_dict(self) -> dict[str, Any]:

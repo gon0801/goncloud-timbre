@@ -576,7 +576,7 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertIn(cid, world2.send_calls[-1])
             self.assertIn("--message", world2.send_calls[-1])
 
-    def test_a_failed_send_keeps_the_empty_covered_idle_of_the_write_ahead(self) -> None:
+    def test_a_failed_send_keeps_the_write_ahead_mark(self) -> None:
         t_orch = _utc(2026, 11, 22, 10, 0, 0)
         t_worker = _utc(2026, 11, 22, 10, 2, 0)
         t_tick = _utc(2026, 11, 22, 10, 5, 0)

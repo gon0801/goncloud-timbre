@@ -106,7 +106,6 @@ class TestStateAndCli(unittest.TestCase):
                     },
                     "undated": {"status": "sent"},
                 },
-                covered_idle={"sess-old": format_utc_timestamp(now - timedelta(days=8))},
             )
             ledger = Ledger.load(state_dir / "state.json")
             ledger.prune(now)

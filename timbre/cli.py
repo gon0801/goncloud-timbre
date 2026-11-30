@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import socket
 import sys
 from typing import Any, TextIO
 
@@ -20,7 +21,7 @@ from timbre.autostart import (
 from timbre.detector import detect
 from timbre.tick import TickConfig, TickEnv, TickReport, run_tick
 from timbre.delivery import Notifier, execute, make_ssh_telegram_notifier
-from timbre.decide import decide
+from timbre.decide import decide, remigrated_alert
 from timbre.guard import CommandRunner, format_cmdline
 from timbre.lector import read_foto
 from timbre.models import (
@@ -39,7 +40,7 @@ from timbre.rules import (
     load_rules_bundle,
     sync_project_rules,
 )
-from timbre.ledger import Baseline, Ledger
+from timbre.ledger import Baseline, Ledger, QueuedAlert
 from timbre.report_text import (
     _format_detect_human,
     _format_human,
@@ -53,7 +54,7 @@ from timbre.store import (
     SilenceStore,
     StateCorruptionError,
     Telemetry,
-    atomic_write_json,
+    append_jsonl,
     default_state_dir,
 )
 
@@ -238,19 +239,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "rm", help="Unsilence a project.", parents=[state_suppressed, json_suppressed]
     )
     silence_rm.add_argument("project_id", help="Project ID to unsilence.")
-
-    # --- state ---
-    state_parser = subparsers.add_parser(
-        "state",
-        help="Export the persistent state in the v1 shape the previous code reads.",
-        parents=[state_parent, json_parent],
-    )
-    state_sub = state_parser.add_subparsers(dest="state_cmd", required=True)
-    state_sub.add_parser(
-        "export-v1",
-        help="Write state.json v1 and last_foto.json for a clean rollback.",
-        parents=[state_suppressed, json_suppressed],
-    )
 
     # --- autostart ---
     autostart_parser = subparsers.add_parser(
@@ -544,6 +532,38 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
                     if state_path.is_file():
                         ledger = Ledger.load(state_path)
                         ledger.attention.reset(args.project_id)
+                        now_dt = datetime.now(timezone.utc)
+                        # A version 1 file is rewritten as version 2 here, without a
+                        # tick to warn first: queue the same warning the tick would
+                        # send, so the next `early()` delivers it once.
+                        alert = remigrated_alert(ledger, socket.gethostname())
+                        if (
+                            alert is not None
+                            and not ledger.marks.delivered(alert.fact_key)
+                            and not ledger.alerts.queued(alert.fact_key)
+                        ):
+                            ledger.alerts.push(
+                                QueuedAlert(
+                                    fact_key=alert.fact_key,
+                                    text=alert.text,
+                                    queued_at=now_dt,
+                                    kind="remigrated_v1",
+                                    project_id=None,
+                                )
+                            )
+                            append_jsonl(
+                                state_dir / "events.jsonl",
+                                {
+                                    "ts": format_utc_timestamp(now_dt),
+                                    "event": "remigrated_v1",
+                                    "machine": alert.machine,
+                                    "fingerprint": alert.fingerprint,
+                                    "fact_key": alert.fact_key,
+                                    "notified": False,
+                                    "queued": True,
+                                    "deduped": False,
+                                },
+                            )
                     store.save(silence_path)
                     if ledger is not None:
                         ledger.save(state_path)
@@ -563,59 +583,6 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_OK if removed else 1
 
     return 1
-
-
-def _handle_state(args: argparse.Namespace, out: TextIO) -> int:
-    state_dir = Path(args.state_dir) if args.state_dir is not None else default_state_dir()
-    if args.state_cmd != "export-v1":
-        return 1
-    state_path = state_dir / "state.json"
-    last_foto_path = state_dir / "last_foto.json"
-    lock_path = state_dir / "timbre.tick.lock"
-    with OsLock(lock_path) as lock:
-        if not lock.acquired:
-            if args.as_json:
-                _write_json(
-                    out,
-                    {
-                        "status": "busy",
-                        "detail": "timbre lock is held by an active tick; retry once it finishes",
-                    },
-                    indent=2,
-                )
-            else:
-                out.write(
-                    f"busy: timbre lock is held for {state_dir}; retry once the active tick finishes\n"
-                )
-            return 1
-        try:
-            ledger = Ledger.load(state_path)
-        except StateCorruptionError as exc:
-            return _emit_state_error(exc, as_json=args.as_json, out=out)
-        state_v1, foto = ledger.export_v1()
-        state_dir.mkdir(parents=True, exist_ok=True)
-        # `last_foto.json` goes first: a failure there leaves `state.json` v2 with its
-        # baseline, so a retry exports again and loses nothing. The other order would
-        # leave a v1 file without a baseline and no `last_foto.json`, and the retry
-        # would read that v1 and drop `sessions` and `pr_ci` for good.
-        if foto is not None:
-            atomic_write_json(last_foto_path, foto)
-        atomic_write_json(state_path, state_v1)
-    if args.as_json:
-        _write_json(
-            out,
-            {
-                "status": "ok",
-                "version": 1,
-                "state": str(state_path),
-                "last_foto": str(last_foto_path) if foto is not None else None,
-            },
-            indent=2,
-        )
-    else:
-        suffix = f" and {last_foto_path}" if foto is not None else ""
-        out.write(f"exported v1 state to {state_path}{suffix}\n")
-    return EXIT_OK
 
 
 def _handle_autostart(
@@ -940,9 +907,6 @@ def main(
 
     if args.command == "silence":
         return _handle_silence(args, out)
-
-    if args.command == "state":
-        return _handle_state(args, out)
 
     if args.command == "autostart":
         return _handle_autostart(args, runner=runner, out=out)

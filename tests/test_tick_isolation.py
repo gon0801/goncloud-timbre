@@ -299,7 +299,7 @@ class TestTickIsolation(unittest.TestCase):
         world.fail("review", "ls", "beta-1", stderr="Error: unknown flag: --json")
         telegram = Telegram()
         with tempfile.TemporaryDirectory() as td:
-            (Path(td) / "state.json").write_text(json.dumps({"version": 1, "sent_keys": {
+            (Path(td) / "state.json").write_text(json.dumps({"version": 2, "sent_keys": {
                 REVIEW_TEMPLATE_DRIFT: {"status": "sent", "updated_at": "2026-11-27T12:00:00Z",
                                         "target": "david", "kind": "cli_contract_error"},
             }}), encoding="utf-8")

@@ -240,22 +240,6 @@ class TestRedactState(unittest.TestCase):
 
 
 class TestReplayDiffGuards(unittest.TestCase):
-    def test_a_reversal_that_needs_export_v1_says_so_instead_of_running(self) -> None:
-        from unittest import mock
-
-        out = io.StringIO()
-        with mock.patch.object(replay_diff, "has_export_v1", return_value=False), contextlib.redirect_stdout(out):
-            code = replay_diff.main(["--base", "c46fabe", "--seeds", "1", "--reverse", "3", "--variant", "a"])
-        self.assertEqual(code, replay_diff.EXIT_NEEDS_LATER_PR)
-        self.assertIn("requiere PR5", out.getvalue())
-
-    def test_a_round_trip_through_pr4_needs_its_merge(self) -> None:
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = replay_diff.main(["--base", "c46fabe", "--seeds", "1", "--reverse", "3", "--variant", "d"])
-        self.assertEqual(code, replay_diff.EXIT_NEEDS_LATER_PR)
-        self.assertIn("requiere PR4", out.getvalue())
-
     def test_first_difference_names_the_tick(self) -> None:
         self.assertIsNone(replay_diff.first_difference([{"a": 1}], [{"a": 1}]))
         self.assertEqual(replay_diff.first_difference([{"a": 1}, {"b": 1}], [{"a": 1}, {"b": 2}]), 1)
@@ -691,6 +675,41 @@ class TestOnlyAProvenF2bAfterASilenceIsDeclared(unittest.TestCase):
         )
 
 
+class TestOnlyAProvenStickyIsDeclared(unittest.TestCase):
+    """`sticky_difference` accepts the pruned nonstd keys and nothing riding along."""
+
+    F1 = "f1:proj-1:sess-1:2026-11-20T00:00:00Z"
+    NONSTD = "nonstd:machine:sess-2:waiting_input"
+    QUIET = {"tick": 0, "status": "ok", "hechos": 0}
+    HELD = {"tick": 1, "status": "ok", "hechos": 1, "state": {"sent-": [F1, NONSTD]}}
+
+    def _head(self, sent_minus: list[str]) -> list[dict]:
+        return [self.QUIET, {**self.HELD, "state": {"sent-": sent_minus}}]
+
+    def test_the_pruned_nonstd_key_is_declared(self) -> None:
+        self.assertEqual(
+            replay_diff.declared_difference([self.QUIET, self.HELD], self._head([self.F1])),
+            "sticky",
+        )
+
+    def test_everything_else_is_not_sticky(self) -> None:
+        for name, head in (
+            ("a lost non-nonstd key", self._head([self.NONSTD])),
+            ("an added key", self._head([self.F1, self.NONSTD, "nonstd:other"])),
+            ("another state change", [self.QUIET, {**self.HELD, "state": {
+                "sent-": [self.F1], "sent+": {"f1:x": ["sent", "c"]}}}]),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(replay_diff.declared_difference([self.QUIET, self.HELD], head))
+
+    def test_multiple_pruned_ticks_are_declared_and_an_unrelated_second_tick_is_not(self) -> None:
+        base = [self.QUIET, self.HELD, {**self.HELD, "tick": 2, "state": {"sent-": [self.F1, self.NONSTD]}}]
+        head = [self.QUIET, self._head([self.F1])[1], {**self.HELD, "tick": 2, "state": {"sent-": [self.F1]}}]
+        self.assertEqual(replay_diff.declared_difference(base, head), "sticky")
+        unrelated = [self.QUIET, self._head([self.F1])[1], {**self.HELD, "tick": 2, "status": "busy", "state": {"sent-": [self.F1]}}]
+        self.assertIsNone(replay_diff.declared_difference(base, unrelated))
+
+
 def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "tick.py") -> Path:
     """A copy of this checkout's timbre/ with one edit: a head that regresses on purpose."""
     import shutil
@@ -736,26 +755,6 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
         self.assertEqual(code, replay_diff.EXIT_DIFF, output)
         self.assertIn("2 semillas, 2 con diferencias no declaradas", output)
         self.assertNotIn("esperada", output)
-
-    def test_a_23_hex_cid_after_a_cut_migration_is_undeclared_in_every_seed(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "hexdigest()[:24]", "hexdigest()[:23]", module="keys.py")
-            code, output = self._diff(head, "--seed-list", "17,24,43", "--cut-migration", "5")
-        self.assertEqual(code, replay_diff.EXIT_DIFF)
-        for seed in (17, 24, 43):
-            self.assertRegex(output, rf"semilla {seed}: DISTINTA en el tick \d+")
-        self.assertIn("3 semillas, 3 con diferencias no declaradas", output)
-
-    def test_the_first_head_tick_can_be_told_not_to_write(self) -> None:
-        # P1-3: after a cut, the head's first tick may end without saving; the replay
-        # still has to see the difference a real regression leaves.
-        with tempfile.TemporaryDirectory() as tmp:
-            head = _mutated_tree(Path(tmp), "hexdigest()[:24]", "hexdigest()[:23]", module="keys.py")
-            code, output = self._diff(
-                head, "--seed-list", "17", "--cut-migration", "5", "--no-write-first"
-            )
-        self.assertEqual(code, replay_diff.EXIT_DIFF)
-        self.assertIn("semilla 17: DISTINTA", output)
 
     def test_the_f2b_that_outlived_a_silence_is_declared_and_a_leak_is_not(self) -> None:
         # The base is this checkout with PR-F2b's row given back: the same two seeds

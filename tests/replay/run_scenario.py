@@ -41,8 +41,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--work", help="persistent workspace (one seed): resume a cut scenario")
     parser.add_argument("--ticks", help="start:stop, the ticks this process runs")
     parser.add_argument("--offline-at", type=int, help="force AO down on this tick")
-    parser.add_argument("--export-after", action="store_true",
-                        help="run `timbre state export-v1` after the last tick (PR5)")
     parser.add_argument("--state-json", action="store_true",
                         help="include the raw state.json left by the last tick")
     args = parser.parse_args(argv)
@@ -73,13 +71,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.work:
             workspace = Workspace(Path(args.work))
             ticks = run_segment(scenario, workspace, start, stop,
-                                export_after=args.export_after, wakes=wakes, ci_held=ci_held)
+                                wakes=wakes, ci_held=ci_held)
             state_json = read_state(workspace)
         else:
             with tempfile.TemporaryDirectory() as tmp:
                 workspace = Workspace(Path(tmp))
                 ticks = run_segment(scenario, workspace, start, stop,
-                                    export_after=args.export_after, wakes=wakes, ci_held=ci_held)
+                                    wakes=wakes, ci_held=ci_held)
                 state_json = read_state(workspace)
         result: dict[str, object] = {
             "seed": seed,

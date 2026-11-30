@@ -119,12 +119,6 @@ def append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
         fh.flush()
 
 
-def move_file(source: Path, target: Path) -> None:
-    """Move a state file to its destination, creating the parent directory."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(source, target)
-
-
 class OsLock:
     """A non-blocking lock the operating system holds on a stable file.
 
@@ -319,17 +313,6 @@ class SilenceStore:
 
     def list_entries(self) -> dict[str, dict[str, str]]:
         return {pid: dict(self.entries[pid]) for pid in sorted(self.entries)}
-
-
-def load_last_foto(path: Path) -> Foto | None:
-    """Load the previously saved Foto snapshot, or None if missing/unreadable."""
-    if not path.is_file():
-        return None
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
-        return Foto.from_dict(payload)
-    except (OSError, json.JSONDecodeError, ValueError):
-        return None
 
 
 def save_last_foto(path: Path, foto: Foto) -> None:
