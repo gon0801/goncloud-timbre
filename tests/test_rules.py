@@ -255,6 +255,10 @@ class TestLoadRulesBundle(unittest.TestCase):
             "ao spawn",
             "ao automation",
             "approved",
+            "## Despliegues",
+            "Sin esperas por tiempo",
+            "Nunca le pidas a David que corra algo a mano",
+            "ssh pc",
         ):
             self.assertIn(token, orch)
 

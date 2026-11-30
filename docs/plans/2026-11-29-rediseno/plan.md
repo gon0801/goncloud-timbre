@@ -1097,8 +1097,8 @@ distinto contra la matriz §6. Tope 3 rondas sobre el plan. Ningún PR de códig
 - Igualdad: red verde; `--cut-migration` en todos los puntos de corte de 500 semillas: cero acciones de más o de
   menos. Esta es la prueba de "ninguna migración reenvía ni pierde".
 - Riesgo: **alto** (esquema persistente). Revertir: runbook §4.4 completo (detener la tarea, `export-v1` con candado,
-  revert hasta el merge del PR4, reinstalar). Despliegue: ola 2 con la tarea detenida antes del `pull`; canario de
-  24 h en una máquina antes de las otras dos. La suite gana semillas fijas con corte de migración por `run_tick`
+  revert hasta el merge del PR4, reinstalar). Despliegue: ola 2 con la tarea detenida antes del `pull`; cada máquina se
+  comprueba y se sigue con la siguiente, sin esperas por tiempo (§8). La suite gana semillas fijas con corte de migración por `run_tick`
   (nota 8 de la ronda 1).
 
 **PR6: cuota como máquina de estados pura**.
@@ -1168,8 +1168,8 @@ hoy 0 avisos de F2b tras quitar el silencio; después 1, con la misma clave `f2b
 `test_detector.py::test_coordinator_summaries_are_spanish` (`detect`: hoy "PR #N approved on …"). Las claves y los
 cids no cambian; la red lo marca como `expected_diff: textos`.
 
-**PR11: limpieza de compatibilidad** (ola 4). Cuando la ola 3 lleva 14 días estable en las tres máquinas y David
-acepta que ya no se revierte por detrás del PR5: deja de escribirse `notified_nonstandard` (las marcas sticky son la
+**PR11: limpieza de compatibilidad** (ola 4). En cuanto la ola 3 está desplegada y comprobada en las tres máquinas (David ya
+aceptó que no se revierte por detrás del PR5): deja de escribirse `notified_nonstandard` (las marcas sticky son la
 única fuente), se borran `migrate_v1`, `export-v1` y la lectura de `version` 1, y se retiran de `respaldos/` las copias
 v1 de la migración. Falla antes: `test_architecture.py::test_no_v1_code_paths_remain` (lint AST). Revertir: `git revert`;
 hasta ese momento cualquier versión anterior lee el estado (nota 6 de la ronda 2).
@@ -1186,12 +1186,16 @@ Un P0/P1 que se reclasifique a P2 en cualquiera de estos PRs queda en un issue c
 Tres olas; antes de cada ola, un modelo distinto al implementador audita el diff **acumulado** contra `c46fabe` y
 sus P0/P1 siguen la política de rondas.
 
-| Ola | PRs | Cambio de esquema | Orden y espera |
+Sin esperas por tiempo (decisión de David, 2026-11-29): no hay canarios de horas, esperas entre máquinas ni días de
+estabilidad. Cada máquina se comprueba (pasos 1, 5 y 6 de abajo) y se sigue con la siguiente; si una comprobación
+falla, se revierte esa máquina y la ola se detiene. Es la regla de `rules/orchestrator.md` §Despliegues.
+
+| Ola | PRs | Cambio de esquema | Orden |
 | --- | --- | --- | --- |
 | 1 | PR0-PR3, PR-B4, PR-B7, PR-ES | No | Mac Mini → MacBook Pro → Gon-PC el mismo día |
-| 2 | PR4-PR6 | Sí (PR5) | Canario 24 h en la Mac Mini; luego MacBook Pro; luego Gon-PC |
-| 3 | PR7-PR10, PR-F2b | No (PR9 cambia el candado) | Mac Mini → MacBook Pro → Gon-PC, 2 h entre máquinas |
-| 4 | PR11 | No (deja de admitir revertir por detrás del PR5) | tras 14 días estables de la ola 3, mismo orden |
+| 2 | PR4-PR6 | Sí (PR5) | Mac Mini → MacBook Pro → Gon-PC, cada una comprobada antes de la siguiente |
+| 3 | PR7-PR10, PR-F2b | No (PR9 cambia el candado) | Mac Mini → MacBook Pro → Gon-PC, cada una comprobada antes de la siguiente |
+| 4 | PR11 | No (deja de admitir revertir por detrás del PR5) | en cuanto la ola 3 está desplegada y comprobada en las tres, mismo orden |
 
 Los cuatro PRs nuevos quedan fuera del tramo que deshace la reversión de la ola 2 (merges de PR5 y PR6). PR-B4, PR-B7
 y PR-ES van en la ola 1, antes del PR4. PR-F2b va en la ola 3, después del PR8 (nota 4 de la ronda 2).
