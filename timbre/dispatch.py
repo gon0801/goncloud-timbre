@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -40,12 +40,14 @@ from timbre.models import (
     NOTICE_PREFIX,
     CliContractError,
     DaemonOffline,
+    Deferral,
     DetectorConfig,
     FactTarget,
     Foto,
     FotoOk,
     GapScope,
     Hecho,
+    HoldReason,
     ReadGap,
     SessionSnapshot,
     TurnSnapshot,
@@ -607,6 +609,20 @@ def _ci_edge(hecho: Hecho) -> tuple[str, int] | None:
     if KINDS[hecho.kind].edge != "baseline_ci" or hecho.pr_number is None:
         return None
     return (hecho.project_id, hecho.pr_number)
+
+
+def ci_kept_by(
+    reason: HoldReason | Deferral,
+    prs: Iterable[tuple[str, int]],
+) -> frozenset[tuple[str, int]]:
+    """The CI edges a hold or deferral keeps alive, decided by the `KINDS` row.
+
+    PR-F2b only has to add the reason to `F2_ci_done.keeps_edge_on`; no caller has a
+    second copy of the rule.
+    """
+    if reason in KINDS["F2_ci_done"].keeps_edge_on:
+        return frozenset(prs)
+    return frozenset()
 
 
 def _quota_timeline(
@@ -1370,7 +1386,7 @@ def _alert_unreadable_projects(
 def _alert_remigrated_v1(
     *,
     state: Ledger,
-    state_dir: Path,
+    state_path: Path,
     notifier: Notifier,
     machine: str,
     now_dt: datetime,
@@ -1381,11 +1397,12 @@ def _alert_remigrated_v1(
 
     The tell is a `respaldos/last_foto.v1.*.json`: only a complete migration writes
     one. A cut between the v1 copy and the v2 write leaves no such file, so it never
-    earns a false alert (plan §17 note 3).
+    earns a false alert (plan §17 note 3). The alert goes through the persistent
+    David queue, so a Telegram failure on the migration tick is retried next tick.
     """
     fingerprint = state.remigrated_fingerprint or ""
-    marker_path = state_dir / ".remigrated_v1_notified.json"
     friendly = _friendly_machine_name(machine)
+    fact_key = timbre_keys.remigrated_v1(machine, fingerprint)
     text = (
         f"Timbre en {friendly}.\n"
         "El estado interno volvió a la versión 1 después de haberse migrado, así que "
@@ -1395,29 +1412,33 @@ def _alert_remigrated_v1(
         "Si no lo hiciste tú, revisa qué versión de Timbre corre en esa máquina."
     )
     notified = False
+    queued = False
     deduped = False
     if not config.dry_run:
-        if _read_corruption_marker(marker_path) == fingerprint:
+        if state.marks.delivered(fact_key) or state.alerts.queued(fact_key):
             deduped = True
         else:
-            res = notifier(text)
+            res = _send_or_queue_david(
+                state=state,
+                state_path=state_path,
+                notifier=notifier,
+                fact_key=fact_key,
+                text=text,
+                now_dt=now_dt,
+                kind="remigrated_v1",
+                project_id=None,
+            )
             notified = res.ok
-            if notified:
-                atomic_write_json(
-                    marker_path,
-                    {
-                        "fingerprint": fingerprint,
-                        "path": str(state_dir / "state.json"),
-                        "notified_at": format_utc_timestamp(now_dt),
-                    },
-                )
+            queued = not res.ok
     record_event(
         {
             "ts": format_utc_timestamp(now_dt),
             "event": "remigrated_v1",
             "machine": machine,
             "fingerprint": fingerprint,
+            "fact_key": fact_key,
             "notified": notified,
+            "queued": queued,
             "deduped": deduped,
         }
     )
@@ -1529,16 +1550,6 @@ def run_tick(
                 pass
 
         state.event_sink = record_event
-        if state.remigrated_v1:
-            _alert_remigrated_v1(
-                state=state,
-                state_dir=state_dir,
-                notifier=active_notifier,
-                machine=resolved_machine,
-                now_dt=now_dt,
-                config=config,
-                record_event=record_event,
-            )
 
         # 1. Retry David alerts that do not depend on the current quota state.
         _retry_pending_david_alerts(
@@ -1551,6 +1562,19 @@ def run_tick(
             skip_kinds=frozenset({"F5_stalled_2h", "quota_wait"}),
             silenced_pids=frozenset(silence.entries),
         )
+
+        # The remigration alert is queued after the phase-1 retry, so a Telegram
+        # failure on this tick waits for the next one instead of being retried here.
+        if state.remigrated_v1:
+            _alert_remigrated_v1(
+                state=state,
+                state_path=state_path,
+                notifier=active_notifier,
+                machine=resolved_machine,
+                now_dt=now_dt,
+                config=config,
+                record_event=record_event,
+            )
 
         # 2. Read current Foto
         outcome = read_foto(
@@ -1870,7 +1894,9 @@ def run_tick(
                 if hecho.project_id in nonstandard_pids and hecho.target == "orchestrator":
                     ci_pr = _ci_edge(hecho)
                     if ci_pr is not None:
-                        deferred_ci_prs.add(ci_pr)
+                        deferred_ci_prs.update(
+                            ci_kept_by(HoldReason.NONSTANDARD, [ci_pr])
+                        )
                     record_event(
                         {
                             "ts": captured_str,
@@ -1902,6 +1928,9 @@ def run_tick(
         recovery_cids: dict[str, str] = {}
         for hecho in hechos:
             if silence.is_silenced(hecho.project_id):
+                ci_pr = _ci_edge(hecho)
+                if ci_pr is not None:
+                    deferred_ci_prs.update(ci_kept_by(HoldReason.SILENCED, [ci_pr]))
                 record_event(
                     {
                         "ts": captured_str,
@@ -1954,9 +1983,15 @@ def run_tick(
             pid = notice.project_id
             kind_label = notice.kind_label
             notice_key = notice.fact_key
+            notice_ci_prs = tuple(
+                pr
+                for pr in (_ci_edge(hecho) for hecho in notice.facts)
+                if pr is not None
+            )
             if silence.is_silenced(pid):
                 # Silenced earlier in this same tick by an escalation: one escalation per
                 # project, and its remaining notices wait like any silenced fact (B4).
+                deferred_ci_prs.update(ci_kept_by(HoldReason.SILENCED, notice_ci_prs))
                 record_event(
                     {
                         "ts": captured_str,
@@ -1967,11 +2002,6 @@ def run_tick(
                     }
                 )
                 continue
-            notice_ci_prs = tuple(
-                pr
-                for pr in (_ci_edge(hecho) for hecho in notice.facts)
-                if pr is not None
-            )
 
             if notice.target == "david":
                 alert_text = _format_david_hecho_message(notice.lead, curr_foto.machine)
@@ -2044,7 +2074,7 @@ def run_tick(
                 if event_name == "deferred_not_idle":
                     ev["activity"] = orch.activity
                 record_event(ev)
-                deferred_ci_prs.update(notice_ci_prs)
+                deferred_ci_prs.update(ci_kept_by(Deferral.ORCH_BUSY, notice_ci_prs))
                 continue
 
             keys = tuple(hecho.fact_key for hecho in notice.facts)
@@ -2130,7 +2160,9 @@ def run_tick(
                     state.save(state_path)
                 else:
                     state.save(state_path)
-                    deferred_ci_prs.update(notice_ci_prs)
+                    deferred_ci_prs.update(
+                        ci_kept_by(Deferral.RECOVER_TRANSIENT, notice_ci_prs)
+                    )
                     continue
 
             if (
@@ -2186,6 +2218,7 @@ def run_tick(
                         "notified": notify_res.ok,
                     }
                 )
+                deferred_ci_prs.update(ci_kept_by(Deferral.ESCALATED, notice_ci_prs))
                 continue
 
             cid = fact_client_message_id(notice_key)
@@ -2267,7 +2300,7 @@ def run_tick(
                         "detail": detail.splitlines()[0],
                     }
                 )
-                deferred_ci_prs.update(notice_ci_prs)
+                deferred_ci_prs.update(ci_kept_by(Deferral.SEND_ERROR, notice_ci_prs))
         if not config.dry_run:
             _finalize_quota_backs(
                 state,

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 import unittest
 
 from timbre.detector import detect
-from timbre.dispatch import Notice, _ci_edge, _plan_notices
+from timbre.dispatch import Notice, _ci_edge, _plan_notices, ci_kept_by
 from timbre.models import (
     KINDS,
     SCHEMA_VERSION,
@@ -145,6 +145,15 @@ class TestTheCodeReadsTheTable(unittest.TestCase):
         self.assertIsNone(_ci_edge(_hecho("F2_pr_approved", "f2a:p:pr7:sha", pr=7)))
         self.assertIsNone(_ci_edge(_hecho("F3_review_stalled", "f3b:p:pr7:run", pr=7)))
         self.assertIsNone(_ci_edge(_hecho("F1_worker_idle", "f1:p:w1:t")))
+
+    def test_ci_kept_by_reads_the_f2b_row_and_nothing_else(self) -> None:
+        prs = frozenset({("p", 7)})
+        for reason in KINDS["F2_ci_done"].keeps_edge_on:
+            with self.subTest(reason=reason):
+                self.assertEqual(ci_kept_by(reason, prs), prs)
+        for reason in (set(HoldReason) | set(Deferral)) - KINDS["F2_ci_done"].keeps_edge_on:
+            with self.subTest(reason=reason):
+                self.assertEqual(ci_kept_by(reason, prs), frozenset())
 
     def test_the_detector_sends_each_fact_only_where_its_row_allows(self) -> None:
         worker_at = T0 - timedelta(hours=5)

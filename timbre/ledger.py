@@ -559,6 +559,10 @@ class Marks:
     def delivered(self, key: str) -> bool:
         """True if this key was sent, directly or as the F1 a delivered cut spoke for."""
         mark = self._marks.get(key)
+        if mark is not None and mark.extra.get("legacy_covered_idle"):
+            # The v1 top-level `covered_idle` said this spell was already covered,
+            # even when its own mark was still pending_send.
+            return True
         if mark is not None and mark.status == "sent":
             return True
         return any(
@@ -975,15 +979,19 @@ def migrate_v1(state: Mapping[str, Any], last_foto: Foto | None) -> Ledger:
         if project_id is None or not isinstance(spell, str):
             continue
         fact_key = keys.f1(project_id, str(session_id), spell)
-        marks.setdefault(
-            fact_key,
-            Mark(
+        existing = marks.get(fact_key)
+        if existing is None:
+            marks[fact_key] = Mark(
                 status="sent",
                 updated_at=_parse_optional(spell),
                 target="orchestrator",
                 extra={"legacy_covered_idle": True},
-            ),
-        )
+            )
+        elif existing.status != "sent":
+            # v1 suppressed this F1 through the top-level map before looking at its
+            # pending_send mark; the mark stays, but it must not be recovered or
+            # re-sent after the migration, and the export keeps the map.
+            existing.extra["legacy_covered_idle"] = True
 
     notified = {
         key: value
@@ -999,6 +1007,7 @@ def migrate_v1(state: Mapping[str, Any], last_foto: Foto | None) -> Ledger:
                 updated_at=_parse_optional(stamp),
                 target="david",
                 sticky=True,
+                extra={"legacy_nonstandard": True},
             )
 
     cuts: dict[str, CutMemo] = {}
@@ -1104,8 +1113,9 @@ class Ledger:
     @classmethod
     def load(cls, path: Path) -> Ledger:
         last_foto_path = path.with_name("last_foto.json")
-        last_foto = load_last_foto(last_foto_path)
         if not path.is_file():
+            # No state: the Foto is the only baseline there is.
+            last_foto = load_last_foto(last_foto_path)
             ledger = cls()
             ledger.source_version = STATE_VERSION
             ledger.legacy_last_foto = last_foto_path.is_file()
@@ -1124,8 +1134,10 @@ class Ledger:
         if isinstance(version, bool) or not isinstance(version, int) or version not in (1, 2):
             raise StateCorruptionError(path, f"unknown state version {version!r}")
         if version == LEGACY_STATE_VERSION:
-            ledger = migrate_v1(payload, last_foto)
+            ledger = migrate_v1(payload, load_last_foto(last_foto_path))
         else:
+            # A v2 file already has its baseline: never read the old Foto, only
+            # remember that it is there so a real save can move it.
             ledger = cls.from_dict(payload)
         ledger.source_version = version
         ledger.needs_v1_backup = version == LEGACY_STATE_VERSION
@@ -1271,9 +1283,9 @@ class Ledger:
             self.legacy_last_foto = False
             return
         backups = path.parent / "respaldos"
-        backups.mkdir(parents=True, exist_ok=True)
         target = backups / f"last_foto.v1.{self._stamp()}.json"
         try:
+            backups.mkdir(parents=True, exist_ok=True)
             os.replace(source, target)
         except OSError as exc:
             self._emit(
@@ -1374,9 +1386,13 @@ class Ledger:
         """The v1 file the previous code reads, plus a `last_foto.json` from the baseline."""
         sent: dict[str, Any] = {}
         for key, mark in self.marks.items():
-            if mark.extra.get("legacy_covered_idle"):
-                # It came from the v1 top-level map; it goes back there, not into
-                # `sent_keys`, so the exported file is the v1 shape.
+            if mark.extra.get("legacy_nonstandard"):
+                # The map `notified_nonstandard` is the v1 shape; the mark is only
+                # the v2 source of truth.
+                continue
+            if mark.extra.get("legacy_covered_idle") and mark.status == "sent":
+                # The synthetic mark of a top-level `covered_idle` goes back to the
+                # map, not into `sent_keys`. An existing pending F1 mark stays.
                 continue
             sent[key] = self._v1_mark(key, mark)
         state: dict[str, Any] = {
@@ -1448,6 +1464,8 @@ class Ledger:
         if mark.recover_failures:
             payload["recover_failures"] = mark.recover_failures
         for extra_key, value in mark.extra.items():
+            if extra_key in ("legacy_covered_idle", "legacy_nonstandard"):
+                continue
             payload.setdefault(extra_key, value)
         return payload
 

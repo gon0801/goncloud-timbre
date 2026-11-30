@@ -6,6 +6,7 @@ import copy
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import random
 import sys
 import tempfile
 import unittest
@@ -42,6 +43,17 @@ def _normalized_v1(payload: dict) -> dict:
             wait.pop(dead, None)
     for check in expected.get("last_alert_check", {}).values():
         check.pop("orch_last_at", None)
+    for key, cut in list((expected.get("pending_cuts") or {}).items()):
+        cut_at = cut.get("cut_at") or cut.get("detected_at")
+        project_id = cut.get("project_id")
+        summary = cut.get("summary")
+        if not isinstance(project_id, str) or not isinstance(summary, str) or not cut_at:
+            expected["pending_cuts"].pop(key, None)
+            continue
+        normalized = {"project_id": project_id, "summary": summary, "cut_at": cut_at}
+        if isinstance(cut.get("session_id"), str):
+            normalized["session_id"] = cut["session_id"]
+        expected["pending_cuts"][key] = normalized
     return expected
 
 
@@ -117,6 +129,7 @@ class TestTheThreeMachinesRoundTrip(unittest.TestCase):
                 self.assertEqual(ledger.source_version, 1)
                 self.assertTrue(ledger.needs_v1_backup)
                 state1, foto1 = ledger.export_v1()
+                self.assertEqual(state1, _normalized_v1(original))
 
                 with tempfile.TemporaryDirectory() as td:
                     state_dir = Path(td)
@@ -411,6 +424,146 @@ class TestGeneratedV1Shapes(unittest.TestCase):
             )
 
 
+class TestGeneratedV1WithAFixedSeed(unittest.TestCase):
+    """The same full round trip over generated v1 shapes with a fixed seed."""
+
+    def _case(self, seed: int) -> tuple[dict, dict]:
+        rnd = random.Random(seed)
+        spell1 = "2026-11-20T10:00:00Z"
+        spell2 = "2026-11-20T11:00:00Z"
+        spell3 = "2026-11-20T12:00:00Z"
+        sent: dict[str, object] = {
+            "f9:proj-1:sess-1": {
+                "status": "sent",
+                "updated_at": "2026-11-20T10:05:00Z",
+                "target": "orchestrator",
+                "kind": "F9_worker_new",
+                "client_message_id": "a" * 24,
+                "orch_id": "orch-1",
+            },
+            "f1:proj-1:sess-1:" + spell1: {
+                "status": "sent",
+                "updated_at": "2026-11-20T10:06:00Z",
+                "target": "orchestrator",
+                "kind": "F1_worker_idle",
+                "client_message_id": "b" * 24,
+                "orch_id": "orch-1",
+            },
+            "f1:proj-1:sess-2:" + spell2: {
+                "status": "pending_send",
+                "updated_at": "2026-11-20T11:05:00Z",
+                "client_message_id": "c" * 24,
+                "orch_id": "orch-1",
+                "covered_idle": {"sess-2": spell2},
+            },
+            "f7:proj-1:sess-1:turn-1": {
+                "status": "sent",
+                "updated_at": "2026-11-20T10:07:00Z",
+                "target": "orchestrator",
+                "kind": "F7_turn_cut",
+                "client_message_id": "d" * 24,
+                "orch_id": "orch-1",
+                "covered": ["f7:proj-1:sess-1:turn-1"],
+            },
+            "f9:proj-1:sess-3": {
+                "status": "sent",
+                "updated_at": "2026-11-20T12:05:00Z",
+                "target": "orchestrator",
+                "kind": "F9_worker_new",
+                "client_message_id": "e" * 24,
+                "orch_id": "orch-1",
+            },
+        }
+        if rnd.random() < 0.5:
+            sent["f9:proj-1:sess-1"]["f1_baseline"] = {
+                "idle_at": spell1,
+                "orch_last_at": "2026-11-20T10:04:00Z",
+                "wake_turn_id": "turn-1",
+            }
+        if rnd.random() < 0.5:
+            sent["f9:proj-1:sess-1"]["nota"] = "campo desconocido"
+        if rnd.random() < 0.5:
+            sent["f7:proj-1:sess-1:turn-1"]["recover_failures"] = 1
+        cut = {
+            "project_id": "proj-1",
+            "session_id": "sess-1",
+            "summary": "corte",
+        }
+        if rnd.random() < 0.5:
+            cut["cut_at"] = "2026-11-20T10:08:00Z"
+        else:
+            cut["detected_at"] = "2026-11-20T10:09:00Z"
+        payload = {
+            "version": 1,
+            "sent_keys": sent,
+            "hourly_sends": {"proj-1": ["2026-11-20T10:00:00Z"]},
+            "pending_david_alerts": [
+                {
+                    "fact_key": "f4:proj-1:orch-1:2026-11-20T10:00:00Z",
+                    "text": "alerta en cola",
+                    "queued_at": "2026-11-20T10:01:00Z",
+                    "kind": "F4_orch_terminated",
+                    "project_id": "proj-1",
+                }
+            ],
+            "last_alert_check": {
+                "proj-1": {
+                    "fact_key": "f1:proj-1:sess-1:" + spell1,
+                    "sent_at": "2026-11-20T10:06:00Z",
+                    "orch_id": "orch-1",
+                    "orch_last_at": "2026-11-20T10:04:00Z",
+                }
+            },
+            "unanswered_streak": {"proj-1": 1},
+            "quota_wait": {
+                "proj-1": {
+                    "since": "2026-11-20T09:00:00Z",
+                    "source_session_id": "sess-1",
+                    "source_turn_id": "turn-1",
+                    "resume_at": None,
+                    "next_check": "2026-11-20T10:00:00Z",
+                    "seen_turn_ids": ["turn-1"],
+                    "probe_seq": 0,
+                    "resume_source": None,
+                    "notice_pending": False,
+                    "kind": "unknown",
+                    "provider": None,
+                    "default_provider": None,
+                }
+            },
+            "ignored_failed_turns": {"proj-1": ["turn-1"]},
+            "notified_nonstandard": {
+                "nonstd:machine-test:sess-9:waiting_input": "2026-11-20T09:30:00Z"
+            },
+            "pending_cuts": {"f7:proj-1:sess-1:turn-2": cut},
+            "covered_idle": {"sess-3": spell3},
+            "unreadable_since": {"proj-1": "2026-11-20T09:10:00Z"},
+        }
+        foto = _foto_payload(
+            sessions=[("proj-1", "sess-1"), ("proj-1", "sess-2"), ("proj-1", "sess-3")],
+            prs=[("proj-1", 10, "pending")],
+        )
+        return payload, foto
+
+    def test_generated_fixed_seeds_round_trip_exactly(self) -> None:
+        for seed in range(12):
+            with self.subTest(seed=seed):
+                payload, foto = self._case(seed)
+                with tempfile.TemporaryDirectory() as td:
+                    state_dir = Path(td)
+                    atomic_write_json(state_dir / "state.json", payload)
+                    atomic_write_json(state_dir / "last_foto.json", foto)
+                    ledger = Ledger.load(state_dir / "state.json")
+                    state1, foto1 = ledger.export_v1()
+                    self.assertEqual(state1, _normalized_v1(payload))
+                    atomic_write_json(state_dir / "state.json", state1)
+                    if foto1 is not None:
+                        atomic_write_json(state_dir / "last_foto.json", foto1)
+                    state2, foto2 = Ledger.load(state_dir / "state.json").export_v1()
+                    self.assertEqual(state1, state2)
+                    self.assertEqual(foto1, foto2)
+
+
 class TestTolerantLoading(unittest.TestCase):
     def test_a_mark_without_status_or_date_survives_and_is_not_pruned(self) -> None:
         payload = {
@@ -597,6 +750,94 @@ def _pending_edge_setup() -> tuple[dict, dict]:
 
 
 class TestTheMigrationOrder(unittest.TestCase):
+    def test_a_pending_f1_covered_by_the_v1_top_level_map_is_not_recovered(self) -> None:
+        spell = "2026-11-29T11:50:00Z"
+        f1_key = keys.f1("proj-1", "worker-1", spell)
+        state = {
+            "version": 1,
+            "sent_keys": {
+                "f9:proj-1:worker-1": {
+                    "status": "sent",
+                    "updated_at": "2026-11-29T11:55:00Z",
+                    "target": "orchestrator",
+                    "kind": "F9_worker_new",
+                },
+                f1_key: {
+                    "status": "pending_send",
+                    "updated_at": "2026-11-29T11:55:00Z",
+                    "client_message_id": "a" * 24,
+                    "orch_id": "orch-1",
+                    "covered_idle": {},
+                },
+                "f7:proj-1:worker-1:turn-1": {
+                    "status": "sent",
+                    "updated_at": "2026-11-29T11:55:00Z",
+                    "target": "orchestrator",
+                    "kind": "F7_turn_cut",
+                    "client_message_id": "b" * 24,
+                },
+            },
+            "covered_idle": {"worker-1": spell},
+        }
+        foto = _foto_payload(sessions=[("proj-1", "worker-1")])
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            atomic_write_json(state_dir / "state.json", state)
+            atomic_write_json(state_dir / "last_foto.json", foto)
+            world = _world()
+
+            report = _run(state_dir, world, T0)
+
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(world.sends, [], "the covered F1 must not be recovered or resent")
+            self.assertNotIn(
+                "recover_error", [a.get("event") for a in report.actions]
+            )
+            ledger = Ledger.load(state_dir / "state.json")
+            self.assertTrue(ledger.marks.delivered(f1_key))
+            exported, _ = ledger.export_v1()
+            self.assertEqual(exported["covered_idle"], {"worker-1": spell})
+            self.assertEqual(exported["sent_keys"][f1_key]["status"], "pending_send")
+
+    def test_a_failed_remigration_telegram_is_queued_and_retried(self) -> None:
+        state, foto = _pending_edge_setup()
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            atomic_write_json(state_dir / "state.json", state)
+            atomic_write_json(state_dir / "last_foto.json", foto)
+            backups = state_dir / "respaldos"
+            backups.mkdir()
+            (backups / "last_foto.v1.20260101T000000Z.json").write_text("{}", encoding="utf-8")
+            world = _world()
+            world.telegram_failing = True
+
+            first = _run(state_dir, world, T0)
+
+            self.assertEqual(first.status, "ok")
+            self.assertEqual(json.loads((state_dir / "state.json").read_text())["version"], 2)
+            self.assertEqual(len(world.telegrams), 1)
+            remigrated = [a for a in first.actions if a["event"] == "remigrated_v1"]
+            self.assertEqual(len(remigrated), 1)
+            self.assertTrue(remigrated[0]["queued"])
+            alert_key = remigrated[0]["fact_key"]
+            queued = json.loads((state_dir / "state.json").read_text())["pending_david_alerts"]
+            self.assertIn(alert_key, [item["fact_key"] for item in queued])
+
+            world.telegram_failing = False
+            second = _run(state_dir, world, T0 + timedelta(minutes=1))
+
+            self.assertEqual(second.status, "ok")
+            self.assertEqual(len(world.telegrams), 2)
+            self.assertIn("versión 1", world.telegrams[1])
+            self.assertEqual(
+                json.loads((state_dir / "state.json").read_text())["pending_david_alerts"], []
+            )
+            self.assertTrue(Ledger.load(state_dir / "state.json").marks.delivered(alert_key))
+
+            third = _run(state_dir, world, T0 + timedelta(minutes=2))
+            self.assertEqual(third.status, "ok")
+            self.assertEqual(len(world.telegrams), 2)
+
     def test_a_first_tick_that_does_not_save_loses_no_pending_edge(self) -> None:
         state, foto = _pending_edge_setup()
         with tempfile.TemporaryDirectory() as td:

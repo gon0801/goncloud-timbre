@@ -115,6 +115,12 @@ def unreadable(machine: str, project_id: str, since: datetime) -> str:
     return f"unreadable:{machine}:{project_id}:{format_utc_timestamp(since)}"
 
 
+def remigrated_v1(machine: str, fingerprint: str) -> str:
+    """A v1 file found again after a migration: one Telegram per file fingerprint."""
+    digest = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:16]
+    return f"remigrated_v1:{machine}:{digest}"
+
+
 def parse_f1(fact_key: str) -> tuple[str, str, str] | None:
     """`(project_id, session_id, idle_at)` of an F1 key, or None if it is not one."""
     parts = fact_key.split(":", 3)
