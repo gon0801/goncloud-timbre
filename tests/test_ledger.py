@@ -21,7 +21,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from support.ao_world import AoWorld, WorldProject, WorldPr, WorldSession  # noqa: E402
+from support.ao_world import AoWorld, WorldFault, WorldProject, WorldPr, WorldSession  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE_FIXTURES = ROOT / "tests" / "fixtures" / "state"
@@ -962,6 +962,32 @@ class TestTheMigrationOrder(unittest.TestCase):
             self.assertEqual(len(remigrated), 1)
             self.assertEqual(len(world.telegrams), 1)
             self.assertIn("versión 1", world.telegrams[0])
+
+    def test_a_v1_state_still_sounds_when_the_same_tick_breaks_its_contract(self) -> None:
+        # The tick's first write turns the v1 state into v2 and takes the evidence with
+        # it, so the rollback warning is decided and sent before AO is read.
+        state, foto = _pending_edge_setup()
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            atomic_write_json(state_dir / "state.json", state)
+            atomic_write_json(state_dir / "last_foto.json", foto)
+            backups = state_dir / "respaldos"
+            backups.mkdir()
+            (backups / "last_foto.v1.20260101T000000Z.json").write_text("{}", encoding="utf-8")
+
+            world = _world()
+            world.faults.append(
+                WorldFault(prefix=["project", "ls"], returncode=0, stdout='{"projects": 3}')
+            )
+            report = _run(state_dir, world, T0)
+            self.assertEqual(report.status, "cli_contract_error")
+            self.assertEqual(len(world.telegrams), 2)
+            self.assertIn("versión 1", world.telegrams[0])
+            self.assertIn("Contrato roto", world.telegrams[1])
+            self.assertEqual(
+                [a["event"] for a in report.actions if a["event"] == "remigrated_v1"],
+                ["remigrated_v1"],
+            )
 
     def test_a_state_v1_backup_alone_is_not_a_remigration(self) -> None:
         state, foto = _pending_edge_setup()

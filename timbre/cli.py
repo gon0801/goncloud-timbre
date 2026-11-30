@@ -18,17 +18,11 @@ from timbre.autostart import (
     uninstall_autostart,
 )
 from timbre.detector import detect
-from timbre.tick import TickConfig, TickReport, run_tick
-from timbre.delivery import (
-    DryOutlet,
-    Notifier,
-    execute,
-    make_ssh_telegram_notifier,
-)
-from timbre.decide import Plan, decide
-from timbre.ao import AO_READ_TIMEOUT_SECONDS, AoClient
-from timbre.guard import ActionGuard, CommandRunner, format_cmdline
-from timbre.lector import read_foto, resolve_ao_binary
+from timbre.tick import TickConfig, TickEnv, TickReport, run_tick
+from timbre.delivery import Notifier, execute, make_ssh_telegram_notifier
+from timbre.decide import decide
+from timbre.guard import CommandRunner, format_cmdline
+from timbre.lector import read_foto
 from timbre.models import (
     CliContractError,
     DaemonOffline,
@@ -108,27 +102,32 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional path to a saved Foto JSON file (skips live AO/GitHub reads).",
     )
     detect_parser.add_argument(
+        "--cache-path",
+        default=None,
+        help=(
+            "Optional path to atomic JSON cache for project_id -> github_repo when "
+            "reading live. Ignored with --state-dir: the plan writes nothing."
+        ),
+    )
+    baseline_group = detect_parser.add_mutually_exclusive_group()
+    baseline_group.add_argument(
+        "--state-dir",
+        default=None,
+        help=(
+            "Directory with state.json and silence.json: print the plan a dry-run tick "
+            "would deliver, without writing anything. Exclusive with --prev-foto, whose "
+            "baseline the disk already holds."
+        ),
+    )
+    baseline_group.add_argument(
         "--prev-foto",
         default=None,
         help="Optional path to a previous Foto JSON file for transition detection (F2b).",
     )
     detect_parser.add_argument(
-        "--state-dir",
-        default=None,
-        help=(
-            "Directory with state.json and silence.json: print the plan a dry-run tick "
-            "would deliver, without writing anything."
-        ),
-    )
-    detect_parser.add_argument(
         "--machine",
         default=None,
         help="Override machine name recorded in Foto when reading live.",
-    )
-    detect_parser.add_argument(
-        "--cache-path",
-        default=None,
-        help="Optional path to atomic JSON cache for project_id -> github_repo when reading live.",
     )
     detect_parser.add_argument(
         "--idle-seconds",
@@ -475,13 +474,12 @@ def _action_target(event: str) -> str:
 
 
 def _format_plan_human(
-    foto: Foto, hechos_count: int, actions: Sequence[Mapping[str, Any]]
+    machine: str, ao_version: str | None, hechos_count: int, actions: Sequence[Mapping[str, Any]]
 ) -> str:
     """The actions a dry-run tick would take, one line each."""
     lines: list[str] = [
         (
-            f"machine={foto.machine} ao={foto.ao_version} "
-            f"captured_at={format_utc_timestamp(foto.captured_at)} "
+            f"machine={machine} ao={ao_version or '-'} "
             f"hechos={hechos_count} actions={len(actions)}"
         )
     ]
@@ -498,76 +496,98 @@ def _format_plan_human(
     return "\n".join(lines)
 
 
-def _dry_actions(
-    plan: Plan,
-    ledger: Ledger,
-    silence: SilenceStore,
-    client: AoClient,
-    config: TickConfig,
-) -> list[dict[str, Any]]:
-    """The actions a dry-run tick would announce: the same delivery, with a `DryOutlet`.
-
-    Nothing is written: the outlet saves nothing, silences nothing, and the telemetry
-    sink is this list. So `timbre detect --state-dir` and `timbre tick --dry-run
-    --state-dir` cannot drift: both print what `execute` decided.
-    """
-    events: list[dict[str, Any]] = []
-    foto = plan.view.foto
-    tel = Telemetry(events.append, now=lambda: foto.captured_at)
-    outlet = DryOutlet(
-        guard=ActionGuard(foto.sessions),
-        ao_bin=client.ao_bin,
-        tel=tel,
-        silence=silence,
-    )
-    execute(plan, ledger, outlet, tel, config)
-    return events
-
-
-def _emit_plan(
-    args: argparse.Namespace,
-    foto: Foto,
-    runner: CommandRunner | None,
-    ao_bin: str | None,
-    out: TextIO,
-) -> int:
-    """`timbre detect --state-dir`: decide over the stored state, write nothing."""
-    state_dir = Path(args.state_dir)
-    try:
-        ledger = Ledger.load(state_dir / "state.json")
-        silence = SilenceStore.load(state_dir / "silence.json")
-    except StateCorruptionError as exc:
-        return _emit_state_error(exc, as_json=args.as_json, out=out)
-    ledger.prune(foto.captured_at)
-    client = AoClient(
-        runner,
-        ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao"),
-        AO_READ_TIMEOUT_SECONDS,
-    )
-    config = TickConfig(
-        detector=DetectorConfig(
-            worker_idle_seconds=args.idle_seconds,
-            worker_stall_seconds=args.stall_seconds,
-        )
-    )
-    plan = decide(foto, ledger, silence, config, default_provider=client.default_provider)
-    actions = _dry_actions(plan, ledger, silence, client, config)
+def _emit_plan_report(args: argparse.Namespace, report: TickReport, out: TextIO) -> int:
+    """Print the rehearsal's report: the same actions sheet a dry-run tick prints."""
     if args.as_json:
         _write_json(
             out,
             {
-                "captured_at": format_utc_timestamp(foto.captured_at),
-                "machine": foto.machine,
-                "ao_version": foto.ao_version,
-                "hechos_count": plan.hechos_count,
-                "actions": actions,
+                "status": report.status,
+                "machine": report.machine,
+                "ao_version": report.ao_version,
+                "hechos_count": report.hechos_count,
+                "actions": list(report.actions),
             },
             indent=2,
         )
     else:
-        out.write(_format_plan_human(foto, plan.hechos_count, actions))
+        out.write(
+            _format_plan_human(
+                report.machine, report.ao_version, report.hechos_count, report.actions
+            )
+        )
         out.write("\n")
+    if report.status == "cli_contract_error":
+        return EXIT_CLI_CONTRACT_ERROR
+    if report.status == "state_error":
+        return EXIT_STATE_ERROR
     return EXIT_OK
+
+
+def _emit_plan(
+    args: argparse.Namespace,
+    runner: CommandRunner | None,
+    ao_bin: str | None,
+    gh_bin: str | None,
+    out: TextIO,
+) -> int:
+    """`timbre detect --state-dir`: rehearse a tick over the stored state, writing nothing.
+
+    It builds the same `TickEnv` a dry-run tick builds, with the same config and the
+    same outlet, so the printed actions are the tick's — including a read that stops it
+    (the contract Telegram a rehearsal previews) and a stored Foto, whose provider hint
+    is never fetched from AO.
+    """
+    env = TickEnv.build(
+        Path(args.state_dir),
+        machine=args.machine,
+        runner=runner,
+        notifier=None,
+        ao_bin=ao_bin,
+        gh_bin=gh_bin,
+        config=TickConfig(
+            detector=DetectorConfig(
+                worker_idle_seconds=args.idle_seconds,
+                worker_stall_seconds=args.stall_seconds,
+            ),
+            dry_run=True,
+        ),
+        now=None,
+    )
+    if env.load() is None:
+        return _emit_state_error(env.error, as_json=args.as_json, out=out)
+    if args.foto is not None:
+        try:
+            read: FotoOk | DaemonOffline | CliContractError = FotoOk(_load_foto_file(args.foto))
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            _write_json(out, {"status": "input_error", "path": args.foto, "detail": str(exc)})
+            return 1
+    else:
+        # `TickEnv.read` is the rehearsal's read: no repository cache is written.
+        read = env.read()
+    if not isinstance(read, FotoOk):
+        env.outlet_for()
+        return _emit_plan_report(args, env.report_stop(read), out)
+    env.foto = read.foto
+    env.captured_at = read.foto.captured_at
+    env.outlet_for()
+    env.ledger.prune(read.foto.captured_at)
+    plan = decide(
+        read.foto,
+        env.ledger,
+        env.silence,
+        env.config,
+        # A stored Foto must not depend on today's AO configuration.
+        default_provider=(lambda _pid, _role: None) if args.foto is not None else env.ao.default_provider,
+    )
+    execute(plan, env.ledger, env.outlet, env.tel, env.config)
+    report = env.report(
+        "ok",
+        ao_version=read.foto.ao_version,
+        hechos_count=plan.hechos_count,
+        machine=read.foto.machine,
+    )
+    return _emit_plan_report(args, report, out)
 
 
 def _format_tick_human(report: TickReport) -> str:
@@ -1048,6 +1068,9 @@ def main(
         return _emit_read_error(outcome, out)
 
     if args.command == "detect":
+        if args.state_dir is not None:
+            return _emit_plan(args, runner, ao_bin, gh_bin, out)
+
         prev_foto: Foto | None = None
         if args.prev_foto is not None:
             try:
@@ -1080,8 +1103,6 @@ def main(
                 return _emit_read_error(outcome, out)
             curr_foto = outcome.foto
 
-        if args.state_dir is not None:
-            return _emit_plan(args, curr_foto, runner, ao_bin, out)
         hechos = detect(
             curr_foto,
             baseline=Baseline.from_foto(prev_foto),

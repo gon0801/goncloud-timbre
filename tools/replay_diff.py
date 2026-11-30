@@ -53,9 +53,10 @@ contains:
   - B4+textos: B4 holds once the text is given back.
   - dry_run_after_wake (PR8), through `dry_run_after_wake`: the single differing tick is
     a `dry-run` tick in both traces and nothing but its announcements moves. The base's
-    rehearsal did not apply the wake confirmation the tick made, so it escalated a
-    project; the head applies it and announces that project's ordinary send instead.
-    Real ticks never differ; the base's other announcements are kept, in order.
+    rehearsal did not apply the wake confirmation the tick made, so it escalated one or
+    more projects; the head applies it and announces their ordinary sends instead, one
+    distinct notice per escalation and no other project touched. Real ticks never
+    differ, and the base's other announcements are kept, in order.
   `--strict` turns all of them off.
 
 Standard library only. Exit codes: 0 same, 1 differences, 2 usage, 3 needs a later PR.
@@ -434,13 +435,19 @@ def dry_run_after_wake(base: list[dict[str, Any]], head: list[dict[str, Any]]) -
 
     Against a base without the PR8 delivery, a dry-run tick that confirms a wake in the
     same tick escalates a project whose streak the rehearsal had not reset; the head
-    applies the confirmation, so it announces the ordinary send instead. Everything
-    proven here is only that: exactly one tick differs, it is a dry-run tick in both
-    traces, every other field of it — its real sends, recovers, Telegrams, silences,
-    status, facts, violations and state — is identical, the base escalated something,
-    the head escalates nothing, and the head's extra announcements are exactly the
-    ordinary sends of those escalated projects (the base's own announcements kept, in
-    order). A real tick may never differ, and no other project may gain a send.
+    applies the confirmation, so it announces the ordinary send instead. What is proven
+    here is exactly that: one tick differs, it is a `dry-run` tick in both traces, every
+    other field of it — its real sends, recovers, Telegrams, silences, status, facts,
+    violations and state — is identical, the base escalated one or more projects and the
+    head escalates none, the base's own announcements are kept in order, and the head's
+    extra announcements are distinct and counted one per escalation, each naming the
+    project it replaces. A real tick may never differ, and no other project may gain or
+    lose an announcement.
+
+    What it cannot see: the trace keeps no wake confirmation and no notice key, so a
+    wrong destination *inside* an escalated project's replacement notice is not
+    distinguishable here. The seeds this declares are listed in the PR that added the
+    rule, with their head traces reviewed there.
     """
     at = first_difference(base, head)
     if at is None or len(base) != len(head):
@@ -463,12 +470,13 @@ def dry_run_after_wake(base: list[dict[str, Any]], head: list[dict[str, Any]]) -
     new = h_dry.get("sends") or []
     if not isinstance(old, list) or not isinstance(new, list) or new[: len(old)] != old:
         return False
-    extra = _projects_of_sends(new[len(old):])
-    if extra is None or not extra:
+    extras = new[len(old):]
+    projects = _projects_of_sends(extras)
+    if projects is None or not projects:
         return False
-    if any(project not in escalated for project in extra):
-        return False
-    return set(escalated) <= set(extra)
+    if len({tuple(send) for send in extras}) != len(extras):
+        return False  # a duplicated announcement is not a replacement
+    return Counter(projects) == Counter(escalated)
 
 
 def declared_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> str | None:

@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 from timbre.ao import AO_READ_TIMEOUT_SECONDS, AoClient
 from timbre import keys as timbre_keys
-from timbre.decide import DavidAlert, Plan, View, decide, kept_ci
+from timbre.decide import DavidAlert, Plan, View, decide, kept_ci, remigrated_alert
 from timbre.delivery import (
     DryOutlet,
     Meta,
@@ -32,6 +32,7 @@ from timbre.delivery import (
     Outcome,
     Outlet,
     RealOutlet,
+    deliver_remigrated,
     execute,
     make_ssh_telegram_notifier,
     retry_alerts,
@@ -112,6 +113,7 @@ class TickEnv:
     ledger: Ledger | None = None
     outlet: Outlet | None = None
     foto: Foto | None = None
+    error: StateCorruptionError | None = None
     actions: list[dict[str, Any]] = field(default_factory=list)
     captured_at: datetime | None = None
 
@@ -188,6 +190,7 @@ class TickEnv:
             self.ledger = Ledger.load(self.state_path)
             self.silence = SilenceStore.load(self.silence_path)
         except StateCorruptionError as exc:
+            self.error = exc
             self._state_error(exc, marker)
             return None
         if not self.config.dry_run and marker.exists():
@@ -235,23 +238,14 @@ class TickEnv:
         )
 
     def early(self) -> None:
-        """Retry the queued Telegrams that do not depend on the current state.
+        """The alerts that do not depend on the photo, before AO is read.
 
         The queue only carries Telegrams, so the outlet this phase needs never sends:
-        it is built with an empty guard, before any Foto exists.
+        it is built with an empty guard, before any Foto exists. A v1 state found again
+        after a migration sounds here too, because the first write of the tick would
+        turn it into v2 and take the warning's evidence with it.
         """
-        if self.config.dry_run:
-            return
-        self.outlet = RealOutlet(
-            client=self.ao,
-            guard=ActionGuard(()),
-            ao_bin=self.ao.ao_bin,
-            ledger=self.ledger,
-            state_path=self.state_path,
-            notifier=self.notifier,
-            silence=self.silence,
-            silence_path=self.silence_path,
-        )
+        self.outlet_for()
         retry_alerts(
             self.ledger,
             self.outlet,
@@ -262,6 +256,9 @@ class TickEnv:
                 silenced=self.outlet.silenced_projects(),
             ),
         )
+        alert = remigrated_alert(self.ledger, self.machine)
+        if alert is not None:
+            deliver_remigrated(alert, self.ledger, self.outlet, self.tel, self.now_dt)
 
     def read(self) -> Foto | DaemonOffline | CliContractError:
         """Read the current Foto; a rehearsal never writes the repo cache."""
@@ -327,15 +324,17 @@ class TickEnv:
             fact_key=drift_key, text=text, kind="cli_contract_error"
         )
         notified = False
-        if self.config.dry_run:
+        if self.ledger.marks.delivered(drift_key):
+            pass
+        elif self.config.dry_run:
+            # The base rehearsed this only while the key was undelivered; the queue is
+            # never consulted in a rehearsal, exactly as before.
             if self.outlet is None:
                 self.outlet_for()
             self.outlet.notify(
                 text, Meta(action="notify", fact_key=drift_key, kind="cli_contract_error")
             )
-        elif not (
-            self.ledger.marks.delivered(drift_key) or self.ledger.alerts.queued(drift_key)
-        ):
+        elif not self.ledger.alerts.queued(drift_key):
             self.ledger.prune(self.now_dt)
             out = say_once(self.ledger, self.outlet, alert, self.now_dt)
             notified = bool(out is not None and out.ok)

@@ -16,7 +16,7 @@ import sys
 import tempfile
 import unittest
 
-from timbre.cli import main
+from timbre.cli import EXIT_CLI_CONTRACT_ERROR, main
 from timbre.ledger import Ledger, Mark
 from timbre.lector import read_foto
 from timbre.quota import ProviderStopKind, QuotaWait
@@ -26,7 +26,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from support.ao_world import AoWorld, WorldPr, WorldProject, WorldSession  # noqa: E402
+from support.ao_world import AoWorld, WorldFault, WorldPr, WorldProject, WorldSession  # noqa: E402
 
 REPO = "owner/repo-1"
 
@@ -75,17 +75,19 @@ class _CliCase(unittest.TestCase):
         self.state_dir = Path(temp.name)
         self.world = AoWorld()
 
-    def _cli(self, args: list[str]) -> dict:
+    def _cli(self, args: list[str], code: int = 0) -> dict:
         buf = io.StringIO()
-        code = main(
-            args,
-            runner=self.world,
-            notifier=self.world.notifier,
-            ao_bin="ao",
-            gh_bin="gh",
-            stdout=buf,
+        self.assertEqual(
+            main(
+                args,
+                runner=self.world,
+                notifier=self.world.notifier,
+                ao_bin="ao",
+                gh_bin="gh",
+                stdout=buf,
+            ),
+            code,
         )
-        self.assertEqual(code, 0)
         return json.loads(buf.getvalue())
 
     def real_tick(self) -> dict:
@@ -195,15 +197,15 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
         self.assertEqual(sends[0]["project_id"], "proj-a")
         self.assertEqual(both["dry"]["hechos_count"], 7)
 
-        # The silenced project keeps its facts, with the reason as the event name.
+        # The silenced project keeps its facts, with the reason as the event name. The
+        # F5 bucket counts two-hour windows from the clock, so only its stable part is
+        # asserted: the project and the project's last move.
         held = self.events(both["detect"], "suppressed_silenced")
+        keys = sorted(action["fact_key"] for action in held)
+        self.assertEqual(keys[0], "f1:proj-b:w-b:2026-11-29T10:48:00Z")
         self.assertEqual(
-            sorted(action["fact_key"] for action in held),
-            [
-                "f1:proj-b:w-b:2026-11-29T10:48:00Z",
-                "f5:proj-b:2026-11-29T10:48:00Z:9",
-                "f5o:proj-b:2026-11-29T10:48:00Z:9",
-            ],
+            [key.rsplit(":", 1)[0] for key in keys[1:]],
+            ["f5:proj-b:2026-11-29T10:48:00Z", "f5o:proj-b:2026-11-29T10:48:00Z"],
         )
         self.assertTrue(all(action["project_id"] == "proj-b" for action in held))
 
@@ -227,6 +229,60 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
             text,
         )
         self.assertIn("[suppressed_silenced] target=- project=proj-b", text)
+
+    def test_the_preview_never_writes_the_repository_cache(self) -> None:
+        cache = self.state_dir / "repos.json"
+        buf = io.StringIO()
+        code = main(
+            [
+                "detect",
+                "--state-dir",
+                str(self.state_dir),
+                "--cache-path",
+                str(cache),
+                "--json",
+            ],
+            runner=self.world,
+            notifier=self.world.notifier,
+            ao_bin="ao",
+            gh_bin="gh",
+            stdout=buf,
+        )
+        self.assertEqual(code, 0)
+        self.assertFalse(cache.exists(), "a read-only preview never writes the cache")
+
+    def test_prev_foto_and_state_dir_are_exclusive(self) -> None:
+        with self.assertRaises(SystemExit) as raised:
+            main(
+                [
+                    "detect",
+                    "--state-dir",
+                    str(self.state_dir),
+                    "--prev-foto",
+                    str(self.state_dir / "prev.json"),
+                ],
+                stdout=io.StringIO(),
+            )
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_a_stored_foto_never_reads_ao(self) -> None:
+        foto_path = self.state_dir / "foto.json"
+        read = read_foto(
+            machine="gon-pc", runner=self.world, ao_bin="ao", gh_bin="gh", now=lambda: _utc(10, 50)
+        )
+        foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
+        self.world.calls.clear()
+        buf = io.StringIO()
+        code = main(
+            ["detect", "--foto", str(foto_path), "--state-dir", str(self.state_dir), "--json"],
+            runner=self.world,
+            notifier=self.world.notifier,
+            ao_bin="ao",
+            gh_bin="gh",
+            stdout=buf,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.world.calls, [], "the preview of a stored Foto reads no AO")
 
     def test_detect_with_the_old_foto_flags_still_runs(self) -> None:
         foto_path = self.state_dir / "foto.json"
@@ -264,6 +320,60 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
             [(action["fact_key"], action["client_message_id"]) for action in sends],
             [("f2b:proj-a:pr13:sha-13:passing", "b76bc5a1bee35176d8f9e72e")],
         )
+
+
+class TestDetectReproducesAContractStop(_CliCase):
+    """A global command that breaks its contract: the same preview, and never twice."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.world.projects["proj-a"] = WorldProject(id="proj-a")
+        self.world.sessions["orch-a"] = WorldSession(
+            id="orch-a",
+            project_id="proj-a",
+            role="orchestrator",
+            activity="idle",
+            last_activity_at=_stamp(_utc(10, 40)),
+            updated_at=_stamp(_utc(10, 40)),
+        )
+        self.world.faults.append(
+            WorldFault(prefix=["project", "ls"], returncode=0, stdout='{"projects": 3}', count=9)
+        )
+
+    def test_detect_reproduces_the_contract_preview(self) -> None:
+        dry = self._cli(
+            ["tick", "--dry-run", "--state-dir", str(self.state_dir), "--json"],
+            code=EXIT_CLI_CONTRACT_ERROR,
+        )
+        detected = self._cli(
+            ["detect", "--state-dir", str(self.state_dir), "--json"],
+            code=EXIT_CLI_CONTRACT_ERROR,
+        )
+        self.assertEqual(detected["status"], "cli_contract_error")
+        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
+        announced = self.events(detected, "dry_run_notify_david")
+        self.assertEqual(len(announced), 1)
+        self.assertTrue(announced[0]["fact_key"].startswith("cli_drift:"))
+        self.assertTrue(announced[0]["fact_key"].endswith(":ao project ls --json"))
+        self.assertIn("Contrato roto", announced[0]["text"])
+
+    def test_a_delivered_contract_alert_is_not_announced_again(self) -> None:
+        self._cli(
+            ["tick", "--state-dir", str(self.state_dir), "--json"],
+            code=EXIT_CLI_CONTRACT_ERROR,
+        )
+        self.assertEqual(len(self.world.telegrams), 1)
+        dry = self._cli(
+            ["tick", "--dry-run", "--state-dir", str(self.state_dir), "--json"],
+            code=EXIT_CLI_CONTRACT_ERROR,
+        )
+        detected = self._cli(
+            ["detect", "--state-dir", str(self.state_dir), "--json"],
+            code=EXIT_CLI_CONTRACT_ERROR,
+        )
+        self.assertEqual(self.events(detected, "dry_run_notify_david"), [])
+        self.assertEqual([action["event"] for action in detected["actions"]], ["cli_contract_error"])
+        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
 
 
 class TestDetectReproducesTheQuotaNotice(_CliCase):

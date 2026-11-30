@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 import sys
 import tempfile
 import unittest
@@ -22,7 +23,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from support.ao_world import AoWorld, WorldProject, WorldSession  # noqa: E402
+from support.ao_world import AoWorld, WorldFault, WorldProject, WorldSession  # noqa: E402
 
 # Real text of the failed turn of 2026-11-24: reset at 19:04:11 UTC+8 -> 11:06:11Z.
 QUOTA_ERROR_2411 = (
@@ -143,6 +144,93 @@ class TestTwoEntryNoticesAcrossACrash(unittest.TestCase):
         saved = Ledger.load(self.state_dir / "state.json")
         self.assertFalse(saved.quota.get("proj-a").notice_pending)
         self.assertFalse(saved.quota.get("proj-b").notice_pending)
+
+
+class _DiesBeforeTheQuotaPhase:
+    """The process is interrupted while the first Telegram of the tick is attempted."""
+
+    def __init__(self) -> None:
+        self.attempts: list[str] = []
+
+    def __call__(self, text: str) -> NotifyResult:
+        self.attempts.append(text)
+        raise RuntimeError("interrupted before the quota phase")
+
+
+class TestTheQuotaResetLandsWithItsBook(unittest.TestCase):
+    """A new wait and its attention reset are one write, or the reset never happens.
+
+    The tick is cut while it sends a contract-gap Telegram, before the provider phase.
+    The old book must still be the one on disk: the restart recomputes the entry, so it
+    applies the reset. A wait saved without its reset would never reset again, and the
+    stale count could silence the project after its worker recovers.
+    """
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state_dir = Path(temp.name)
+        world = AoWorld()
+        world.projects["proj-a"] = WorldProject(id="proj-a")
+        world.projects["proj-b"] = WorldProject(id="proj-b")
+        for project_id in ("proj-a", "proj-b"):
+            world.sessions[f"orch-{project_id}"] = WorldSession(
+                id=f"orch-{project_id}",
+                project_id=project_id,
+                role="orchestrator",
+                activity="idle",
+                last_activity_at=_stamp(ORCH_AT),
+                updated_at=_stamp(ORCH_AT),
+            )
+            world.sessions[f"w-{project_id}"] = WorldSession(
+                id=f"w-{project_id}",
+                project_id=project_id,
+                role="worker",
+                activity="idle",
+                last_activity_at=_stamp(FAILED_AT),
+                updated_at=_stamp(FAILED_AT),
+            )
+        # `proj-a` enters a provider wait; `proj-b` breaks the contract of its review
+        # read, so the first Telegram of the tick is that gap's drift alert.
+        world.sessions["w-proj-a"].turns = [_quota_turn("proj-a")]
+        world.faults.append(
+            WorldFault(prefix=["review", "ls", "w-proj-b"], returncode=0, stdout="{}", count=5)
+        )
+        self.world = world
+        # Two unanswered notices before the outage: the entry has to reset them.
+        (self.state_dir / "state.json").write_text(
+            json.dumps({"version": 2, "unanswered_streak": {"proj-a": 2}}), encoding="utf-8"
+        )
+
+    def _tick(self, at: datetime, notifier) -> None:
+        run_tick(
+            state_dir=self.state_dir,
+            machine="gon-pc",
+            runner=self.world,
+            notifier=notifier,
+            ao_bin="ao",
+            now=lambda: at,
+        )
+
+    def test_a_tick_cut_before_the_quota_phase_resets_the_count_on_restart(self) -> None:
+        crashing = _DiesBeforeTheQuotaPhase()
+        with self.assertRaises(RuntimeError):
+            self._tick(FIRST_TICK, crashing)
+        self.assertEqual(len(crashing.attempts), 1)
+        self.assertIn("Contrato roto", crashing.attempts[0])
+
+        # The old book is still the one on disk, so the restart recomputes the entry.
+        cut = Ledger.load(self.state_dir / "state.json")
+        self.assertIsNone(cut.quota.get("proj-a"))
+        self.assertEqual(cut.attention.streak("proj-a"), 2)
+
+        self._tick(SECOND_TICK, self.world.notifier)
+        self.assertEqual(len(self.world.telegrams), 2)
+        self.assertIn("Contrato roto", self.world.telegrams[0])
+        self.assertIn("proj-a", self.world.telegrams[1])
+        after = Ledger.load(self.state_dir / "state.json")
+        self.assertEqual(after.attention.streak("proj-a"), 0)
+        self.assertFalse(after.quota.get("proj-a").notice_pending)
 
 
 if __name__ == "__main__":

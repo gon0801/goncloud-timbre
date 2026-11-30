@@ -36,6 +36,7 @@ from timbre.decide import (
     DavidAlert,
     Plan,
     PlannedNotice,
+    Remigrated,
     _friendly_machine_name,
     ci_edge,
     fact_client_message_id,
@@ -356,6 +357,45 @@ def say_once(
     return out
 
 
+def deliver_remigrated(
+    item: Remigrated,
+    ledger: Ledger,
+    outlet: Outlet,
+    tel: Telemetry,
+    now: datetime,
+) -> None:
+    """Sound once per file fingerprint when a v1 state comes back after a migration.
+
+    It runs before AO is read, as it always did: the tick's first write turns that v1
+    into v2, so a read that stops the tick must not swallow the warning. The alert
+    goes through the persistent David queue, so a Telegram failure is retried next
+    tick instead of being lost with the evidence.
+    """
+    notified = queued = deduped = False
+    if not outlet.rehearses:
+        if ledger.marks.delivered(item.fact_key) or ledger.alerts.queued(item.fact_key):
+            deduped = True
+        else:
+            out = say_once(
+                ledger,
+                outlet,
+                DavidAlert(item.fact_key, item.text, "remigrated_v1"),
+                now,
+            )
+            notified = out is not None and out.ok
+            queued = out is not None and not out.ok
+    tel.emit(
+        "remigrated_v1",
+        ts=format_utc_timestamp(now),
+        machine=item.machine,
+        fingerprint=item.fingerprint,
+        fact_key=item.fact_key,
+        notified=notified,
+        queued=queued,
+        deduped=deduped,
+    )
+
+
 # -- delivering a plan ---------------------------------------------------------------
 
 
@@ -441,33 +481,6 @@ class _Delivery:
             text, Meta(action=action, fact_key=fact_key, kind=kind, project_id=project_id)
         )
 
-    def remigrated(self) -> None:
-        item = self.plan.remigrated
-        if item is None:
-            return
-        notified = queued = deduped = False
-        if not self.outlet.rehearses:
-            if self.ledger.marks.delivered(item.fact_key) or self.ledger.alerts.queued(
-                item.fact_key
-            ):
-                deduped = True
-            else:
-                out = self.say(
-                    DavidAlert(item.fact_key, item.text, "remigrated_v1"), at=self.now
-                )
-                notified = out is not None and out.ok
-                queued = out is not None and not out.ok
-        self.tel.emit(
-            "remigrated_v1",
-            ts=format_utc_timestamp(self.now),
-            machine=item.machine,
-            fingerprint=item.fingerprint,
-            fact_key=item.fact_key,
-            notified=notified,
-            queued=queued,
-            deduped=deduped,
-        )
-
     def gaps(self) -> None:
         for gap in self.plan.drift:
             out = self.say(gap.alert)
@@ -525,6 +538,11 @@ class _Delivery:
     # -- the queue and the provider machine ----------------------------------------
 
     def quota(self) -> None:
+        # The new book and its entry resets land as one write: a tick cut anywhere in
+        # this phase still finds the old book, so the next one recomputes the entry and
+        # resets the count it never applied. A wait already on disk without the reset
+        # would never reset again, and the stale count could silence the project.
+        self.ledger.quota = self.plan.quota.book
         for event in self.plan.quota.events:
             self.tel.emit_all((event.to_dict(self.ts),))
             if event.name == "quota_wait_enter":
@@ -880,11 +898,12 @@ def execute(
     delivery = _Delivery(
         plan, ledger, outlet, tel, max_unanswered_alerts=config.max_unanswered_alerts
     )
-    # The plan already decided these; the ledger carries them from here on.
-    ledger.quota = plan.quota.book
+    # The baseline and the anchors are already decided; the quota book is not installed
+    # yet: it goes in with its entry resets, as one write, at the provider phase (see
+    # `_Delivery.quota`). A tick cut before that leaves the old book on disk, so the
+    # next one recomputes the entry and applies the reset it never applied.
     ledger.baseline = plan.baseline
     ledger.f1_anchors = dict(plan.anchors)
-    delivery.remigrated()
     delivery.gaps()
     delivery.unreadable()
     if plan.reports_error:

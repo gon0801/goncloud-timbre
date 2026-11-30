@@ -617,6 +617,31 @@ class TestOnlyAProvenDryRunAfterWakeIsDeclared(unittest.TestCase):
         base, head = self._pair(head=self._dry(dry={"sends": [other]}))
         self.assertIsNone(replay_diff.declared_difference(base, head))
 
+    def test_a_duplicate_replacement_is_not_this(self) -> None:
+        base, head = self._pair(head=self._dry(dry={"sends": [self.SEND, self.SEND]}))
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_one_replacement_per_escalation_is_required(self) -> None:
+        two = ["sess-4", "f" * 24, "[TIMBRE] F7_turn_cut (proj-1): AO cortó el turno de sess-5"]
+        base, head = self._pair(
+            base=self._dry(dry={"escalations": ["proj-1", "proj-1"]}),
+            head=self._dry(dry={"sends": [self.SEND]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+        base, head = self._pair(
+            base=self._dry(dry={"escalations": ["proj-1", "proj-1"]}),
+            head=self._dry(dry={"sends": [self.SEND, two]}),
+        )
+        self.assertEqual(replay_diff.declared_difference(base, head), "dry_run_after_wake")
+
+    def test_an_escalation_without_a_replacement_is_not_this(self) -> None:
+        # Two projects escalated, one replacement: the missing one is not explained.
+        base, head = self._pair(
+            base=self._dry(dry={"escalations": ["proj-1", "proj-2"]}),
+            head=self._dry(dry={"sends": [self.SEND]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
     def test_a_difference_in_the_telegrams_is_not_this(self) -> None:
         base, head = self._pair(
             head=self._dry(dry={"sends": [self.SEND]}, telegrams=[self.TELEGRAM, self.TELEGRAM])

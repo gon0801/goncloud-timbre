@@ -566,6 +566,24 @@ class Remigrated:
     fingerprint: str
 
 
+def remigrated_alert(ledger: Ledger, machine: str) -> Remigrated | None:
+    """The alert an old process earns writing a v1 state after a migration.
+
+    It is decided before AO is read, because the first write of the tick turns that
+    state into v2 and the evidence is gone: a broken contract on the same tick must
+    not swallow it.
+    """
+    if not ledger.remigrated_v1:
+        return None
+    fingerprint = ledger.remigrated_fingerprint or ""
+    return Remigrated(
+        fact_key=timbre_keys.remigrated_v1(machine, fingerprint),
+        text=_remigrated_text(machine),
+        machine=machine,
+        fingerprint=fingerprint,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Plan:
     """Everything this tick decided, in the order the tick delivers it."""
@@ -579,7 +597,6 @@ class Plan:
     unreadable: tuple[UnreadableNote, ...]
     unreadable_clears: tuple[str, ...]
     unreadable_started: tuple[str, ...]
-    remigrated: Remigrated | None
     notices: tuple[PlannedNotice | DavidAlert, ...]
     held: tuple[Held, ...]
     held_ci: frozenset[tuple[str, int]]
@@ -937,16 +954,6 @@ def decide(
             )
         )
 
-    remigrated = None
-    if ledger.remigrated_v1:
-        fingerprint = ledger.remigrated_fingerprint or ""
-        remigrated = Remigrated(
-            fact_key=timbre_keys.remigrated_v1(foto.machine, fingerprint),
-            text=_remigrated_text(foto.machine),
-            machine=foto.machine,
-            fingerprint=fingerprint,
-        )
-
     return Plan(
         view=view,
         quota=quota,
@@ -957,7 +964,6 @@ def decide(
         unreadable=unreadable,
         unreadable_clears=cleared,
         unreadable_started=started,
-        remigrated=remigrated,
         notices=tuple(notices),
         held=retention.held,
         held_ci=detection.held_ci,
