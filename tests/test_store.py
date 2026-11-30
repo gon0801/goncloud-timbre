@@ -3,8 +3,8 @@
 `OsLock` is only as good as the operating system underneath it: these tests start a
 second Python process that holds the lock and then decide from this one, so a lock
 that only excludes within one interpreter fails here. They also prove what the lock
-buys over the old PID file: a dead holder releases at once, and a reused PID in an
-old `timbre.lock` cannot keep the tick out (plan §6.8, §7 PR9).
+buys over the old PID file: the system drops a dead holder's lock within seconds, and a reused PID
+in an old `timbre.lock` cannot keep the tick out (plan §6.8, §7 PR9).
 
 The reused-PID test deliberately imports nothing new from `timbre.store` at module
 load, so it can run against the base commit and fail there with `busy` instead of an
@@ -125,7 +125,8 @@ class TestOsLock(unittest.TestCase):
             finally:
                 _stop(proc)
 
-    def test_a_dead_holder_releases_the_lock_at_once(self) -> None:
+    def test_the_system_drops_a_dead_holders_lock_within_seconds(self) -> None:
+        """A killed holder never keeps the tick out: the OS drops its lock in seconds."""
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             ready = state_dir / "holder-ready.txt"
