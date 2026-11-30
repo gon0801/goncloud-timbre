@@ -761,7 +761,7 @@ class KindSpec:
     groups_with: frozenset[FactKind] = frozenset()
 
 
-# An edge of F9 or F7 survives every hold and deferral; only delivery consumes it.
+# An edge of F9, F7 or F2b survives every hold and deferral; only delivery consumes it.
 _EDGE_KEPT_ALWAYS: frozenset[HoldReason | Deferral] = frozenset(
     {
         HoldReason.QUOTA,
@@ -772,17 +772,6 @@ _EDGE_KEPT_ALWAYS: frozenset[HoldReason | Deferral] = frozenset(
         Deferral.RECOVER_TRANSIENT,
         Deferral.NO_LIVE_ORCH,
         Deferral.ESCALATED,
-    }
-)
-# F2b's edge is consumed by a silence or an escalation in the same tick, unlike F9 and
-# F7. That is today's code, kept as it is; PR-F2b turns this row into the one above.
-_CI_EDGE_KEPT: frozenset[HoldReason | Deferral] = frozenset(
-    {
-        HoldReason.QUOTA,
-        HoldReason.NONSTANDARD,
-        Deferral.ORCH_BUSY,
-        Deferral.SEND_ERROR,
-        Deferral.RECOVER_TRANSIENT,
     }
 )
 _TO_ORCH: frozenset[FactTarget] = frozenset({"orchestrator"})
@@ -818,7 +807,7 @@ KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
             kind="F2_ci_done",
             targets=_TO_ORCH,
             edge="baseline_ci",
-            keeps_edge_on=_CI_EDGE_KEPT,
+            keeps_edge_on=_EDGE_KEPT_ALWAYS,
             counts_toward_streak=True,
             covers_reports=False,
             groups_with=frozenset({"F1_worker_idle"}),

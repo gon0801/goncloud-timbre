@@ -16,6 +16,12 @@ difference can be read in review. There is no mask. The labels:
 - `textos`: the F2a, F2b, F3a and F3b summaries in Spanish (PR-ES). Nothing but the
   text of those facts changed: same sends, sessions, client_message_ids, keys, state
   and ticks (`restore_texts` gives the base's text back and must land on the base).
+- `F2b-silencio`: the F2b edge outlives a silence or an escalation, like F9's and
+  F7's (`f2b_silence`), proven with the F2b edges each tree kept. No seed of this set
+  carries it: the seeds where the edge waits under a silence (25, 67, 91, 136, 209,
+  327, ...) are outside the golden list, and the 500-seed net of `tools/replay_diff.py`
+  is where the label is exercised, with `tests/test_tools.py` as its control. A golden
+  recorded with it stores that evidence under `ci_held`.
 """
 
 from __future__ import annotations
@@ -49,7 +55,7 @@ EXTRA_SEEDS = (114, 118, 147, 184, 190, 216, 293, 319, 335, 366)
 # waiting, the pruning of a later tick, so `b4_difference` cannot prove it and
 # `--write-golden` refuses it. Seed 51 takes its place.
 SEEDS = (*range(1, 25), *range(26, 52), *EXTRA_SEEDS)
-DECLARED_DIFFS = {"B4", "textos", "B4+textos"}
+DECLARED_DIFFS = {"B4", "textos", "B4+textos", "F2b-silencio", "F2b-silencio+textos"}
 RECORD_HINT = (
     "python3 tools/replay_diff.py --base c46fabe --base-label c46fabe "
     "--seed-list 1-24,26-51,114,118,147,184,190,216,293,319,335,366 --write-golden tests/replay/golden"
@@ -147,8 +153,12 @@ class TestReplayGolden(unittest.TestCase):
                 self.assertIn(label, DECLARED_DIFFS)
                 self.assertNotEqual(golden["ticks"], golden["head_ticks"],
                                     "a seed marked expected_diff must still differ from c46fabe")
-                self.assertEqual(replay_diff.declared_difference(golden["ticks"], golden["head_ticks"]), label,
-                                 f"{label} has to explain every difference of the seed, tick by tick")
+                held = golden.get("ci_held")
+                evidence = (held["base"], held["head"]) if held else None
+                self.assertEqual(
+                    replay_diff.declared_difference(golden["ticks"], golden["head_ticks"], None, evidence),
+                    label,
+                    f"{label} has to explain every difference of the seed, tick by tick")
 
     def test_the_seeds_cover_every_fact_and_failure_path(self) -> None:
         inputs: set[str] = set()

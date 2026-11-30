@@ -8,9 +8,10 @@ the harness always come from the checkout this file lives in (the head). With `-
 neither the current directory nor this file's directory lands on `sys.path`, so the
 two trees never mix: the tree goes first, the head's `tests/` second.
 
-Prints one JSON line per seed: {"seed", "scenario", "ticks", "wakes"}, where `wakes`
-is the per-tick evidence of the wake confirmations (outside the trace, so recorded
-traces keep their bytes).
+Prints one JSON line per seed: {"seed", "scenario", "ticks", "wakes", "ci_held"}, where
+`wakes` and `ci_held` are the per-tick evidence of the wake confirmations and of the
+F2b edges kept under a silence or an escalation (outside the trace, so recorded traces
+keep their bytes).
 """
 
 from __future__ import annotations
@@ -68,22 +69,24 @@ def main(argv: list[str] | None = None) -> int:
             start = int(raw_start or 0)
             stop = int(raw_stop) if raw_stop else stop
         wakes: list[list[dict[str, object]]] = []
+        ci_held: list[dict[str, str]] = []
         if args.work:
             workspace = Workspace(Path(args.work))
             ticks = run_segment(scenario, workspace, start, stop,
-                                export_after=args.export_after, wakes=wakes)
+                                export_after=args.export_after, wakes=wakes, ci_held=ci_held)
             state_json = read_state(workspace)
         else:
             with tempfile.TemporaryDirectory() as tmp:
                 workspace = Workspace(Path(tmp))
                 ticks = run_segment(scenario, workspace, start, stop,
-                                    export_after=args.export_after, wakes=wakes)
+                                    export_after=args.export_after, wakes=wakes, ci_held=ci_held)
                 state_json = read_state(workspace)
         result: dict[str, object] = {
             "seed": seed,
             "scenario": scenario.sha256(),
             "ticks": ticks,
             "wakes": wakes,
+            "ci_held": ci_held,
         }
         if args.state_json:
             result["state_json"] = state_json

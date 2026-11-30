@@ -24,6 +24,7 @@ from timbre.models import (
     HoldReason,
     KindSpec,
     SessionSnapshot,
+    _EDGE_KEPT_ALWAYS,
     parse_utc_timestamp,
 )
 
@@ -41,24 +42,13 @@ ALWAYS = frozenset(
         Deferral.ESCALATED,
     }
 )
-# F2b: a silence or an escalation in the same tick consumes the edge (`_merge_last_foto`
-# keeps it only for the projects in quota and the deferred CI PRs).
-CI_KEPT = frozenset(
-    {
-        HoldReason.QUOTA,
-        HoldReason.NONSTANDARD,
-        Deferral.ORCH_BUSY,
-        Deferral.SEND_ERROR,
-        Deferral.RECOVER_TRANSIENT,
-    }
-)
 NONE: frozenset = frozenset()
 
 # kind: (targets, edge, keeps_edge_on, counts_toward_streak, covers_reports, groups_with)
 EXPECTED: dict[str, tuple] = {
     "F1_worker_idle": (ORCH, "level", NONE, True, True, frozenset({"F2_ci_done"})),
     "F2_pr_approved": (ORCH, "level", NONE, True, False, NONE),
-    "F2_ci_done": (ORCH, "baseline_ci", CI_KEPT, True, False, frozenset({"F1_worker_idle"})),
+    "F2_ci_done": (ORCH, "baseline_ci", ALWAYS, True, False, frozenset({"F1_worker_idle"})),
     "F3_review_cancelled": (ORCH, "level", NONE, True, False, NONE),
     "F3_review_stalled": (ORCH, "level", NONE, True, False, NONE),
     "F4_orch_terminated": (frozenset({"david"}), "level", NONE, True, False, NONE),
@@ -103,6 +93,14 @@ class TestEveryRowAsMeasured(unittest.TestCase):
                      spec.covers_reports, spec.groups_with),
                     expected,
                 )
+
+    def test_f2b_keeps_its_edge_like_f9_and_f7(self) -> None:
+        """PR-F2b (§11 #5): one row, the same evidence rule as F9 and F7."""
+        for kind in ("F2_ci_done", "F7_turn_cut", "F9_worker_new"):
+            with self.subTest(kind=kind):
+                self.assertEqual(KINDS[kind].keeps_edge_on, _EDGE_KEPT_ALWAYS)  # type: ignore[index]
+        self.assertIn(HoldReason.SILENCED, _EDGE_KEPT_ALWAYS)
+        self.assertIn(Deferral.ESCALATED, _EDGE_KEPT_ALWAYS)
 
     def test_the_rows_give_back_the_three_scattered_rules(self) -> None:
         self.assertEqual({k for k, s in KINDS.items() if not s.counts_toward_streak}, {"Q_quota_back"})
