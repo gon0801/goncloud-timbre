@@ -527,6 +527,7 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
             (models.SessionRole, models.VALID_SESSION_ROLES),
             (models.ActivityState, models.VALID_ACTIVITY_STATES),
             (models.TurnState, models.VALID_TURN_STATES),
+            (models.TurnReply, models.VALID_TURN_REPLIES),
             (models.CiState, models.VALID_CI_STATES),
             (models.ReviewStatus, models.VALID_REVIEW_STATUSES),
             (models.FactKind, models.VALID_FACT_KINDS),

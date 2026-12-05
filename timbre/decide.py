@@ -544,10 +544,10 @@ def _spoken_for_keys(
     notice: Notice,
     sessions_by_id: Mapping[str, SessionSnapshot],
 ) -> tuple[str, ...]:
-    """The F1 keys a cut in this notice speaks for, at send time."""
+    """The F1 keys this notice answers, for every kind whose row covers idle."""
     spoken: list[str] = []
     for hecho in notice.facts:
-        if hecho.kind != "F7_turn_cut" or not hecho.session_id:
+        if not KINDS[hecho.kind].covers_idle or not hecho.session_id:
             continue
         session = sessions_by_id.get(hecho.session_id)
         if session is not None:

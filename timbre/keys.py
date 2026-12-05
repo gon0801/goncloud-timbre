@@ -77,6 +77,11 @@ def f9(project_id: str, session_id: str) -> str:
     return f"f9:{project_id}:{session_id}"
 
 
+def f10(project_id: str, session_id: str, turn_id: str) -> str:
+    """A live worker whose last turn ended without its own reply, keyed by the turn."""
+    return f"f10:{project_id}:{session_id}:{turn_id}"
+
+
 def quota_probe(project_id: str, source_turn_id: str, probe_seq: int) -> str:
     """One probe of a quota wait; the source turn identifies the incident."""
     return f"qback:{project_id}:{source_turn_id}:{probe_seq}"

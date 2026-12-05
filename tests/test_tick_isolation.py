@@ -15,13 +15,44 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from timbre import CmdResult, NotifyResult, read_foto, run_tick
+from timbre import CmdResult, NotifyResult, TickConfig, read_foto, run_tick
 from timbre.models import DaemonOffline, FotoOk
 from timbre.store import SilenceStore
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
 MACHINE = "mac.lan"
 EMPTY_GET = json.dumps({"transcript": {"entries": [], "turns": [], "hasMoreBefore": False}})
+# A live idle worker whose last turn failed without a reply: F10's episode.
+DEAD_GET = json.dumps(
+    {
+        "transcript": {
+            "order": "oldest_first",
+            "turns": [
+                {
+                    "id": "turn-dead",
+                    "state": "failed",
+                    "requestedAt": "2026-11-29T11:20:00Z",
+                    "startedAt": "2026-11-29T11:20:00Z",
+                    "completedAt": "2026-11-29T11:30:00Z",
+                    "errorMessage": "Internal error: OpenCode server is unavailable",
+                }
+            ],
+            "entries": [
+                {
+                    "turnId": "turn-dead",
+                    "createdAt": "2026-11-29T11:20:00Z",
+                    "role": "user",
+                },
+                {
+                    "turnId": "turn-dead",
+                    "createdAt": "2026-11-29T11:30:00Z",
+                    "kind": "activity",
+                    "activityKind": "reasoning",
+                },
+            ],
+        }
+    }
+)
 REVIEW_TEMPLATE_DRIFT = "cli_drift:mac.lan:0.15.7:ao review ls <session> --json"
 
 
@@ -52,6 +83,7 @@ class World:
         self.faults: dict[tuple[str, ...], CmdResult] = {}
         self.calls: list[list[str]] = []
         self.sends: list[str] = []  # the coordinator each `ao send` went to
+        self.transcripts: dict[str, str] = {}
 
     def fail(self, *prefix: str, rc: int = 1, stderr: str = "") -> None:
         self.faults[tuple(prefix)] = CmdResult(rc, "", stderr)
@@ -73,7 +105,7 @@ class World:
         if a[:2] == ["session", "ls"]:
             return CmdResult(0, json.dumps({"data": self.sessions}), "")
         if a[:2] == ["session", "get"]:
-            return CmdResult(0, EMPTY_GET, "")
+            return CmdResult(0, self.transcripts.get(a[2], EMPTY_GET), "")
         if a[:2] == ["review", "ls"]:
             return CmdResult(0, json.dumps({"reviews": []}), "")
         if a[:1] == ["send"]:
@@ -91,9 +123,10 @@ class Telegram:
         return NotifyResult(ok=True, detail="ok")
 
 
-def tick(state_dir: Path, world: World, telegram: Telegram, at: datetime):
+def tick(state_dir: Path, world: World, telegram: Telegram, at: datetime, *,
+         config: TickConfig | None = None):
     return run_tick(state_dir=state_dir, machine=MACHINE, runner=world, notifier=telegram,
-                    ao_bin="ao", gh_bin="gh", now=lambda: at)
+                    ao_bin="ao", gh_bin="gh", config=config or TickConfig(), now=lambda: at)
 
 
 def state_of(state_dir: Path) -> dict[str, object]:
@@ -311,6 +344,104 @@ class TestTickIsolation(unittest.TestCase):
             sent = state_of(Path(td))["sent_keys"]
             self.assertEqual(sorted(k for k in sent if sent[k].get("target") == "david"),
                              [REVIEW_TEMPLATE_DRIFT, "unreadable:mac.lan:beta:2026-11-29T12:00:00Z"])
+
+
+class TestADeadWorkerIsIsolated(unittest.TestCase):
+    """F10 obeys the same project isolation as every other fact."""
+
+    def _dead_world(self, **overrides: object) -> World:
+        world = World(base_sessions("alpha"), projects=("alpha",))
+        world.transcripts["alpha-1"] = DEAD_GET
+        for name, value in overrides.items():
+            setattr(world, name, value)
+        return world
+
+    def test_a_dead_worker_in_an_unread_project_waits_for_the_next_tick(self) -> None:
+        world = self._dead_world()
+        world.fail("session", "get", "alpha-1", stderr="session alpha-1 not found")
+        telegram = Telegram()
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            report = tick(state_dir, world, telegram, NOW)
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(world.sends, [])
+            self.assertEqual(telegram.texts, [])
+            self.assertNotIn("f10:alpha:alpha-1:turn-dead", state_of(state_dir).get("sent_keys", {}))
+            world.faults.clear()
+            self.assertEqual(tick(state_dir, world, telegram, NOW).status, "ok")
+            self.assertEqual(world.sends, ["alpha-orch"])
+
+    def test_a_dead_worker_under_a_quota_wait_is_held(self) -> None:
+        world = self._dead_world()
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            (state_dir / "state.json").write_text(
+                json.dumps({"version": 2, "quota_wait": {"alpha": {
+                    "since": "2026-11-29T11:20:00Z",
+                    "source_session_id": "alpha-1",
+                    "source_turn_id": "turn-dead",
+                    "resume_at": "2026-11-29T18:00:00Z",
+                    "next_check": "2026-11-29T12:15:00Z",
+                    "kind": "quota_with_time",
+                }}}),
+                encoding="utf-8",
+            )
+            report = tick(state_dir, world, Telegram(), NOW)
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(world.sends, [])
+            self.assertNotIn("f10:alpha:alpha-1:turn-dead", state_of(state_dir).get("sent_keys", {}))
+
+    def test_a_dead_worker_in_a_silenced_project_waits(self) -> None:
+        world = self._dead_world()
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            silence = SilenceStore()
+            silence.add("alpha", "prueba", NOW)
+            silence.save(state_dir / "silence.json")
+            tick(state_dir, world, Telegram(), NOW)
+            self.assertEqual(world.sends, [])
+
+    def test_a_dead_worker_waits_for_a_busy_coordinator(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            busy = World(
+                [
+                    sess("alpha-orch", "alpha", "orchestrator", activity="active"),
+                    sess("alpha-1", "alpha", "worker"),
+                ],
+                projects=("alpha",),
+            )
+            busy.transcripts["alpha-1"] = DEAD_GET
+            tick(state_dir, busy, Telegram(), NOW)
+            self.assertEqual(busy.sends, [])
+            idle = self._dead_world()
+            tick(state_dir, idle, Telegram(), NOW)
+            self.assertEqual(idle.sends, ["alpha-orch"])
+
+    def test_a_dead_worker_outside_only_project_waits(self) -> None:
+        world = self._dead_world()
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            tick(
+                state_dir,
+                world,
+                Telegram(),
+                NOW,
+                config=TickConfig(only_projects=frozenset({"beta"})),
+            )
+            self.assertEqual(world.sends, [])
+            self.assertNotIn("f10:alpha:alpha-1:turn-dead", state_of(state_dir).get("sent_keys", {}))
+
+    def test_a_dead_worker_waits_for_ao_to_come_back(self) -> None:
+        world = self._dead_world()
+        world.fail("status", "--json", rc=1, stderr="connection refused: daemon is not running")
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            self.assertEqual(tick(state_dir, world, Telegram(), NOW).status, "daemon_offline")
+            self.assertEqual(world.sends, [])
+            world.faults.clear()
+            self.assertEqual(tick(state_dir, world, Telegram(), NOW).status, "ok")
+            self.assertEqual(world.sends, ["alpha-orch"])
 
 
 class TestDriftKeys(unittest.TestCase):

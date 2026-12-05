@@ -40,13 +40,14 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from replay.harness import dump_trace, run_scenario  # noqa: E402
+from replay.harness import apply_op, dump_trace, run_scenario  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("tool_replay_diff", TESTS_DIR.parent / "tools" / "replay_diff.py")
 replay_diff = importlib.util.module_from_spec(_spec)
 assert _spec.loader is not None
 _spec.loader.exec_module(replay_diff)
 from replay.scenarios import generate  # noqa: E402
+from support.ao_world import AoWorld, WorldProject, WorldSession  # noqa: E402
 
 GOLDEN_DIR = TESTS_DIR / "replay" / "golden"
 # 1-51 but 25, plus the seeds round 1 of the review found catching regressions 1-50 miss
@@ -178,6 +179,38 @@ class TestReplayGolden(unittest.TestCase):
                 with self.subTest(seed=seed, tick=tick["tick"]):
                     self.assertNotIn("violations", tick)
                     self.assertNotIn("error", tick)
+
+
+class TestTheReplayWorldNeverAsksATurnAnything(unittest.TestCase):
+    """The wire under F10: the fake world only ever writes the model's own replies.
+
+    F10 needs a prompt of the turn (`last_turn_reply` stops being `unknown`), so this
+    test fails the day a scenario writes a `user` entry: that would make F10 sound in
+    the replay net, and the net must keep proving no regression.
+    """
+
+    def test_the_replay_world_never_asks_a_turn_anything(self) -> None:
+        for seed in range(1, 501):
+            for step in generate(seed).steps:
+                for op in step["ops"]:
+                    if op["op"] == "entry":
+                        self.assertNotIn("role", op)
+
+        world = AoWorld()
+        world.projects["p"] = WorldProject(id="p")
+        world.sessions["s"] = WorldSession(
+            id="s",
+            project_id="p",
+            role="worker",
+            activity="active",
+            last_activity_at="2026-12-05T10:00:00Z",
+            updated_at="2026-12-05T10:00:00Z",
+        )
+        apply_op(
+            world,
+            {"op": "entry", "session": "s", "turn": "t", "at": "2026-12-05T10:01:00Z"},
+        )
+        self.assertEqual(world.sessions["s"].entries[0]["role"], "assistant")
 
 
 if __name__ == "__main__":
