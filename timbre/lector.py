@@ -619,6 +619,8 @@ class _FotoReader:
                     completed_turns=transcript_read.completed_turns,
                     progress_readable=transcript_read.progress_readable,
                     progress_covers_turn=transcript_read.progress_covers_turn,
+                    last_turn_reply=transcript_read.last_turn_reply,
+                    last_turn_asked_at=transcript_read.last_turn_asked_at,
                 )
             )
         return enriched

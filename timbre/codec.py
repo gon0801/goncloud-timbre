@@ -52,7 +52,7 @@ def flag(missing: Any = None, *, early: bool = False) -> Field:
     return _scalar(bool, "bool", missing=missing, early=early)
 
 
-def choice(allowed: frozenset[str]) -> Field:
+def choice(allowed: frozenset[str], *, missing: Any = None, early: bool = False) -> Field:
     """A string restricted to one of ``allowed`` (a model ``Literal``)."""
 
     def decode(name: str, value: Any, shape_only: bool = False) -> Any:
@@ -62,7 +62,7 @@ def choice(allowed: frozenset[str]) -> Field:
             raise ValueError(f"field {name!r} has unexpected value {value!r}")
         return value
 
-    return Field(lambda value: value, decode)
+    return Field(lambda value: value, decode, missing, early)
 
 
 def moment(formatter: Transform, parser: Transform, *, optional: bool = False,

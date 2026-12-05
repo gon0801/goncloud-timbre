@@ -80,6 +80,18 @@ class TestTheStateFixturesAreNeutral(unittest.TestCase):
                 self.assertTrue(redact_state.is_neutral(raw))
 
 
+class TestTheRedactorKnowsTheF10Key(unittest.TestCase):
+    def test_the_redactor_knows_the_f10_key(self) -> None:
+        redactor = redact_state.Redactor("machine-pc")
+        redactor.alias("proj", "proj-9")
+        redactor.alias("sess", "sess-26")
+        self.assertEqual(redactor.key("f10:proj-9:sess-26:turn-1"), "f10:proj-1:sess-1:turn-1")
+        self.assertIn("F10_worker_dead", redact_state.ENUM_VALUES)
+        self.assertIn("last_turn_reply", redact_state.FIELD_NAMES)
+        self.assertIn("last_turn_asked_at", redact_state.FIELD_NAMES)
+        self.assertTrue(redact_state.is_neutral("f10:proj-1:sess-1:turn-1"))
+
+
 class TestTheStateFixturesLoad(unittest.TestCase):
     def test_the_three_states_load_and_keep_their_marks(self) -> None:
         # The fixtures are v1 files: loading one is a cold start that keeps every

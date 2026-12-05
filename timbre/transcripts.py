@@ -19,6 +19,7 @@ from timbre.models import (
     VALID_TURN_STATES,
     ProgressSnapshot,
     SessionSnapshot,
+    TurnReply,
     TurnSnapshot,
     parse_utc_timestamp,
 )
@@ -56,6 +57,8 @@ class TranscriptRead:
     progress_readable: bool = True
     progress_covers_turn: bool = True
     completed_turns: tuple[TurnSnapshot, ...] = ()
+    last_turn_reply: TurnReply = "unknown"
+    last_turn_asked_at: datetime | None = None
 
 
 def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
@@ -149,6 +152,54 @@ def _is_model_input(entry: Mapping[str, Any]) -> bool:
     if entry.get("role") == "user":
         return True
     return entry.get("origin") in ("human", "automation")
+
+
+def _is_model_output(entry: Mapping[str, Any]) -> bool:
+    """Return True for the model's own reply: the only answer a turn can leave."""
+    return entry.get("role") == "assistant"
+
+
+def _entry_at(entry: Mapping[str, Any]) -> datetime | None:
+    """The instant of one transcript entry, or None when it cannot be read."""
+    raw = entry.get("createdAt")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return parse_utc_timestamp(raw)
+    except ValueError:
+        return None
+
+
+def _turn_reply(payload: Any, turn: TurnSnapshot | None) -> tuple[TurnReply, datetime | None]:
+    """Return whether `turn` left its own reply, and when it was last asked.
+
+    A turn was answered when an assistant message of that turn lands at or after its
+    last prompt. Activities are not replies: the real 2026-12-05 turn reasoned once
+    and then died. Anything we cannot place in order is `unknown`, and `unknown`
+    never becomes an alert.
+    """
+    if turn is None:
+        return "unknown", None
+    transcript = payload.get("transcript") if isinstance(payload, Mapping) else None
+    entries = transcript.get("entries") if isinstance(transcript, Mapping) else None
+    if not isinstance(entries, list) or transcript.get("order", "oldest_first") != "oldest_first":
+        return "unknown", None
+    asked: tuple[datetime, int] | None = None
+    replied: tuple[datetime, int] | None = None
+    for position, item in enumerate(entries):
+        if not isinstance(item, Mapping) or item.get("turnId") != turn.id:
+            continue
+        at = _entry_at(item)
+        if at is None:
+            return "unknown", None
+        if _is_model_input(item):
+            asked = (at, position)
+        elif _is_model_output(item):
+            replied = (at, position)
+    if asked is None:
+        return "unknown", None
+    reply: TurnReply = "answered" if replied is not None and replied >= asked else "unanswered"
+    return reply, asked[0]
 
 
 def _describe_entry(entry: Mapping[str, Any]) -> str:
@@ -398,6 +449,7 @@ def _read_transcript(
                     if full_readable and full_progress is not None:
                         progress = full_progress
                         progress_readable = True
+        reply, asked_at = _turn_reply(turn_payload, parsed_turns.last_finished)
         return TranscriptRead(
             last_turn=parsed_turns.last_finished,
             open_turn=parsed_turns.running,
@@ -406,6 +458,8 @@ def _read_transcript(
             completed_turns=parsed_turns.completed,
             progress_readable=progress_readable,
             progress_covers_turn=_window_covers_turn(turn_payload, parsed_turns.running),
+            last_turn_reply=reply,
+            last_turn_asked_at=asked_at,
         )
     return TranscriptRead(
         last_turn=None,

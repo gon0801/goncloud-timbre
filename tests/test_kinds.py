@@ -57,6 +57,7 @@ EXPECTED: dict[str, tuple] = {
     "F7_turn_cut": (ORCH, "baseline_cut", ALWAYS, True, True, NONE),
     "F8_worker_report": (ORCH, "level", NONE, True, False, NONE),
     "F9_worker_new": (ORCH, "baseline_sessions", ALWAYS, True, False, NONE),
+    "F10_worker_dead": (ORCH, "level", NONE, True, False, NONE),
     "Q_quota_back": (ORCH, "level", NONE, False, False, NONE),
 }
 
@@ -79,7 +80,7 @@ def _hecho(kind: str, key: str, *, session: str | None = "w1", pr: int | None = 
 class TestEveryRowAsMeasured(unittest.TestCase):
     def test_one_row_per_fact_kind(self) -> None:
         self.assertEqual(set(KINDS), VALID_FACT_KINDS)
-        self.assertEqual(len(KINDS), 12)
+        self.assertEqual(len(KINDS), 13)
         for kind, spec in KINDS.items():
             self.assertIsInstance(spec, KindSpec)
             self.assertEqual(spec.kind, kind)
@@ -109,6 +110,10 @@ class TestEveryRowAsMeasured(unittest.TestCase):
             {k for k, s in KINDS.items() if s.covers_reports},
             {"F1_worker_idle", "F6_worker_hung", "F7_turn_cut"},
         )
+
+    def test_covers_idle_is_only_f7_and_f10(self) -> None:
+        """A notice that answers the worker's F1: the cut and the dead worker."""
+        self.assertEqual({k for k, s in KINDS.items() if s.covers_idle}, {"F7_turn_cut", "F10_worker_dead"})
 
     def test_the_table_cannot_be_changed_at_run_time(self) -> None:
         with self.assertRaises(TypeError):

@@ -35,6 +35,7 @@ from timbre.texts import (
     f7_summary,
     f8_summary,
     f9_summary,
+    f10_summary,
 )
 
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
@@ -467,6 +468,79 @@ def _f9(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
     ]
 
 
+def _dead_turn(
+    session: SessionSnapshot,
+    captured_at: datetime,
+    config: DetectorConfig,
+    session_reports: Sequence[PendingReport],
+    reports_error: str | None,
+) -> TurnSnapshot | None:
+    """The worker's last turn if it ended without its own reply, and the worker is quiet.
+
+    A later report of that worker's own says the work went on: after the request when
+    the turn completed, after the turn ended when it failed. A report written while a
+    failed turn was still running proves life at that moment, not life past the
+    failure, so it does not count (plan §2.5).
+    """
+    if session.role != "worker" or session.is_terminated or session.status == "merged":
+        return None
+    if session.activity != "idle" or session.open_turn is not None:
+        return None
+    turn = session.last_turn
+    if turn is None or turn.state not in ("failed", "completed"):
+        return None
+    if session.last_turn_reply != "unanswered":
+        return None
+    if turn.state == "failed" and (is_cut_turn_error(turn.error) or is_quota_error(turn.error)):
+        return None
+    ended_at = turn.completed_at or turn.started_at
+    if (captured_at - ended_at).total_seconds() < config.worker_idle_seconds:
+        return None
+    if reports_error is not None:
+        return None
+    cutoff = session.last_turn_asked_at if turn.state == "completed" else ended_at
+    if cutoff is None:
+        return None
+    if any(report.created_at >= cutoff for report in session_reports):
+        return None
+    return turn
+
+
+def _f10(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F10: a live idle worker whose last turn ended without its own reply.
+
+    One fact per turn, whatever the coordinator did afterwards. It marks the worker so
+    F1 stays quiet, and never absorbs the worker's F8 (`covers_reports` is False).
+    """
+    reports_by_session: dict[str, list[PendingReport]] = {}
+    for report in t.foto.pending_reports:
+        if report.project_id == p.id:
+            reports_by_session.setdefault(report.session_id, []).append(report)
+    emitted: list[Hecho] = []
+    for session in p.sessions:
+        dead = _dead_turn(
+            session,
+            p.captured_at,
+            t.config,
+            reports_by_session.get(session.id, ()),
+            t.foto.reports_error,
+        )
+        if dead is None:
+            continue
+        emitted.append(
+            _fact(
+                "F10_worker_dead",
+                p,
+                keys.f10(p.id, session.id, dead.id),
+                f10_summary(p.id, session.id, dead),
+                session_id=session.id,
+                event_at=dead.completed_at or dead.started_at,
+            )
+        )
+        flagged.add(session.id)
+    return emitted
+
+
 def _review_fact(p: _Project, t: _Tick, review: ReviewSnapshot, pr: PrSnapshot) -> Hecho | None:
     """F2a approved, F3a cancelled or failed, F3b stuck: one review on the PR's head."""
     if (
@@ -588,9 +662,9 @@ def _f5(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
 
 
 # The rules of a project whose coordinator is alive, in order: F6/F7 mark the
-# sessions they spoke for before F1 looks at them. A terminated coordinator gets
-# only `_f4`.
-_RULES: tuple[_Rule, ...] = (_f6_f7, _f1, _f8, _f9, _reviews, _f2b, _f5)
+# sessions they spoke for before F1 looks at them, and F10 adds a dead worker the
+# same way. A terminated coordinator gets only `_f4`.
+_RULES: tuple[_Rule, ...] = (_f6_f7, _f10, _f1, _f8, _f9, _reviews, _f2b, _f5)
 
 
 def _remembered_cuts(

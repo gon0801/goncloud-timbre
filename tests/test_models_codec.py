@@ -420,6 +420,7 @@ class TestSessionSnapshot(ModelCase):
                 "completed_turns": [turn("turn-1").to_dict()],
                 "progress_readable": False,
                 "progress_covers_turn": True,
+                "last_turn_reply": "unknown", "last_turn_asked_at": None,
             },
         )
         self.assertIsInstance(dumped["pr_numbers"], list)
@@ -448,6 +449,7 @@ class TestSessionSnapshot(ModelCase):
                 "completed_turns",
                 "progress_readable",
                 "progress_covers_turn",
+                "last_turn_reply", "last_turn_asked_at",
             ],
         )
 
@@ -462,7 +464,7 @@ class TestSessionSnapshot(ModelCase):
 
     def test_historical_defaults_for_every_optional_field(self) -> None:
         base = session().to_dict()
-        for key in ("last_turn", "activity_detail", "progress", "open_turn"):
+        for key in ("last_turn", "activity_detail", "progress", "open_turn", "last_turn_asked_at"):
             loaded = SessionSnapshot.from_dict({k: v for k, v in base.items() if k != key})
             self.assertIsNone(getattr(loaded, key))
         for key in ("failed_turns", "completed_turns"):
@@ -496,6 +498,7 @@ class TestSessionSnapshot(ModelCase):
             ("completed_turns", 3, "field 'completed_turns' must be a list"),
             ("progress_readable", 1, "field 'progress_readable' must be bool"),
             ("progress_covers_turn", 0, "field 'progress_covers_turn' must be bool"),
+            ("last_turn_reply", "maybe", "field 'last_turn_reply' has unexpected value 'maybe'"),
             ("last_activity_at", 3, "field 'last_activity_at' must be str"),
             ("updated_at", 3, "field 'updated_at' must be str"),
         )

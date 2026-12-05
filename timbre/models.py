@@ -36,6 +36,7 @@ QUIET_REPORT_STATES: frozenset[str] = frozenset({"checkpoint"})
 SessionRole = Literal["orchestrator", "worker"]
 ActivityState = Literal["active", "idle", "exited", "waiting_input", "unknown"]
 TurnState = Literal["completed", "failed", "running", "queued", "recovered"]
+TurnReply = Literal["answered", "unanswered", "unknown"]
 CiState = Literal["passing", "failing", "pending", "unknown", "none"]
 ReviewStatus = Literal[
     "complete", "running", "pending", "cancelled", "failed", "ineligible", "unknown"
@@ -52,6 +53,7 @@ FactKind = Literal[
     "F7_turn_cut",
     "F8_worker_report",
     "F9_worker_new",
+    "F10_worker_dead",
     "Q_quota_back",
 ]
 FactTarget = Literal["orchestrator", "david"]
@@ -60,6 +62,7 @@ VALID_SESSION_ROLES: frozenset[str] = frozenset(get_args(SessionRole))
 VALID_ACTIVITY_STATES: frozenset[str] = frozenset(get_args(ActivityState))
 RAW_ACTIVITY_STATES: frozenset[str] = VALID_ACTIVITY_STATES - {"unknown"}
 VALID_TURN_STATES: frozenset[str] = frozenset(get_args(TurnState))
+VALID_TURN_REPLIES: frozenset[str] = frozenset(get_args(TurnReply))
 VALID_CI_STATES: frozenset[str] = frozenset(get_args(CiState))
 VALID_REVIEW_STATUSES: frozenset[str] = frozenset(get_args(ReviewStatus))
 VALID_FACT_KINDS: frozenset[str] = frozenset(get_args(FactKind))
@@ -223,6 +226,8 @@ class SessionSnapshot(JsonModel):
     progress_readable: bool = True
     progress_covers_turn: bool = True
     completed_turns: tuple[TurnSnapshot, ...] = ()
+    last_turn_reply: TurnReply = "unknown"
+    last_turn_asked_at: datetime | None = None
 
     _fields = (
         ("id", text()),
@@ -242,6 +247,8 @@ class SessionSnapshot(JsonModel):
         ("completed_turns", series("a list", model=TurnSnapshot, missing=[])),
         ("progress_readable", flag(True, early=True)),
         ("progress_covers_turn", flag(True, early=True)),
+        ("last_turn_reply", choice(VALID_TURN_REPLIES, missing="unknown", early=True)),
+        ("last_turn_asked_at", _OPTIONAL_MOMENT),
     )
 
     @property
@@ -485,6 +492,7 @@ class KindSpec:
     - `keeps_edge_on`: the holds and deferrals that keep an edge's evidence alive.
     - `counts_toward_streak`: a delivered notice of this kind counts as unanswered.
     - `covers_reports`: an unsent notice of this kind absorbs the same worker's F8.
+    - `covers_idle`: a delivered notice of this kind answers the same worker's F1.
     - `groups_with`: kinds it shares one notice with, for the same worker.
     """
 
@@ -495,6 +503,7 @@ class KindSpec:
     counts_toward_streak: bool
     covers_reports: bool
     groups_with: frozenset[FactKind] = frozenset()
+    covers_idle: bool = False
 
 
 # An edge of F9, F7 or F2b survives every hold and deferral; only delivery consumes it.
@@ -522,6 +531,7 @@ def _level(
     counts_toward_streak: bool = True,
     covers_reports: bool = False,
     groups_with: frozenset[FactKind] = frozenset(),
+    covers_idle: bool = False,
 ) -> KindSpec:
     return KindSpec(
         kind=kind,
@@ -531,6 +541,7 @@ def _level(
         counts_toward_streak=counts_toward_streak,
         covers_reports=covers_reports,
         groups_with=groups_with,
+        covers_idle=covers_idle,
     )
 
 
@@ -560,6 +571,7 @@ KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
             keeps_edge_on=_EDGE_KEPT_ALWAYS,
             counts_toward_streak=True,
             covers_reports=True,
+            covers_idle=True,
         ),
         _level("F8_worker_report"),
         KindSpec(
@@ -570,6 +582,7 @@ KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
             counts_toward_streak=True,
             covers_reports=False,
         ),
+        _level("F10_worker_dead", covers_idle=True),
         _level("Q_quota_back", counts_toward_streak=False),
     )
 })

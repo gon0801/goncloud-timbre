@@ -23,6 +23,7 @@ from timbre.models import (
     PendingReport,
     ReadGap,
     SessionSnapshot,
+    TurnSnapshot,
     fit_body,
     format_utc_timestamp,
 )
@@ -321,6 +322,11 @@ _F9_ACTION = (
     "adóptalo y aplícale la Compuerta de plan antes de que siga programando."
 )
 
+_F10_ACTION = (
+    "Lee qué alcanzó a hacer: ao session get {session} --transcript 20. "
+    "Reanúdalo con ao send o lanza su relevo con ao spawn, sin cambiar de modelo."
+)
+
 _REVIEW_ACTION = "Lanza otra con ao review trigger {worker} --rerun o con otro revisor."
 
 # F2a carries `passing` or `none`, F2b `passing` or `failing`, F3a `cancelled` or
@@ -415,6 +421,32 @@ def f8_summary(
 
 def f9_summary(session_id: str) -> str:
     return _F9_ACTION.format(session=session_id)
+
+
+def f10_summary(project_id: str, session_id: str, turn: TurnSnapshot) -> str:
+    """Build the F10 notice, keeping the action whole and shrinking only the error.
+
+    A turn that failed carries the provider error, which is the one part worth
+    trimming. A completed turn without a reply has no flexible part: the notice is
+    its fixed text plus the action.
+    """
+    ended_at = turn.completed_at or turn.started_at
+    when = format_utc_timestamp(ended_at)
+    action = _F10_ACTION.format(session=session_id)
+    if turn.state == "failed" and turn.error:
+        head = f"El último turno de {session_id} falló ({when}; error: "
+        return fit_body(
+            "F10_worker_dead",
+            project_id,
+            head,
+            " ".join(turn.error.split()),
+            f"). {action}",
+            min_room=12,
+            fallback="sin detalle",
+        )
+    if turn.state == "failed":
+        return f"El último turno de {session_id} falló ({when}) sin respuesta. {action}"
+    return f"El último turno de {session_id} terminó sin respuesta propia ({when}). {action}"
 
 
 def f2a_summary(pr_number: int, head_sha: str, ci_state: str) -> str:

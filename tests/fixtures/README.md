@@ -20,6 +20,17 @@ Copias derivadas de respuestas reales de Agent Orchestrator 0.15.3:
   cualquier entrada nueva. El volcado original se tomó después del corte, así que
   el turno aparece aquí como estaba en el momento del fallo y no como quedó al
   final.
+- `ao_0158_session_get_60_dead_turn.json`: el caso del trabajador que murió sin
+  responder (2026-12-05). Copia recortada de `ao session get <session> --transcript
+  60 --cap 400 --json`, con AO 0.15.8. Conserva el turno `turn-1` con su estado
+  `failed`, sus horas (`requestedAt` y `startedAt` 11:16:15Z, `completedAt`
+  11:17:27Z) y el error interno del proveedor, y las entradas 355 a 358 con su
+  secuencia, su hora, su `turnId`, su `role` y su `origin`. Son la actividad
+  `ao_action` de las 11:03:21Z, dos peticiones `user`/`automation` de las 11:16:15Z
+  (una del turno `turn-1`, otra de un turno en cola que se quitó) y una actividad
+  `reasoning` de las 11:16:21Z del turno `turn-1`: ninguna respuesta del asistente.
+  Quita los turnos y las entradas posteriores, que no existían a las 11:19Z. Es el
+  caso que la regla `F10_worker_dead` despierta a los 120 s del fallo.
 
 Los campos de texto, comandos, contenido de herramientas, rutas, URLs y nombres
 de personas están redactados, pero los contenedores (`content`, `input`,

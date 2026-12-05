@@ -20,7 +20,7 @@ NOTICE_MODULES = ("guard.py", "decide.py", "delivery.py", "detector.py", "rules.
 # The modules that build fact keys: each key comes from its function in `keys.py`.
 KEY_MODULES = ("decide.py", "delivery.py", "tick.py", "detector.py", "rules.py")
 KEY_PREFIXES = (
-    "f1:", "f2a:", "f2b:", "f3a:", "f3b:", "f4:", "f5:", "f5o:", "f6:", "f7:", "f8:", "f9:",
+    "f1:", "f2a:", "f2b:", "f3a:", "f3b:", "f4:", "f5:", "f5o:", "f6:", "f7:", "f8:", "f9:", "f10:",
     "qback:", "quota_enter:", "escalate_unresponsive:", "nonstd:", "cli_drift:", "unreadable:",
     "rate_cap:", "rules:", "remigrated_v1:",
 )

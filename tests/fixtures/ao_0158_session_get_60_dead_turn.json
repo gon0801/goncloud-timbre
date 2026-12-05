@@ -1,0 +1,118 @@
+{
+  "session": {
+    "id": "sess-26",
+    "projectId": "proj-9",
+    "role": "worker",
+    "status": "working",
+    "activity": {
+      "state": "idle",
+      "lastActivityAt": "2026-12-05T11:16:21Z"
+    },
+    "isTerminated": false,
+    "createdAt": "2026-12-05T09:41:02.155Z",
+    "updatedAt": "2026-12-05T11:17:27Z",
+    "prs": [],
+    "mode": "chat"
+  },
+  "transcript": {
+    "source": "ao_conversation",
+    "conversationId": "<redactado>",
+    "activeBranchId": "<redactado>",
+    "order": "oldest_first",
+    "requested": 60,
+    "returned": 4,
+    "latestSequence": 358,
+    "oldestSequence": 355,
+    "hasMoreBefore": true,
+    "cap": {
+      "unit": "chars",
+      "value": 400
+    },
+    "controller": "ready",
+    "turns": [
+      {
+        "id": "turn-1",
+        "state": "failed",
+        "requestedAt": "2026-12-05T11:16:15Z",
+        "startedAt": "2026-12-05T11:16:15Z",
+        "completedAt": "2026-12-05T11:17:27Z",
+        "errorMessage": "ACP session/prompt: {\"code\":-32603,\"message\":\"Internal error: OpenCode server is unavailable\",\"data\":{\"ao.persistentEventId\":\"<redactado>\",\"providerData\":{\"errorName\":\"ServerUnavailable\"}}}"
+      }
+    ],
+    "entries": [
+      {
+        "activityKind": "ao_action",
+        "createdAt": "2026-12-05T11:03:21Z",
+        "detail": {
+          "action": "pull_request.claimed",
+          "displayName": "<redactado>",
+          "href": "<redactado>",
+          "operationId": "<redactado>",
+          "prNumber": 75,
+          "prTitle": "<redactado>",
+          "sourceSessionId": "sess-26",
+          "targetSessionId": "sess-26"
+        },
+        "id": "id-1",
+        "kind": "activity",
+        "providerItemId": "<redactado>",
+        "revision": 0,
+        "sequence": 355,
+        "status": "completed",
+        "summary": "<redactado>"
+      },
+      {
+        "clientMessageId": "<redactado>",
+        "createdAt": "2026-12-05T11:16:15Z",
+        "editAvailable": false,
+        "id": "id-2",
+        "kind": "message",
+        "origin": "automation",
+        "revision": 0,
+        "role": "user",
+        "sequence": 356,
+        "streaming": false,
+        "text": "<redactado>",
+        "truncations": [
+          "<redactado>"
+        ],
+        "turnId": "turn-1"
+      },
+      {
+        "clientMessageId": "<redactado>",
+        "createdAt": "2026-12-05T11:16:15Z",
+        "editAvailable": false,
+        "id": "id-3",
+        "kind": "message",
+        "origin": "automation",
+        "revision": 0,
+        "role": "user",
+        "sequence": 357,
+        "streaming": false,
+        "text": "<redactado>",
+        "truncations": [
+          "<redactado>"
+        ],
+        "turnId": "turn-2"
+      },
+      {
+        "activityKind": "reasoning",
+        "createdAt": "2026-12-05T11:16:21Z",
+        "detail": {
+          "text": "<redactado>"
+        },
+        "id": "id-4",
+        "kind": "activity",
+        "providerItemId": "<redactado>",
+        "revision": 555,
+        "sequence": 358,
+        "status": "completed",
+        "summary": "<redactado>",
+        "truncations": [
+          "<redactado>"
+        ],
+        "turnId": "turn-1"
+      }
+    ]
+  }
+}
