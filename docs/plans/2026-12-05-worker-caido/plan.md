@@ -168,13 +168,14 @@ y F7.
 | Con sucesor en curso | Sigue sonando. | No suena. Alguien reanudó al trabajador. |
 | Caducidad | 900 s (`cut_turn_fresh_seconds`). | Ninguna. El episodio termina cuando hay un turno más nuevo. |
 | Memoria | Borde `baseline_cut` y memo (`Baseline.cuts`, `_remembered_cuts`, `cut_expired`). | Ninguna. Es un hecho de nivel, como F1 y F6. |
-| Criterios | Uno, por texto del error. | Dos. Fallido sin respuesta, y completado sin respuesta. El segundo no es un corte. |
+| Criterios | Uno, por texto del error. | Dos. Fallido sin respuesta, y completado sin respuesta. El segundo no es un corte. Además, un reporte propio posterior a la petición descarta F10 (2.5). |
 | Qué hace el coordinador | Revisar qué alcanzó a hacer lo que se colgó. | Retomar un trabajador que no va a seguir solo. |
 
 Extender F7 obligaría a guardar cortes que no son cortes dentro de `baseline.cuts`, a cambiar
 el significado de un estado que la red de reproducción protege, y a escribir dos textos bajo
 una misma etiqueta. Comparten lo que les corresponde. Un aviso por episodio, llave por id de
-turno, cubren el F8 del trabajador y hablan por su F1.
+turno, hablan por el F1 del trabajador; el F8 sigue siendo su propio aviso y un reporte propio
+posterior descarta F10 (2.5).
 
 ### 2.2 (b) Criterio exacto y cómo lo extrae `transcripts.py`
 
@@ -208,6 +209,10 @@ coordinador vivo:
    parada de proveedor (`is_quota_error` da falso).
 6. `captured_at` menos el fin del turno (`completed_at`, o `started_at` si falta) es de 120
    segundos o más. Es `worker_idle_seconds`, el mismo umbral de F1.
+7. `foto.reports_error` es `None` y ningún reporte de `foto.pending_reports` de esa sesión
+   tiene `created_at` igual o posterior a la última petición del turno
+   (`last_turn_asked_at`). Un reporte propio escrito después de lo que le pidieron prueba que
+   el trabajador siguió vivo fuera del turno, lo haya visto ya el coordinador o no (2.5).
 
 **Por qué «fallido y sin respuesta» y no solo «fallido».** El encargo permite las dos
 lecturas. Los datos de la tabla B las separan.
@@ -226,45 +231,51 @@ reproducción intacta (sección 2.4). Lo que pierde queda en la sección 6.
 **Extracción, en la frontera y sin lecturas nuevas.** Hoy `_read_transcript` ya lee la
 ventana de 60 mensajes de cada sesión viva. El campo se deriva de esa misma carga.
 
-- `timbre/transcripts.py` gana `_is_model_output` y `_turn_reply(payload, turn)`, y
-  `TranscriptRead` gana `last_turn_reply`. Se calcula sobre `parsed_turns.last_finished` con
-  la carga final, también tras el reintento de ventana ancha y tras la relectura sin tope.
-- `timbre/lector.py`, en `_transcripts`, lo copia a la sesión con `replace`.
+- `timbre/transcripts.py` gana `_is_model_output`, `_entry_at` y `_turn_reply(payload, turn)`,
+  que devuelve el veredicto y la hora de la última petición. `TranscriptRead` gana
+  `last_turn_reply` y `last_turn_asked_at`. Se calcula sobre `parsed_turns.last_finished` con la
+  carga final, también tras el reintento de ventana ancha y tras la relectura sin tope.
+- `timbre/lector.py`, en `_transcripts`, los copia a la sesión con `replace`.
 - `timbre/models.py` gana `TurnReply = Literal["answered", "unanswered", "unknown"]`,
-  `VALID_TURN_REPLIES` por `get_args`, y `SessionSnapshot.last_turn_reply`, último campo, con
-  valor por omisión `unknown`.
-- `timbre/codec.py`. `choice` acepta `missing`, para que una Foto guardada sin la clave cargue
-  como `unknown`.
+  `VALID_TURN_REPLIES` por `get_args`, y `SessionSnapshot.last_turn_reply`/`last_turn_asked_at`,
+  últimos campos, con `unknown` y `None` por omisión.
+- `timbre/codec.py`. `choice` acepta `missing`, para que una Foto guardada sin la clave
+  `last_turn_reply` cargue como `unknown`; `last_turn_asked_at` usa `moment(..., optional=True)`.
 
 Forma propuesta de `_turn_reply`. No es código de este PR.
 
 ```python
 def _turn_reply(payload, turn):
+    """Devuelve (veredicto, hora de la última petición del turno)."""
     if turn is None:
-        return "unknown"
+        return "unknown", None
     transcript = payload.get("transcript")
     entries = transcript.get("entries") if isinstance(transcript, Mapping) else None
     if not isinstance(entries, list) or transcript.get("order", "oldest_first") != "oldest_first":
-        return "unknown"
+        return "unknown", None
     asked = replied = None  # (createdAt, posición) de la última petición y de la última respuesta
     for position, item in enumerate(entries):
         if not isinstance(item, Mapping) or item.get("turnId") != turn.id:
             continue
         at = _entry_at(item)  # createdAt interpretado; None si falta o no se entiende
         if at is None:
-            return "unknown"
+            return "unknown", None
         if _is_model_input(item):
             asked = (at, position)
         elif _is_model_output(item):
             replied = (at, position)
     if asked is None:
-        return "unknown"
-    return "answered" if replied is not None and replied >= asked else "unanswered"
+        return "unknown", None
+    reply = "answered" if replied is not None and replied >= asked else "unanswered"
+    return reply, asked[0]
 ```
 
-**En el detector.** `timbre/detector.py` gana `_dead_turn(session, captured_at, config)`, que
-aplica los seis puntos, y la regla `_f10`, que emite el hecho, marca la sesión en `flagged` y
-entra en `_RULES` antes de `_f1`. Una función por regla, como manda AGENTS.md.
+**En el detector.** `timbre/detector.py` gana
+`_dead_turn(session, captured_at, config, session_reports, reports_error)`, que aplica los
+siete puntos, y la regla `_f10`, que emite el hecho, marca la sesión en `flagged` y entra en
+`_RULES` antes de `_f1`. `_f10` ya recibe el proyecto y la Foto, así que filtra
+`t.foto.pending_reports` por proyecto y sesión y lee `t.foto.reports_error` sin ninguna lectura
+nueva a AO. Una función por regla, como manda AGENTS.md.
 
 ### 2.3 (c) Llave, fila de `KINDS`, texto, regla y fila de AGENTS.md
 
@@ -280,7 +291,7 @@ misma llave en cada tick, y una segunda caída del mismo trabajador da otra.
 | `edge` | `level` | Se deriva otra vez de cada Foto. Solo deja marca al entregarse. |
 | `keeps_edge_on` | ninguno | No hay borde que conservar. |
 | `counts_toward_streak` | `True` | Es un aviso que el coordinador debe contestar. |
-| `covers_reports` | `True` | El aviso manda al coordinador al mismo transcript que el F8 del trabajador. |
+| `covers_reports` | `False` | F10 nunca absorbe un F8. Son dos hechos distintos (trabajador caído frente a reporte sin entregar) con acciones distintas, y absorber el F8 escondería el reporte. Si hay un reporte posterior a la petición, F10 no se emite y el F8 viaja solo (2.5). |
 | `covers_idle` | `True` | Columna nueva. Un aviso entregado de este tipo responde también el F1 de la misma inactividad. Hoy ese comportamiento lo tenía solo F7, escrito en `decide._spoken_for_keys` (línea 550). |
 | `groups_with` | ninguno | Va solo. |
 
@@ -317,18 +328,20 @@ plantilla mide 400.
 ```text
 - `F10_worker_dead`: el último turno de un trabajador vivo terminó sin respuesta propia. O
   falló por un error que no es un corte de AO ni una parada de proveedor, o terminó sin dejar
-  ningún mensaje del asistente después de lo último que le pidieron. El trabajador sigue vivo
-  y quieto, aunque tú hayas tenido actividad después. Lee qué alcanzó a hacer con
-  `ao session get <id> --transcript 20`; reanúdalo con `ao send` o lanza su relevo con
+  ningún mensaje del asistente después de lo último que le pidieron. No suena si el trabajador
+  dejó un reporte propio (`ao report`) después de esa petición, lo hayas visto o no. El
+  trabajador sigue vivo y quieto, aunque tú hayas tenido actividad después. Lee qué alcanzó a
+  hacer con `ao session get <id> --transcript 20`; reanúdalo con `ao send` o lanza su relevo con
   `ao spawn`, sin cambiar de modelo y conservando lo hecho (rama, PR y commits). Si el turno
   falló porque tú detuviste a ese trabajador y su trabajo ya lo cubre otro, no lo reanudes.
-  Este aviso reemplaza al `F1` de esa sesión y llega una vez por turno.
+  Este aviso responde al `F1` de esa sesión y llega una vez por turno. Un reporte propio
+  posterior llega como `F8_worker_report`, nunca como `F10_worker_dead`.
 ```
 
 **Fila de AGENTS.md**, en la tabla «Rules and what enforces them».
 
 ```text
-| A live idle worker whose last turn ended without its own reply (failed, or finished with no assistant message after what it was asked) wakes the coordinator once, however active the coordinator was afterwards; the notice answers the worker's F1 and F8 | `F10_worker_dead` and `_dead_turn` in `timbre/detector.py`, `_turn_reply` in `timbre/transcripts.py`, `SessionSnapshot.last_turn_reply` and `covers_idle` in `timbre/models.py`; `tests/test_timbre_dead_turn.py::TestTheDeadWorkerOf20261205::test_the_worker_that_died_without_a_reply_wakes_the_coordinator_in_minutes`, `tests/test_detector_dead_turn.py::TestDeadTurn::test_a_failed_turn_that_answered_is_not_dead` |
+| A live idle worker whose last turn ended without its own reply (failed, or finished with no assistant message after what it was asked) wakes the coordinator once, however active the coordinator was afterwards, unless it wrote its own report after the request or its stored reports could not be read; the notice answers the worker's F1 and never replaces the worker's F8 | `F10_worker_dead`, `_dead_turn` and the pending-report check in `timbre/detector.py`, `_turn_reply`/`last_turn_asked_at` in `timbre/transcripts.py`, `SessionSnapshot.last_turn_reply`/`last_turn_asked_at` and `covers_idle` in `timbre/models.py`; `tests/test_timbre_dead_turn.py::TestTheDeadWorkerOf20261205::test_the_worker_that_died_without_a_reply_wakes_the_coordinator_in_minutes`, `tests/test_timbre_dead_turn.py::TestTheDeadWorkerOf20261205::test_a_completed_turn_without_a_reply_and_a_later_report_delivers_the_f8_not_f10`, `tests/test_detector_dead_turn.py::TestDeadTurn::test_a_failed_turn_that_answered_is_not_dead` |
 ```
 
 Los símbolos citados existen recién en la cabeza del PR de código. Por eso la fila va en ese
@@ -351,6 +364,9 @@ horas, el aviso llega tarde, pero llega.
 | Caso | Por qué no suena | Prueba |
 | --- | --- | --- |
 | Trabajó bien y reportó (F1, F8) | Su último turno tiene respuesta. | `test_a_failed_turn_that_answered_is_not_dead` |
+| Terminó sin mensaje del asistente y escribió un reporte después | El reporte propio posterior a la petición descarta F10 (2.5); si sigue pendiente, va como F8. | `test_a_completed_turn_without_a_reply_and_a_later_report_delivers_the_f8_not_f10` |
+| Reporte que el coordinador ya vio | `created_at` del reporte no supera el inicio del último turno del coordinador, así que el reporte descarta F10 y no genera F8. | `test_a_posterior_report_the_coordinator_already_saw_keeps_f10_silent` |
+| Reportes de AO ilegibles (`reports_error`) | Sin evidencia de que no haya reporte, F10 queda en `unknown` y no suena; el tick sigue. | `test_a_dead_worker_with_unreadable_reports_does_not_sound` |
 | Turno en curso | Hay turno abierto o `activity` distinta de `idle`. | `test_a_running_successor_or_a_busy_worker_is_not_dead` |
 | `waiting_input` | `activity` no es `idle`. David ya recibe el aviso de actividad rara. | `test_a_waiting_input_worker_is_not_dead` |
 | Terminado o mergeado | `is_terminated` o `status == "merged"`. | `test_a_terminated_or_merged_worker_is_not_dead` |
@@ -360,17 +376,19 @@ horas, el aviso llega tarde, pero llega.
 
 **Impacto en `state.json`.** Ninguna pieza nueva. La única memoria de F10 es su marca de
 entrega en `sent_keys`, con la forma actual de `Mark`. La clave `spoken_for` de esa marca,
-que ya existe, guarda el F1 que responde. Un estado anterior a F10 carga igual. Un estado
-escrito por F10 y leído por un build anterior (una reversión) también. La clave `f10:` es
-opaca para ese build y `Marks.delivered` sigue respondiendo el F1. No hay memo ni borde, así
-que no hay nada nuevo que pueda quedar atorado.
+que ya existe, guarda el F1 que responde. Como `covers_reports` es `False`, la marca de F10 no
+arrastra claves de F8: el F8 conserva su propia marca y su propio aviso. Un estado anterior a
+F10 carga igual. Un estado escrito por F10 y leído por un build anterior (una reversión)
+también. La clave `f10:` es opaca para ese build y `Marks.delivered` sigue respondiendo el F1.
+No hay memo ni borde, así que no hay nada nuevo que pueda quedar atorado.
 
-**Impacto en el códec de la Foto.** `SessionSnapshot.to_dict` escribe `last_turn_reply` al
-final. `SCHEMA_VERSION` sigue en 1, como cuando se añadieron `failed_turns` y
-`progress_readable`. Una Foto guardada sin la clave carga como `unknown`, así que
-`timbre detect --foto` acepta las capturas viejas. `tools/redact_state.py` se niega a
-redactar un prefijo de llave que no conoce, así que necesita `f10` en `KEY_LAYOUT`,
-`F10_worker_dead`, `answered` y `unanswered` en `ENUM_VALUES`, y `last_turn_reply` en
+**Impacto en el códec de la Foto.** `SessionSnapshot.to_dict` escribe `last_turn_reply` y
+`last_turn_asked_at` al final. `SCHEMA_VERSION` sigue en 1, como cuando se añadieron
+`failed_turns` y `progress_readable`. Una Foto guardada sin esas claves carga `last_turn_reply`
+como `unknown` y `last_turn_asked_at` como `None`, así que `timbre detect --foto` acepta las
+capturas viejas y F10 no suena por ellas. `tools/redact_state.py` se niega a redactar un
+prefijo de llave que no conoce, así que necesita `f10` en `KEY_LAYOUT`, `F10_worker_dead`,
+`answered` y `unanswered` en `ENUM_VALUES`, y `last_turn_reply` y `last_turn_asked_at` en
 `FIELD_NAMES`.
 
 **Impacto en la red de reproducción.** Predicción: cero diferencias en 500 semillas y en los
@@ -378,13 +396,68 @@ redactar un prefijo de llave que no conoce, así que necesita `f10` en `KEY_LAYO
 predicción está en `tests/replay/harness.py`. La única fuente de entradas del mundo falso es
 la operación `entry` de `apply_op`, que siempre escribe `role: "assistant"`. El mundo falso
 nunca pide nada a un turno, así que `last_turn_reply` es `unknown` en todos y F10 no puede
-sonar. Es una predicción, no una medición. El PR de código la convierte en compuerta
+sonar. El mundo falso tampoco escribe reportes (`pending_reports` queda vacío), así que el
+descarte por reporte de la sección 2.5 no altera la predicción. Es una predicción, no una
+medición. El PR de código la convierte en compuerta
 (sección 5). Si no se cumple, el PR no se entrega y se vuelve a este plan. Declarar la cascada
 de la tabla C con una prueba mecánica es trabajo aparte y este plan no lo autoriza.
 
 **Lo que la red no cubre.** F10 no se ejercita en la red de reproducción. Lo cubren las
 pruebas por `read_foto`, `detect` y `run_tick` con la fixture real y los dobles de
 `tests/support/`.
+
+### 2.5 (e) Un reporte propio posterior descarta F10, y F10 nunca cubre F8
+
+**El fallo que evita.** Un trabajador vivo y `idle` cuyo último turno terminó sin mensaje del
+asistente, pero que después escribió un reporte propio con `ao report`, es exactamente el caso
+«terminó bien y reportó» que el encargo excluye. Si F10 no mirara ese reporte, sonaría; y si
+`covers_reports` fuera `True`, además se comería el F8 y mandaría al coordinador a reanudar a un
+trabajador que ya había reportado. Es el patrón de
+`tests/test_timbre_reports.py::TestTheReportThatNeverWokeAnyone` (turno terminado y reportes
+posteriores fuera de él).
+
+**Evidencia disponible en una sola Foto, sin lecturas nuevas.**
+
+- `foto.pending_reports`: las filas que AO todavía tiene en `delivery_state='pending'` para la
+  máquina. Las lee cada tick `timbre/reports.py` (`mode=ro` sobre `ao.db`), y cada fila trae
+  `session_id`, `project_id`, `state` y `created_at`. No hay que leer nada más.
+- `foto.reports_error`: se llena cuando esa lectura falla. Entonces `pending_reports` queda
+  vacío y el tick sigue; la entrega ya emite `reports_unreadable`.
+- `_coordinator_seen_at` y `_unseen_reports` (`timbre/detector.py`): la misma regla que F8 usa
+  para separar un reporte visto de uno sin ver, por el inicio del turno más nuevo del
+  coordinador (`seen_at`).
+- `last_turn_asked_at`: la hora de la última petición del último turno, calculada por
+  `transcripts.py` de la misma ventana que ya se lee.
+
+**Descarte.** F10 exige `reports_error is None` y que ningún reporte de esa sesión tenga
+`created_at >= last_turn_asked_at`. Un reporte escrito después de lo que le pidieron prueba que
+el trabajador siguió produciendo fuera del turno, así que no está caído, **lo haya visto ya el
+coordinador o no**. Por eso el descarte ignora la separación visto/sin ver de `_unseen_reports`:
+cualquier reporte pendiente posterior a la petición descarta F10, aunque `created_at <= seen_at`.
+
+**F10 no cubre F8.** `covers_reports` es `False` en la fila de `KINDS`. F10 y F8 son hechos
+distintos con acciones distintas (reanudar al caído frente a leer el reporte), y el F8 conserva
+su llave, su marca y su aviso. `covers_idle` sigue en `True`: F10 responde al F1 de la misma
+inactividad. La interacción completa:
+
+| Reporte de esa sesión | F10 | F8 |
+| --- | --- | --- |
+| Ninguno | Sí, si cumple los puntos 1 a 6 (el 7 se cumple sin reportes) | — |
+| Pendiente, posterior a la petición, sin ver | No | Sí, como su propio aviso F8 |
+| Pendiente, posterior a la petición, ya visto (`created_at <= seen_at`) | No | No |
+| Pendiente, anterior a la petición, sin ver, con turno `failed` | Sí (el turno murió) | Sí, aparte (dos episodios distintos) |
+| `reports_error` distinto de `None` | No: `unknown` | No |
+
+**Degradación ante `reports_error`.** Si los reportes no se pudieron leer, no se puede afirmar
+que no haya uno, así que F10 queda en `unknown` y no suena; el tick sigue y `reports_unreadable`
+queda en la telemetría. Como F10 no caduca, el primer tick que vuelva a leer los reportes lo
+evalúa otra vez. Es la misma regla conservadora que ya aplica `unknown` a `last_turn_reply`:
+ante duda, no se despierta a nadie.
+
+**Límite anotado (P2).** `_read_pending_reports` solo ve `delivery_state='pending'`. Un reporte
+que AO ya entregó no deja rastro en la Foto; si llegó después de un turno sin respuesta, F10
+podría sonar igual. Queda en la sección 6, con F1 y F5 de respaldo. Una fila de reporte
+ilegible la descarta `_parse_report_row` y también podría ocultar un reporte; se anota igual.
 
 ## 3. Matriz de fallos
 
@@ -393,6 +466,7 @@ pruebas por `read_foto`, `detect` y `run_tick` con la fixture real y los dobles 
 | Condición | Nivel | Por qué |
 | --- | --- | --- |
 | El último turno terminó sin respuesta | Turno, dentro de un trabajador | Es una propiedad de un turno con id. Ese id es el episodio y va en la llave. |
+| Un reporte propio posterior descarta F10 | Trabajador, con el `created_at` del reporte frente a la última petición de su último turno | El reporte es de una sesión y se compara con el reloj de esa misma sesión; el nivel es el trabajador, no el proyecto. |
 | Ya pasaron 120 segundos | Trabajador, con el `captured_at` de la Foto | Un solo reloj por tick, como F1. El fin del turno es de un solo trabajador. |
 | El trabajador está vivo y quieto | Sesión | Lo dice su ítem de `session ls` y su turno abierto. Mismo nivel que F6 y F9. |
 | El proyecto espera al proveedor | Proyecto | La máquina de cuota decide por proyecto (`quota.blocked`). |
@@ -445,6 +519,8 @@ pruebas por `read_foto`, `detect` y `run_tick` con la fixture real y los dobles 
 | Fallo | Qué pasa | Prueba |
 | --- | --- | --- |
 | Foto guardada sin `last_turn_reply` | Carga como `unknown`. F10 no suena por esa Foto. | `test_a_saved_foto_without_the_reply_loads_as_unknown` |
+| Foto guardada sin `last_turn_asked_at` | Carga como `None`; sin petición fechada no hay contra qué comparar un reporte, así que F10 no suena. | `test_a_saved_foto_without_the_reply_loads_as_unknown` |
+| `reports_error` con mensaje en la Foto | Las claves cargan igual; con el mensaje presente, F10 queda en `unknown`. | `test_a_dead_worker_with_unreadable_reports_does_not_sound` |
 | `last_turn_reply` con valor fuera del tipo | `Foto.from_dict` lanza `ValueError` con el nombre del campo. `timbre detect --foto` responde `input_error`. El tick no pasa por ahí. | `test_an_unknown_reply_value_is_refused_by_name` |
 | `state.json` de antes de F10 | Carga igual. No hay clave nueva que leer. | `TestTheStateFixturesLoad` |
 | `state.json` de F10 leído por un build anterior | Las marcas `f10:` son inertes. El F1 sigue respondido. | `test_the_marks_of_a_rollback_answer_the_f1` |
@@ -461,7 +537,9 @@ pruebas por `read_foto`, `detect` y `run_tick` con la fixture real y los dobles 
 | Cuota o balance en curso | El detector ya excluye esos errores. Y con el proyecto en espera, `retain` retiene F10 con `suppressed_quota_wait` y lo deriva otra vez cada tick. La espera se cierra con un turno sano, que es más nuevo, así que F10 no llega a sonar por ese turno. | `test_a_provider_stop_is_never_f10`, `test_a_dead_worker_under_a_quota_wait_is_held` |
 | F7 | Se excluyen por el error. Una sesión puede tener F7 de un turno anterior y F10 del último en el mismo tick. Son episodios distintos. | `test_a_cut_turn_is_f7_and_never_f10` |
 | F1 | En el mismo tick, `flagged` calla al F1. En ticks siguientes, `covers_idle` lo responde. | `test_a_dead_worker_that_f1_would_wake_gets_only_the_f10` |
-| F8 | `covers_reports`. Un F8 sin enviar del mismo trabajador viaja en el aviso de F10. | `test_the_f10_notice_carries_the_workers_pending_f8` |
+| F8 | No se cubre (`covers_reports=False`). Un reporte posterior a la petición descarta F10 y el F8 viaja solo cuando sigue pendiente; un reporte viejo (anterior a la petición) deja F10 y su propio F8 como dos avisos. | `test_a_completed_turn_without_a_reply_and_a_later_report_delivers_the_f8_not_f10`, `test_a_failed_turn_with_an_older_unseen_report_sounds_f10_and_f8_separately` |
+| Reporte propio posterior | Un `pending_report` de esa sesión con `created_at >= last_turn_asked_at` descarta F10, lo haya visto el coordinador o no. | `test_a_worker_that_reported_after_the_turn_is_not_f10` |
+| Reportes de AO ilegibles | `foto.reports_error` distinto de `None` deja F10 en `unknown`: no suena, el tick sigue y emite `reports_unreadable`. | `test_a_dead_worker_with_unreadable_reports_does_not_sound` |
 | F6 | No se solapan. F6 pide un trabajador trabajando y F10 uno quieto. | `TestHungTurnAndCutTurn` |
 | Coordinador ocupado, en `waiting_input` o desconocido | Espera, con `deferred_active`, `deferred_not_idle` o el aviso de actividad rara. | `test_a_dead_worker_waits_for_a_busy_coordinator` |
 | Coordinador terminado | Solo corre F4. F10 no suena. | `TestTheDispatchFlows` |
@@ -486,6 +564,18 @@ pruebas por `read_foto`, `detect` y `run_tick` con la fixture real y los dobles 
 | Reversión a un build sin F10 | Sin efectos. Ver 3.5. | `test_the_marks_of_a_rollback_answer_the_f1` |
 | `rules sync` tras el merge | `rules check` da `in_sync: false` en todos los proyectos hasta sincronizar. F10 funciona igual, porque el texto del aviso se basta. | `TestCheckAndSyncProjectRules` |
 
+### 3.8 Lectura de reportes de AO (`foto.pending_reports`)
+
+`timbre/reports.py`, una conexión `mode=ro` por tick. Es la evidencia que descarta F10.
+
+| Fallo | Qué pasa | Prueba |
+| --- | --- | --- |
+| `ao.db` ausente, sin sesiones o ruta vacía | `(), None`: no hay reportes ni error. F10 se decide con los puntos 1 a 6 y el 7 se cumple (no hay reportes); nada se marca perdido. | `tests/test_lector_reports.py::TestThePendingReportsRead` |
+| Tiempo agotado, bloqueo o `sqlite3.Error` | `(), mensaje`: `foto.reports_error` queda puesto y el tick sigue (hoy ya emite `reports_unreadable`). F10 no se emite ese tick. | `TestThePendingReportsRead`, `test_a_dead_worker_with_unreadable_reports_does_not_sound` |
+| Fila de reporte con campos que no son texto o fecha ilegible | `_parse_report_row` la descarta; podría ocultar un reporte y F10 sonar. P2 (sección 6). | `TestThePendingReportsRead` |
+| Reporte con `created_at` posterior a `captured_at` | El descarte de F10 lo cuenta igual (`created_at >= last_turn_asked_at`), así que calla ante reloj adelantado. F8 lo ignora por `_unseen_reports`. | `test_a_future_dated_report_keeps_f10_silent` |
+| `delivery_state` distinto de `pending` | No se lee; un reporte ya entregado no descarta F10. P2 (sección 6). | — |
+
 ## 4. El PR de código, `timbre/f10-worker-caido`
 
 Un casillero se marca solo cuando existe su evidencia. Un archivo, una línea de registro o
@@ -494,14 +584,17 @@ la salida de una prueba.
 **Archivos.**
 
 - [ ] Editar `timbre/models.py`. `TurnReply`, `VALID_TURN_REPLIES`, `FactKind` con
-  `F10_worker_dead`, `KindSpec.covers_idle`, la fila de `KINDS` y
-  `SessionSnapshot.last_turn_reply`.
-- [ ] Editar `timbre/codec.py`. `choice(allowed, *, missing=None, early=False)`.
+  `F10_worker_dead`, `KindSpec.covers_idle`, la fila de `KINDS` (`covers_reports=False`) y
+  `SessionSnapshot.last_turn_reply`/`last_turn_asked_at`.
+- [ ] Editar `timbre/codec.py`. `choice(allowed, *, missing=None, early=False)`, para que una
+  Foto sin `last_turn_reply` cargue como `unknown`. `last_turn_asked_at` usa
+  `moment(..., optional=True)`, que ya convierte ausencia en `None`.
 - [ ] Editar `timbre/transcripts.py`. `_is_model_output`, `_entry_at`, `_turn_reply` y
-  `TranscriptRead.last_turn_reply`.
-- [ ] Editar `timbre/lector.py`. `_transcripts` copia `last_turn_reply`.
+  `TranscriptRead.last_turn_reply`/`last_turn_asked_at`.
+- [ ] Editar `timbre/lector.py`. `_transcripts` copia `last_turn_reply` y `last_turn_asked_at`.
 - [ ] Editar `timbre/keys.py`. `f10`.
-- [ ] Editar `timbre/detector.py`. `_dead_turn`, `_f10`, y `_RULES` con `_f10` antes de `_f1`.
+- [ ] Editar `timbre/detector.py`. `_dead_turn` (recibe los reportes de la sesión y
+  `reports_error`), `_f10` y `_RULES` con `_f10` antes de `_f1`.
 - [ ] Editar `timbre/texts.py`. `_F10_ACTION` y `f10_summary`.
 - [ ] Editar `timbre/decide.py`. `_spoken_for_keys` lee `covers_idle`.
 - [ ] Editar `tools/redact_state.py`. `KEY_LAYOUT`, `ENUM_VALUES`, `FIELD_NAMES`.
@@ -533,6 +626,8 @@ nuevo va en los archivos nuevos del listado.
   coordinador `proj-caso-1`.
 - [ ] El tick siguiente no envía nada.
 - [ ] `events.jsonl` del segundo tick no tiene ningún evento de F10.
+- [ ] En el mundo del turno `completed` sin mensaje con reporte posterior, el tick envía solo el
+  F8 de ese reporte; `events.jsonl` no tiene ningún F10.
 
 **Pruebas, por entrada pública.**
 
@@ -554,6 +649,15 @@ nuevo va en los archivos nuevos del listado.
   `f10:proj-caso:proj-caso-26:<id del turno>`, destino
   `orchestrator`, `event_at` a las 11:17:27Z y el texto de la sección 2.3.
 - [ ] `test_a_completed_turn_without_a_reply_is_dead`
+- [ ] `test_a_completed_turn_with_a_later_report_is_not_f10`. Turno `completed` sin mensaje
+  del asistente y un `pending_report` de esa sesión con `created_at` posterior a la petición.
+- [ ] `test_a_worker_that_reported_after_the_turn_is_not_f10`. Igual, pero el reporte ya lo vio
+  el coordinador (`created_at <= _coordinator_seen_at`): no suena F10 ni F8.
+- [ ] `test_a_dead_worker_with_unreadable_reports_does_not_sound`. `foto.reports_error`
+  distinto de `None`: F10 queda en `unknown`.
+- [ ] `test_a_future_dated_report_keeps_f10_silent`. Reporte con `created_at > captured_at`.
+- [ ] `test_a_failed_turn_with_an_older_report_is_still_f10`. Reporte anterior a la petición:
+  el turno murió igual y F10 suena.
 - [ ] `test_a_failed_turn_that_answered_is_not_dead`
 - [ ] `test_a_cut_turn_is_f7_and_never_f10`
 - [ ] `test_a_provider_stop_is_never_f10`
@@ -571,6 +675,17 @@ nuevo va en los archivos nuevos del listado.
   prueba del DoD. Un `ao send --steer` al coordinador, de 400 caracteres o menos, sin
   Telegram, y nada en el segundo tick. El coordinador tiene actividad posterior a la del
   trabajador.
+- [ ] `test_a_completed_turn_without_a_reply_and_a_later_report_delivers_the_f8_not_f10`. Es
+  la prueba que exige el P1 de la revisión. Un trabajador vivo, `idle`, con turno `completed`
+  sin mensaje del asistente y un reporte propio posterior a la petición: no sale F10 y el único
+  envío es exactamente el F8 de ese reporte, con su llave `f8:` y su texto. Se arma con
+  `_write_reports_db` de `tests/support`, como `TestTheReportThatNeverWokeAnyone`.
+- [ ] `test_a_posterior_report_the_coordinator_already_saw_keeps_f10_silent`. El reporte tiene
+  `created_at` anterior al inicio del último turno del coordinador: ni F10 ni F8.
+- [ ] `test_a_failed_turn_with_an_older_unseen_report_sounds_f10_and_f8_separately`. Reporte
+  anterior a la petición, sin ver: dos envíos, F10 y F8, cada uno con su llave.
+- [ ] `test_a_dead_worker_with_unreadable_reports_waits`. `reports_error` puesto: el tick
+  termina `ok`, no envía F10 y emite `reports_unreadable`.
 - [ ] `test_the_coordinator_hears_it_once_where_f1_would_also_sound`. Trabajador con
   `lastActivityAt` a las 11:17:27Z. Un envío en el primer tick y ninguno en el segundo. La
   marca `f10:` trae en `spoken_for` la llave
@@ -601,13 +716,14 @@ nuevo va en los archivos nuevos del listado.
 
 **Tablas existentes que se amplían.**
 
-- [ ] `tests/test_kinds.py`. 13 filas. La fila de F10 con literales. `covers_reports` incluye
-  F10. La columna `covers_idle` vale `True` solo en F7 y F10.
+- [ ] `tests/test_kinds.py`. 13 filas. La fila de F10 con literales y `covers_reports=False`
+  (F10 no absorbe F8). `covers_reports` vale `True` solo en F1, F6 y F7. La columna `covers_idle`
+  vale `True` solo en F7 y F10.
 - [ ] `tests/test_keys.py`. El literal de `keys.f10` y su analizador en `_PARSERS`.
 - [ ] `tests/test_architecture.py`. `f10:` en `KEY_PREFIXES`.
 - [ ] `tests/test_lector.py`. El par `TurnReply` y `VALID_TURN_REPLIES`.
-- [ ] `tests/test_rules.py`. `F10_worker_dead`, `sin respuesta` y `reemplaza al` entre los
-  textos obligatorios de las reglas.
+- [ ] `tests/test_rules.py`. `F10_worker_dead`, `sin respuesta`, `reporte propio` y
+  `responde al` entre los textos obligatorios de las reglas.
 - [ ] `tests/test_replay_golden.py`.
   `test_the_replay_world_never_asks_a_turn_anything`. Aplica una operación `entry` a un mundo
   nuevo y comprueba que la entrada guardada es `role: "assistant"`. Recorre las 500 semillas
@@ -616,7 +732,7 @@ nuevo va en los archivos nuevos del listado.
 
 ## 5. Compuertas del PR de código
 
-El PR de código se entrega solo con estas cinco.
+El PR de código se entrega solo con estas seis.
 
 1. **Suite en verde.** `C:\Python314\python.exe -m unittest discover -s tests -q`. Salida
    pegada en el PR.
@@ -630,6 +746,10 @@ El PR de código se entrega solo con estas cinco.
    después, en la descripción del PR.
 5. **Sin lectura nueva.** `test_the_tick_reads_ao_the_same_number_of_times_as_before` en
    verde.
+6. **El reporte propio descarta F10 y F10 nunca cubre F8.**
+   `test_a_completed_turn_without_a_reply_and_a_later_report_delivers_the_f8_not_f10` en
+   verde, con su salida fallando en `main` y pasando en la rama pegada en el PR. Es la
+   compuerta del P1 de la ronda 1 de la revisión.
 
 La revisión sigue la política de AGENTS.md. Revisor `kimi`, tope de 3 rondas, solo bloquean
 los P0 y P1 reales.
@@ -655,6 +775,14 @@ código.
 | 7 | Identificadores de más de 57 caracteres no caben en 400. | Los reales miden de 25 a 28. | Límite compartido con F6. |
 | 8 | La red de reproducción no ejercita F10. | Por construcción. | La prueba de alambre de la sección 4 y las pruebas por `run_tick`. |
 | 9 | Un trabajador caído más de 7 días suena una vez por semana. | La poda de marcas. | Igual que F6 y F7. |
+| 10 | Un reporte que AO ya entregó (`delivery_state` distinto de `pending`) no deja rastro en la Foto; si llegó tras un turno sin respuesta, F10 podría sonar. | `_read_pending_reports` solo lee los pendientes. | P2. F1 y F5 de respaldo; ese reporte ya llegó al coordinador por la vía normal. |
+| 11 | Una fila de reporte ilegible la descarta `_parse_report_row` y podría ocultar un reporte, dejando sonar F10. | Sin medir. | P2. Revisar con más datos; F1 y F5 de respaldo. |
+
+Los P2 de la ronda 1 del revisor siguen anotados para el issue de seguimiento, con la razón: las
+detenciones deliberadas (#1), los estados `interrupted`/`recovered` y el sucesor en cola que
+nunca arranca (#4), los identificadores que desbordan 400 caracteres (#7), la poda a siete días
+(#9) y la red de reproducción que no ejercita F10 (#8), que se acepta mientras sigan las pruebas
+del caso real por `read_foto`, `detect` y `run_tick` más la compuerta de 500 semillas.
 
 ## Apéndice A. Evidencia y cómo repetirla
 
