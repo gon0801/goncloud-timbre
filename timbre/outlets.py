@@ -1,8 +1,10 @@
 """The two outlets: the only place an external action actually happens.
 
-`RealOutlet` runs the guarded `ao send` and saves the ledger; `DryOutlet` announces
-the same action with `dry_run_*` and writes nothing. Everything else asks the outlet
-it was given, so `dry_run` is decided once (plan §3.2, §5 #2).
+`RealOutlet` runs the guarded `ao send`, sends the Telegram and saves the ledger;
+`DryOutlet` announces the same action with `dry_run_*` and writes nothing. The
+delivery asks for the action, never whether this tick is a rehearsal: each outlet
+carries the whole semantics of its side, so `dry_run` is decided once, by the outlet
+`TickEnv` picked (plan §3.2, §5 #2).
 """
 
 from __future__ import annotations
@@ -19,7 +21,14 @@ from timbre.ao import (
     is_cid_not_found as _is_cid_not_found,
 )
 from timbre.guard import ActionGuard, Notifier
-from timbre.ledger import Ledger
+from timbre.ledger import AlertPhase, Ledger, QueuedAlert, RetryAction, RetryContext
+from timbre.plan import (
+    DavidAlert,
+    EscalateNoticeAction,
+    Remigrated,
+    SendNoticeAction,
+)
+from timbre.quota import EntryNotice, ack_notice
 from timbre.store import SilenceStore, Telemetry
 
 
@@ -72,8 +81,6 @@ DRY_NOTIFY = NotifyOutcome("dry")
 class Outlet(Protocol):
     """Everything an external action needs, and nothing about how it is decided."""
 
-    rehearses: bool
-
     def send(
         self,
         session_id: str,
@@ -84,7 +91,43 @@ class Outlet(Protocol):
         meta: Meta,
     ) -> SendOutcome: ...
 
+    def send_notice(self, action: SendNoticeAction, at: datetime) -> SendOutcome: ...
+
     def notify(self, text: str, meta: Meta) -> NotifyOutcome: ...
+
+    def notify_once(
+        self,
+        alert: DavidAlert | None,
+        at: datetime,
+        *,
+        action: str = "notify",
+        precheck: bool = True,
+        once: bool = True,
+    ) -> NotifyOutcome | None: ...
+
+    def notify_david(
+        self,
+        alert: DavidAlert | None,
+        at: datetime,
+        *,
+        action: str = "notify",
+        precheck: bool = True,
+        once: bool = True,
+    ) -> NotifyOutcome | None: ...
+
+    def notify_quota(
+        self, notice: EntryNotice, at: datetime, tel: Telemetry, ts: str
+    ) -> NotifyOutcome | None: ...
+
+    def escalate(self, action: EscalateNoticeAction, at: datetime) -> NotifyOutcome | None: ...
+
+    def deliver_remigrated(
+        self, item: Remigrated, at: datetime
+    ) -> tuple[bool, bool, bool]: ...
+
+    def retry_alerts(
+        self, phase: AlertPhase, ctx: RetryContext, tel: Telemetry
+    ) -> None: ...
 
     def silenced(self, project_id: str) -> bool: ...
 
@@ -99,8 +142,6 @@ class Outlet(Protocol):
 
 class _Channel:
     """What both outlets share: the guard, the AO binary and the silenced projects."""
-
-    rehearses = False
 
     def __init__(self, *, guard: ActionGuard, ao_bin: str, silence: SilenceStore) -> None:
         self.guard = guard
@@ -147,7 +188,7 @@ class _Channel:
 
 
 class RealOutlet(_Channel):
-    """Runs the action; the delivery writes the ledger before and after it."""
+    """Runs the action; the ledger is saved before and after it."""
 
     def __init__(
         self,
@@ -183,6 +224,186 @@ class RealOutlet(_Channel):
         res = self.notifier(text)
         return NotifyOutcome("ok" if res.ok else "failed", res.detail)
 
+    def notify_once(
+        self,
+        alert: DavidAlert | None,
+        at: datetime,
+        *,
+        action: str = "notify",
+        precheck: bool = True,
+        once: bool = True,
+    ) -> NotifyOutcome | None:
+        """Send one Telegram unless its key is already delivered or queued."""
+        if alert is None:
+            return None
+        if once and (
+            self.ledger.marks.delivered(alert.fact_key)
+            or self.ledger.alerts.queued(alert.fact_key)
+        ):
+            return None
+        if precheck:
+            self.checkpoint()
+        out = self.notify(
+            alert.text,
+            Meta(
+                action=action,
+                fact_key=alert.fact_key,
+                kind=alert.kind,
+                project_id=alert.project_id,
+            ),
+        )
+        if out.status == "ok":
+            self.ledger.record_david_alert(
+                alert.fact_key, kind=alert.kind, at=at, sticky=alert.sticky
+            )
+        elif out.status == "failed" and not self.ledger.alerts.queued(alert.fact_key):
+            self.ledger.alerts.push(
+                QueuedAlert(
+                    fact_key=alert.fact_key,
+                    text=alert.text,
+                    queued_at=at,
+                    kind=alert.kind,
+                    project_id=alert.project_id,
+                    sticky=alert.sticky,
+                )
+            )
+        self.checkpoint()
+        return out
+
+    def notify_david(
+        self,
+        alert: DavidAlert | None,
+        at: datetime,
+        *,
+        action: str = "notify",
+        precheck: bool = True,
+        once: bool = True,
+    ) -> NotifyOutcome | None:
+        return self.notify_once(
+            alert, at, action=action, precheck=precheck, once=once
+        )
+
+    def notify_quota(
+        self, notice: EntryNotice, at: datetime, tel: Telemetry, ts: str
+    ) -> NotifyOutcome | None:
+        # The ledger must be writable before the Telegram goes out (note 24). The
+        # acknowledgment goes into the book only after that, so the save that follows
+        # the send is the one that remembers it.
+        self.checkpoint()
+        self.ledger.quota = ack_notice(self.ledger.quota, notice.project_id)
+        if self.silenced(notice.project_id):
+            tel.emit(
+                "quota_notice_silenced",
+                ts=ts,
+                project_id=notice.project_id,
+                kind="quota_wait",
+            )
+            return None
+        return self.notify_once(
+            DavidAlert(notice.fact_key, notice.text, "quota_wait", notice.project_id),
+            at,
+            action="quota_notify",
+            precheck=False,
+            once=False,
+        )
+
+    def escalate(self, action: EscalateNoticeAction, at: datetime) -> NotifyOutcome | None:
+        out = self.notify_once(action.alert, at)
+        self.silence(action.project_id, action.reason, at)
+        self.checkpoint()
+        return out
+
+    def send_notice(self, action: SendNoticeAction, at: datetime) -> SendOutcome:
+        # Write-ahead pending_send before invoking `ao send`.
+        self.ledger.marks.begin(
+            action.keys,
+            cid=action.cid,
+            orch_id=action.orch_id,
+            at=at,
+            covered=action.keys,
+            spoken_for=action.spoken_for,
+            anchors=action.anchors,
+        )
+        self.checkpoint()
+        return self.send(
+            action.orch_id,
+            action.message,
+            client_message_id=action.cid,
+            recover_only=False,
+            meta=Meta(
+                action="send",
+                fact_key=action.fact_key,
+                kind=action.kind_label,
+                project_id=action.project_id,
+                orch_id=action.orch_id,
+                client_message_id=action.cid,
+            ),
+        )
+
+    def deliver_remigrated(self, item: Remigrated, at: datetime) -> tuple[bool, bool, bool]:
+        if self.ledger.marks.delivered(item.fact_key) or self.ledger.alerts.queued(
+            item.fact_key
+        ):
+            return (False, False, True)
+        out = self.notify_once(
+            DavidAlert(item.fact_key, item.text, "remigrated_v1"), at
+        )
+        if out is None:
+            return (False, False, True)
+        return (out.ok, not out.ok, False)
+
+    def retry_alerts(
+        self, phase: AlertPhase, ctx: RetryContext, tel: Telemetry
+    ) -> None:
+        """Try the queued alerts whose phase is `phase`, in queue order.
+
+        Every alert leaves the queue, and the ledger is written, as soon as it is sent
+        or discarded: a tick that dies before the next one does not repeat the
+        Telegram it already delivered (§17 note 24). An alert that is not sent stays
+        in its place, so the order David sees never depends on which phase touched it.
+        """
+        if not self.ledger.alerts:
+            return
+        for decision in self.ledger.alerts.due(phase, ctx).decisions:
+            item = decision.alert
+            if decision.action is RetryAction.WAIT:
+                continue
+            if decision.action is RetryAction.DROP:
+                _dequeue(self.ledger, item)
+                if decision.reason is not None:
+                    tel.emit(
+                        decision.reason,
+                        fact_key=item.fact_key,
+                        project_id=item.project_id,
+                        kind=item.kind,
+                    )
+                self.checkpoint()
+                continue
+            self.checkpoint()
+            out = self.notify(
+                item.text,
+                Meta(
+                    action="notify",
+                    fact_key=item.fact_key,
+                    kind=item.kind or "retry",
+                    project_id=item.project_id,
+                ),
+            )
+            if not out.ok:
+                tel.emit(
+                    "david_retry_failed",
+                    fact_key=item.fact_key,
+                    project_id=item.project_id,
+                    detail=out.detail,
+                )
+                continue
+            self.ledger.record_david_alert(
+                item.fact_key, kind=item.kind or "retry", at=tel.now(), sticky=item.sticky
+            )
+            _dequeue(self.ledger, item)
+            self.checkpoint()
+            tel.emit("david_retry_sent", fact_key=item.fact_key, project_id=item.project_id)
+
     def silence(self, project_id: str, reason: str, at: datetime) -> None:
         self.silence_store.add(project_id, reason, at)
         self.silence_store.save(self.silence_path)
@@ -194,11 +415,18 @@ class RealOutlet(_Channel):
 class DryOutlet(_Channel):
     """Announces the action with `dry_run_*` and writes nothing."""
 
-    rehearses = True
-
-    def __init__(self, *, guard: ActionGuard, ao_bin: str, tel: Telemetry, silence: SilenceStore) -> None:
+    def __init__(
+        self,
+        *,
+        guard: ActionGuard,
+        ao_bin: str,
+        tel: Telemetry,
+        silence: SilenceStore,
+        ledger: Ledger,
+    ) -> None:
         super().__init__(guard=guard, ao_bin=ao_bin, silence=silence)
         self.tel = tel
+        self.ledger = ledger
 
     def deliver(
         self, argv: list[str], meta: Meta, client_message_id: str, recover_only: bool
@@ -241,5 +469,114 @@ class DryOutlet(_Channel):
             )
         return DRY_NOTIFY
 
+    def notify_once(
+        self,
+        alert: DavidAlert | None,
+        at: datetime,
+        *,
+        action: str = "notify",
+        precheck: bool = True,
+        once: bool = True,
+    ) -> NotifyOutcome | None:
+        # The gaps and a project unread filter their mark and their queue even in a
+        # rehearsal, exactly as the real Telegram would.
+        if alert is None:
+            return None
+        if once and (
+            self.ledger.marks.delivered(alert.fact_key)
+            or self.ledger.alerts.queued(alert.fact_key)
+        ):
+            return None
+        return self.notify(
+            alert.text,
+            Meta(
+                action=action,
+                fact_key=alert.fact_key,
+                kind=alert.kind,
+                project_id=alert.project_id,
+            ),
+        )
+
+    def notify_david(
+        self,
+        alert: DavidAlert | None,
+        at: datetime,
+        *,
+        action: str = "notify",
+        precheck: bool = True,
+        once: bool = True,
+    ) -> NotifyOutcome | None:
+        # A rehearsal announces it even while a copy waits in the queue: the queue is
+        # only consulted when the Telegram is really attempted.
+        if alert is None:
+            return None
+        return self.notify(
+            alert.text,
+            Meta(
+                action=action,
+                fact_key=alert.fact_key,
+                kind=alert.kind,
+                project_id=alert.project_id,
+            ),
+        )
+
+    def notify_quota(
+        self, notice: EntryNotice, at: datetime, tel: Telemetry, ts: str
+    ) -> NotifyOutcome | None:
+        self.ledger.quota = ack_notice(self.ledger.quota, notice.project_id)
+        return self.notify(
+            notice.text,
+            Meta(
+                action="quota_notify",
+                fact_key=notice.fact_key,
+                kind="quota_wait",
+                project_id=notice.project_id,
+            ),
+        )
+
+    def escalate(self, action: EscalateNoticeAction, at: datetime) -> NotifyOutcome | None:
+        return self.notify(
+            "",
+            Meta(
+                action="escalation",
+                fact_key=action.fact_key,
+                kind=action.kind_label,
+                project_id=action.project_id,
+                orch_id=action.orch_id,
+                reason=action.reason,
+            ),
+        )
+
+    def send_notice(self, action: SendNoticeAction, at: datetime) -> SendOutcome:
+        return self.send(
+            action.orch_id,
+            action.message,
+            client_message_id=action.cid,
+            recover_only=False,
+            meta=Meta(
+                action="send",
+                fact_key=action.fact_key,
+                kind=action.kind_label,
+                project_id=action.project_id,
+                orch_id=action.orch_id,
+                client_message_id=action.cid,
+            ),
+        )
+
+    def deliver_remigrated(self, item: Remigrated, at: datetime) -> tuple[bool, bool, bool]:
+        # A rehearsal never announces the migration warning, and it saves nothing.
+        return (False, False, False)
+
+    def retry_alerts(
+        self, phase: AlertPhase, ctx: RetryContext, tel: Telemetry
+    ) -> None:
+        # A rehearsal retries nothing: the tick it announces is the one that would.
+        return None
+
     def note(self, event: str, **fields: Any) -> None:
         self.tel.emit(event, **fields)
+
+
+def _dequeue(ledger: Ledger, item: QueuedAlert) -> None:
+    """Take this one alert out of the queue, leaving the rest in their order."""
+    ledger.alerts.replace([alert for alert in ledger.alerts.entries() if alert is not item])

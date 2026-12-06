@@ -32,15 +32,9 @@ from timbre.decide import (
     decide,
     remigrated_alert,
 )
-from timbre.delivery import (
-    Outcome,
-    deliver_remigrated,
-    execute,
-    retry_alerts,
-    say_once,
-)
+from timbre.delivery import Outcome, deliver_remigrated, execute
 from timbre.guard import ActionGuard, CommandRunner, Notifier, make_ssh_telegram_notifier
-from timbre.outlets import DryOutlet, Meta, Outlet, RealOutlet
+from timbre.outlets import DryOutlet, Outlet, RealOutlet
 from timbre.lector import read_foto, resolve_ao_binary
 from timbre.ledger import AlertPhase, Ledger, QueuedAlert, RetryContext
 from timbre.models import (
@@ -250,19 +244,17 @@ class TickEnv:
         turn it into v2 and take the warning's evidence with it.
         """
         self.outlet_for()
-        retry_alerts(
-            self.ledger,
-            self.outlet,
-            self.tel,
+        self.outlet.retry_alerts(
             AlertPhase.EARLY,
             RetryContext(
                 only=View.of(None, self.config).only,
                 silenced=self.outlet.silenced_projects(),
             ),
+            self.tel,
         )
         alert = remigrated_alert(self.ledger, self.machine)
         if alert is not None:
-            deliver_remigrated(alert, self.ledger, self.outlet, self.tel, self.now_dt)
+            deliver_remigrated(alert, self.outlet, self.tel, self.now_dt)
 
     def read(self) -> ReadOutcome:
         """Read the current Foto; a rehearsal never writes the repo cache."""
@@ -284,6 +276,7 @@ class TickEnv:
                 ao_bin=self.ao.ao_bin,
                 tel=self.tel,
                 silence=self.silence,
+                ledger=self.ledger,
             )
         else:
             self.outlet = RealOutlet(
@@ -378,12 +371,10 @@ class TickEnv:
             # never consulted in a rehearsal, exactly as before.
             if self.outlet is None:
                 self.outlet_for()
-            self.outlet.notify(
-                text, Meta(action="notify", fact_key=drift_key, kind="cli_contract_error")
-            )
+            self.outlet.notify_david(alert, self.now_dt)
         elif not self.ledger.alerts.queued(drift_key):
             self.ledger.prune(self.now_dt)
-            out = say_once(self.ledger, self.outlet, alert, self.now_dt)
+            out = self.outlet.notify_once(alert, self.now_dt)
             notified = bool(out is not None and out.ok)
         self.tel.emit(
             "cli_contract_error",
