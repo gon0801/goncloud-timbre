@@ -37,6 +37,7 @@ SessionRole = Literal["orchestrator", "worker"]
 ActivityState = Literal["active", "idle", "exited", "waiting_input", "unknown"]
 TurnState = Literal["completed", "failed", "running", "queued", "recovered"]
 TurnReply = Literal["answered", "unanswered", "unknown"]
+ClosureKind = Literal["closed", "reopened"]
 CiState = Literal["passing", "failing", "pending", "unknown", "none"]
 ReviewStatus = Literal[
     "complete", "running", "pending", "cancelled", "failed", "ineligible", "unknown"
@@ -54,6 +55,7 @@ FactKind = Literal[
     "F8_worker_report",
     "F9_worker_new",
     "F10_worker_dead",
+    "F11_project_closed",
     "Q_quota_back",
 ]
 FactTarget = Literal["orchestrator", "david"]
@@ -63,6 +65,7 @@ VALID_ACTIVITY_STATES: frozenset[str] = frozenset(get_args(ActivityState))
 RAW_ACTIVITY_STATES: frozenset[str] = VALID_ACTIVITY_STATES - {"unknown"}
 VALID_TURN_STATES: frozenset[str] = frozenset(get_args(TurnState))
 VALID_TURN_REPLIES: frozenset[str] = frozenset(get_args(TurnReply))
+VALID_CLOSURE_KINDS: frozenset[str] = frozenset(get_args(ClosureKind))
 VALID_CI_STATES: frozenset[str] = frozenset(get_args(CiState))
 VALID_REVIEW_STATUSES: frozenset[str] = frozenset(get_args(ReviewStatus))
 VALID_FACT_KINDS: frozenset[str] = frozenset(get_args(FactKind))
@@ -208,6 +211,23 @@ class PendingReport(JsonModel):
 
 
 @dataclass(frozen=True, slots=True)
+class ClosureSignal(JsonModel):
+    """Explicit closure or reopen declaration read from the orchestrator's transcript."""
+
+    id: str
+    kind: ClosureKind
+    declared_at: datetime
+    summary: str
+
+    _fields = (
+        ("id", text()),
+        ("kind", choice(VALID_CLOSURE_KINDS)),
+        ("declared_at", _MOMENT),
+        ("summary", text()),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class SessionSnapshot(JsonModel):
     id: str
     project_id: str
@@ -228,6 +248,7 @@ class SessionSnapshot(JsonModel):
     completed_turns: tuple[TurnSnapshot, ...] = ()
     last_turn_reply: TurnReply = "unknown"
     last_turn_asked_at: datetime | None = None
+    closure: ClosureSignal | None = None
 
     _fields = (
         ("id", text()),
@@ -249,6 +270,7 @@ class SessionSnapshot(JsonModel):
         ("progress_covers_turn", flag(True, early=True)),
         ("last_turn_reply", choice(VALID_TURN_REPLIES, missing="unknown", early=True)),
         ("last_turn_asked_at", _OPTIONAL_MOMENT),
+        ("closure", nested(ClosureSignal, early=True)),
     )
 
     @property
@@ -494,6 +516,7 @@ class KindSpec:
     - `covers_reports`: an unsent notice of this kind absorbs the same worker's F8.
     - `covers_idle`: a delivered notice of this kind answers the same worker's F1.
     - `groups_with`: kinds it shares one notice with, for the same worker.
+    - `sticky`: its delivery mark never expires under `Marks.prune`.
     """
 
     kind: FactKind
@@ -504,6 +527,7 @@ class KindSpec:
     covers_reports: bool
     groups_with: frozenset[FactKind] = frozenset()
     covers_idle: bool = False
+    sticky: bool = False
 
 
 # An edge of F9, F7 or F2b survives every hold and deferral; only delivery consumes it.
@@ -532,6 +556,7 @@ def _level(
     covers_reports: bool = False,
     groups_with: frozenset[FactKind] = frozenset(),
     covers_idle: bool = False,
+    sticky: bool = False,
 ) -> KindSpec:
     return KindSpec(
         kind=kind,
@@ -542,6 +567,7 @@ def _level(
         covers_reports=covers_reports,
         groups_with=groups_with,
         covers_idle=covers_idle,
+        sticky=sticky,
     )
 
 
@@ -583,6 +609,7 @@ KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
             covers_reports=False,
         ),
         _level("F10_worker_dead", covers_idle=True),
+        _level("F11_project_closed", targets=_TO_DAVID, sticky=True),
         _level("Q_quota_back", counts_toward_streak=False),
     )
 })

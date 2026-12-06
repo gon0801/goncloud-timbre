@@ -17,6 +17,8 @@ from typing import Any
 from timbre.ao import AoClient, AoError, AoFault
 from timbre.models import (
     VALID_TURN_STATES,
+    ClosureKind,
+    ClosureSignal,
     ProgressSnapshot,
     SessionSnapshot,
     TurnReply,
@@ -35,7 +37,11 @@ TURN_TRANSCRIPT_RETRY_ENTRIES = 120
 # lives, so the reader never saw it. Cap 400 keeps the whole error with headroom.
 TURN_TRANSCRIPT_CAP = 400
 TURN_TRANSCRIPT_FULL_CAP = 0
+CLOSURE_MARKER = "CIERRE_ENCARGO:"
+REOPEN_MARKER = "REAPERTURA_ENCARGO:"
 _TRUNCATED_FIELD_RE = re.compile(r"\[\.\.\. \d+ chars omitted \.\.\.\]")
+_OMISSION_RE = re.compile(r"\[\.\.\.\s+\d+\s+chars omitted\b")
+_PLACEHOLDER_SUMMARY_RE = re.compile(r"^<[^<>]+>$")
 _FINISHED_TURN_STATES: frozenset[str] = frozenset({"completed", "failed", "recovered"})
 _RUNNING_TURN_STATES: frozenset[str] = frozenset({"running"})
 _NO_TRANSCRIPT_MARKERS: tuple[str, ...] = (
@@ -59,6 +65,7 @@ class TranscriptRead:
     completed_turns: tuple[TurnSnapshot, ...] = ()
     last_turn_reply: TurnReply = "unknown"
     last_turn_asked_at: datetime | None = None
+    closure: ClosureSignal | None = None
 
 
 def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
@@ -168,6 +175,88 @@ def _entry_at(entry: Mapping[str, Any]) -> datetime | None:
         return parse_utc_timestamp(raw)
     except ValueError:
         return None
+
+
+def _entry_id(entry: Mapping[str, Any]) -> str | None:
+    """Stable episode id of one transcript entry: id, else turnId, else seqN."""
+    for key in ("id", "turnId"):
+        raw = entry.get(key)
+        if isinstance(raw, str) and raw.strip():
+            cleaned = raw.strip()
+            return None if ":" in cleaned else cleaned
+    seq = _entry_sequence(entry)
+    return f"seq{seq}" if seq is not None else None
+
+
+def _parse_declaration_lines(text: str) -> tuple[ClosureKind, str, bool] | None:
+    """Return the last top-level closure/reopen line outside code fences, if any."""
+    in_fence = False
+    found: tuple[ClosureKind, str, bool] | None = None
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        marker: tuple[ClosureKind, str] | None = None
+        if line.startswith(CLOSURE_MARKER):
+            marker = ("closed", CLOSURE_MARKER)
+        elif line.startswith(REOPEN_MARKER):
+            marker = ("reopened", REOPEN_MARKER)
+        if marker is None:
+            continue
+        kind, prefix = marker
+        body = line[len(prefix) :].strip()
+        truncated = bool(_OMISSION_RE.search(line))
+        if not truncated and _PLACEHOLDER_SUMMARY_RE.fullmatch(body):
+            continue
+        found = (kind, body, truncated)
+    return found
+
+
+def _parse_closure(
+    payload: Any, open_turn: TurnSnapshot | None
+) -> tuple[ClosureSignal | None, bool]:
+    """Newest explicit closure/reopen declaration from an orchestrator's transcript.
+
+    Returns `(signal, needs_uncapped)`: `needs_uncapped` is True only when the newest
+    visible declaration line was elided by `--cap 400`, so a caller may re-read once
+    with `--cap 0` and still fail open (`None`) if that re-read fails.
+    """
+    transcript = payload.get("transcript") if isinstance(payload, Mapping) else None
+    entries = transcript.get("entries") if isinstance(transcript, Mapping) else None
+    if not isinstance(entries, list) or transcript.get("order", "oldest_first") != "oldest_first":
+        return None, False
+    latest: ClosureSignal | None = None
+    latest_truncated = False
+    for item in entries:
+        if not isinstance(item, Mapping):
+            continue
+        if item.get("role") != "assistant" or item.get("kind") != "message":
+            continue
+        if item.get("streaming") is True:
+            continue
+        if open_turn is not None and item.get("turnId") == open_turn.id:
+            continue
+        raw_text = item.get("text")
+        if not isinstance(raw_text, str):
+            continue
+        parsed = _parse_declaration_lines(raw_text)
+        if parsed is None:
+            continue
+        kind, summary, truncated = parsed
+        declared_at = _entry_at(item)
+        entry_id = _entry_id(item)
+        if truncated:
+            latest = None
+            latest_truncated = True
+            continue
+        latest_truncated = False
+        if declared_at is None or entry_id is None:
+            latest = None
+            continue
+        latest = ClosureSignal(id=entry_id, kind=kind, declared_at=declared_at, summary=summary)
+    return latest, latest_truncated
 
 
 def _turn_reply(payload: Any, turn: TurnSnapshot | None) -> tuple[TurnReply, datetime | None]:
@@ -402,6 +491,8 @@ def _read_transcript(
     windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
     progress: ProgressSnapshot | None = None
     progress_readable = True
+    last_payload: dict[str, Any] | None = None
+    last_window = TURN_TRANSCRIPT_ENTRIES
 
     for window in windows:
         template = (
@@ -419,6 +510,8 @@ def _read_transcript(
             return client.shape_error(
                 template, [session.id], "session get payload is missing the 'transcript' object"
             )
+        last_payload = turn_payload
+        last_window = window
         parsed_progress, entries_readable = _parse_progress(turn_payload)
         if not entries_readable:
             progress_readable = False
@@ -429,9 +522,13 @@ def _read_transcript(
         parsed_turns = _parse_turns(turn_payload)
         if isinstance(parsed_turns, str):
             return client.shape_error(template, [session.id], parsed_turns)
-        if _quota_error_lost_its_middle(parsed_turns):
-            # The cap elided the one field the quota wait needs. Re-read the same
-            # window with no cap: only the number changes, the read stays the same.
+        closure: ClosureSignal | None = None
+        closure_truncated = False
+        if session.role == "orchestrator":
+            closure, closure_truncated = _parse_closure(turn_payload, parsed_turns.running)
+        if _quota_error_lost_its_middle(parsed_turns) or closure_truncated:
+            # The cap elided a quota error or the newest closure line. Re-read the
+            # same window with no cap: only the number changes, the read stays the same.
             full_payload = client.read(
                 f"ao session get <session> --transcript {window} "
                 f"--cap {TURN_TRANSCRIPT_FULL_CAP} --json",
@@ -449,6 +546,8 @@ def _read_transcript(
                     if full_readable and full_progress is not None:
                         progress = full_progress
                         progress_readable = True
+                    if session.role == "orchestrator":
+                        closure, _ = _parse_closure(full_payload, parsed_turns.running)
         reply, asked_at = _turn_reply(turn_payload, parsed_turns.last_finished)
         return TranscriptRead(
             last_turn=parsed_turns.last_finished,
@@ -460,10 +559,30 @@ def _read_transcript(
             progress_covers_turn=_window_covers_turn(turn_payload, parsed_turns.running),
             last_turn_reply=reply,
             last_turn_asked_at=asked_at,
+            closure=closure,
         )
+    fallback_closure: ClosureSignal | None = None
+    if session.role == "orchestrator" and last_payload is not None:
+        fallback_closure, fallback_truncated = _parse_closure(last_payload, None)
+        if fallback_truncated:
+            full_payload = client.read(
+                f"ao session get <session> --transcript {last_window} "
+                f"--cap {TURN_TRANSCRIPT_FULL_CAP} --json",
+                [session.id],
+                item_scoped=True,
+                want_object=True,
+                counted=False,
+            )
+            if not isinstance(full_payload, AoError):
+                fallback_closure, _ = _parse_closure(full_payload, None)
+                full_progress, full_readable = _parse_progress(full_payload)
+                if full_readable and full_progress is not None:
+                    progress = full_progress
+                    progress_readable = True
     return TranscriptRead(
         last_turn=None,
         open_turn=None,
         progress=progress,
         progress_readable=progress_readable,
+        closure=fallback_closure,
     )

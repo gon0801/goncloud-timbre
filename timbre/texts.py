@@ -39,6 +39,7 @@ _FRIENDLY_MACHINES: dict[str, str] = {
     "gons-mac-mini-2": "Mac Mini",
     "gon-pc": "Gon-PC",
 }
+MAX_CLOSURE_SUMMARY_LEN = 500
 
 _GAP_REASONS: dict[str, str] = {
     "transient": "Agent Orchestrator tardó demasiado en responder",
@@ -70,7 +71,23 @@ def david_hecho_message(hecho: Hecho, machine: str) -> str:
             f"El proyecto lleva más de 2 horas sin avance y tiene trabajo pendiente. "
             f"Revisa Agent Orchestrator en {friendly} para ver si está detenido."
         )
+    if hecho.kind == "F11_project_closed":
+        return (
+            f"Timbre en {friendly}, proyecto {pid}.\n"
+            "Encargo cerrado.\n"
+            f"Resumen: {hecho.summary}"
+        )
     return f"Timbre en {friendly}, proyecto {pid}.\n{hecho.summary}"
+
+
+def f11_summary(summary: str) -> str:
+    """Normalize and cap the coordinator's closing summary for David's Telegram."""
+    cleaned = " ".join(summary.split())
+    if not cleaned:
+        return "Sin resumen."
+    if len(cleaned) <= MAX_CLOSURE_SUMMARY_LEN:
+        return cleaned
+    return cleaned[: MAX_CLOSURE_SUMMARY_LEN - 3] + "..."
 
 
 def nonstandard_alert(session: SessionSnapshot, machine: str) -> str:

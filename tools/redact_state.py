@@ -37,7 +37,7 @@ SESSION_FIELDS = frozenset({"session_id", "source_session_id", "orch_id", "orche
 TURN_FIELDS = frozenset({"source_turn_id", "turn_id", "wake_turn_id"})
 SHA_FIELDS = frozenset({"head_sha", "target_sha"})
 ID_KIND_BY_PARENT = {"last_turn": "turn", "open_turn": "turn", "failed_turns": "turn",
-                     "completed_turns": "turn", "pending_reports": "rpt"}
+                     "completed_turns": "turn", "pending_reports": "rpt", "closure": "id"}
 FILES = ("state.json", "last_foto.json", "silence.json")
 
 # Segment kinds of each fact-key prefix, in c46fabe's formats. None keeps the segment.
@@ -45,7 +45,7 @@ KEY_LAYOUT: dict[str, tuple[str | None, ...]] = {
     "f1": (None, "proj", "sess", None), "f6": (None, "proj", "sess", None),
     "f7": (None, "proj", "sess", "turn"), "f8": (None, "proj", "sess", "rpt"),
     "f9": (None, "proj", "sess"), "f4": (None, "proj", "sess", None),
-    "f10": (None, "proj", "sess", "turn"),
+    "f10": (None, "proj", "sess", "turn"), "f11": (None, "proj", "sess", "id"),
     "f2a": (None, "proj", None, "sha"), "f2b": (None, "proj", None, "sha", None),
     "f3a": (None, "proj", None, "run"), "f3b": (None, "proj", None, "run"),
     "f5": (None, "proj", None), "f5o": (None, "proj", None),
@@ -76,7 +76,7 @@ ENUM_VALUES = frozenset({
     "sent", "pending_send", "david", "F1_worker_idle", "F2_pr_approved", "F2_ci_done",
     "F3_review_cancelled", "F3_review_stalled", "F4_orch_terminated", "F5_stalled_2h",
     "F6_worker_hung", "F7_turn_cut", "F8_worker_report", "F9_worker_new", "Q_quota_back",
-    "F10_worker_dead",
+    "F10_worker_dead", "F11_project_closed", "closed", "reopened",
     "cli_contract_error", "escalated_cap", "escalated_unresponsive", "quota_wait",
     "rate_limited", "waiting_input_activity", "unknown_activity", "retry",
     "quota_with_time", "balance", "UTC+8", "sin hora", "manual", "orch_unresponsive_2_alerts",
@@ -89,7 +89,8 @@ KEY_WORDS = frozenset(KEY_LAYOUT) | CMD_WORDS | frozenset({
 # Schema field names allowed as dict keys (data keys are checked like leaves).
 FIELD_NAMES = frozenset({
     "activity", "activity_detail", "ao_version", "captured_at", "ci_state", "client_message_id",
-    "completed_at", "completed_turns", "covered", "covered_idle", "created_at", "entries", "error",
+    "closure", "completed_at", "completed_turns", "covered", "covered_idle", "created_at",
+    "declared_at", "entries", "error",
     "failed_gh_repos", "failed_turns", "f1_baseline", "gh_errors", "github_repo", "head_sha", "hourly_sends",
     "id", "idle_at", "ignored_failed_turns", "is_terminated", "kind", "last_activity_at",
     "last_alert_check", "last_entry_at", "last_step", "last_turn", "last_turn_asked_at",
@@ -98,7 +99,7 @@ FIELD_NAMES = frozenset({
     "pending_cuts", "pending_david_alerts", "pending_reports", "pr_numbers", "progress",
     "progress_covers_turn", "progress_readable", "project_id", "projects", "quota_wait",
     "reports_error", "reviews", "role", "schema_version", "sent_keys", "session_id", "sessions",
-    "started_at", "state", "status", "target", "turn_id", "unanswered_streak", "updated_at",
+    "started_at", "state", "status", "sticky", "target", "turn_id", "unanswered_streak", "updated_at",
     "version", "wake_turn_id", "fact_key", "text", "queued_at", "reason", "since", "summary",
     "detected_at", "cut_at", "orchestrator_id", "source_session_id", "source_turn_id", "resume_at",
     "next_check", "seen_turn_ids", "probe_seq", "resume_source", "notice_pending", "provider",
@@ -222,7 +223,7 @@ class Redactor:
                 out.append(self.command(part))
             elif kind == "sess":
                 out.append(self.session(part))
-            elif kind in ("proj", "turn", "rpt", "run", "sha"):
+            elif kind in ("proj", "turn", "rpt", "run", "sha", "id"):
                 out.append(self.alias(kind, part))
             else:
                 out.append(part)
