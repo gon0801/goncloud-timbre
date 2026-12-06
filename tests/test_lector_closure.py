@@ -509,6 +509,42 @@ class TestClosureReading(unittest.TestCase):
             ),
         )
 
+    def test_truncated_closure_without_turns_rereads_the_widest_window_uncapped(self) -> None:
+        from timbre.models import ClosureSignal
+
+        truncated = "CIERRE_ENCARGO: Resumen [... 120 chars omitted ...] final"
+        full = "CIERRE_ENCARGO: Resumen completo sin recorte."
+        no_turns_60 = _transcript_payload([_entry("id-4", truncated)], include_turns=False)
+        no_turns_120 = _transcript_payload(
+            [_entry("id-4", truncated, "2026-12-06T10:02:21Z")], include_turns=False
+        )
+        full_120 = _transcript_payload(
+            [_entry("id-4", full, "2026-12-06T10:02:21Z")], include_turns=False
+        )
+        cap_400 = ("/bin/ao", "session", "get", ORCH, "--transcript", "120", "--cap", "400", "--json")
+        cap_0 = ("/bin/ao", "session", "get", ORCH, "--transcript", "120", "--cap", "0", "--json")
+
+        responses = self._base_responses(orch_payload=no_turns_60)
+        responses[cap_400] = _ok(no_turns_120)
+        responses[cap_0] = _ok(full_120)
+        orch, runner = self._read_orch(responses)
+        self.assertIn(cap_0, runner.calls)
+        self.assertEqual(
+            orch.closure,
+            ClosureSignal(
+                id="id-4",
+                kind="closed",
+                declared_at=_ts("2026-12-06T10:02:21Z"),
+                summary="Resumen completo sin recorte.",
+            ),
+        )
+
+        failed = self._base_responses(orch_payload=no_turns_60)
+        failed[cap_400] = _ok(no_turns_120)
+        failed[cap_0] = CmdResult(124, "", "command timed out after 10.0s")
+        orch_fail, _ = self._read_orch(failed)
+        self.assertIsNone(orch_fail.closure)
+
 
 if __name__ == "__main__":
     unittest.main()
