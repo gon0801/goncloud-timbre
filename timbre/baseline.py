@@ -137,10 +137,11 @@ class Baseline:
         if foto is None:
             return cls()
         sessions = frozenset((session.project_id, session.id) for session in foto.sessions)
+        unreadable_prs = foto.pr_unreadable_projects()
         pr_ci = {
             (pr.project_id, pr.number): pr.ci_state
             for pr in foto.open_prs
-            if pr.state.upper() == "OPEN"
+            if pr.state.upper() == "OPEN" and pr.project_id not in unreadable_prs
         }
         return cls(sessions=sessions, pr_ci=pr_ci, cuts={})
 
@@ -222,15 +223,16 @@ class Baseline:
             sessions = frozenset((current | kept_known) - unannounced)
 
         pr_ci: dict[tuple[str, int], CiState] = {}
+        frozen = pr_frozen | foto.pr_unreadable_projects()
         for key, ci in self.pr_ci.items():
             project_id, _ = key
-            if project_id in pr_frozen or project_id not in processed:
+            if project_id in frozen or project_id not in processed:
                 pr_ci[key] = ci
         for pr in foto.open_prs:
             if pr.state.upper() != "OPEN":
                 continue
             project_id = pr.project_id
-            if project_id in pr_frozen or project_id not in processed:
+            if project_id in frozen or project_id not in processed:
                 continue
             key = (project_id, pr.number)
             if key in kept_ci and key in self.pr_ci:

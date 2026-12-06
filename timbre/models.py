@@ -398,6 +398,21 @@ class Foto(JsonModel):
         """Sessions named by a gap: the memory of known sessions never forgets them."""
         return frozenset(gap.session_id for gap in self.gaps if gap.session_id)
 
+    def pr_unreadable_projects(self) -> frozenset[str]:
+        """Projects whose open PRs are unknown this tick (a `PRS` gap or failed `gh` repo)."""
+        failed_repos = {repo.lower() for repo in self.failed_gh_repos}
+        from_gaps = {
+            pid for gap in self.gaps if gap.scope is GapScope.PRS for pid in gap.project_ids
+        }
+        if not failed_repos:
+            return frozenset(from_gaps)
+        from_gh = {
+            project.id
+            for project in self.projects
+            if project.github_repo and project.github_repo.lower() in failed_repos
+        }
+        return frozenset(from_gaps | from_gh)
+
 
 @dataclass(frozen=True, slots=True)
 class FotoOk:

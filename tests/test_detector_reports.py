@@ -502,5 +502,54 @@ class TestTheCoordinatorReadsSpanish(unittest.TestCase):
         self.assertEqual(shapes, {1, 2})
 
 
+class _CountingFoto:
+    """A real Foto that counts how often the detector asks for its pending reports."""
+
+    def __init__(self, foto: Foto) -> None:
+        self._foto = foto
+        self.pending_report_reads = 0
+
+    def __getattr__(self, name: str):
+        if name == "pending_reports":
+            self.pending_report_reads += 1
+        return getattr(self._foto, name)
+
+
+class TestReportsBySessionIsBuiltOnce(unittest.TestCase):
+    """F8 and F10 read the index `_projects` built, not the Foto's report tuple."""
+
+    def test_the_tick_reads_pending_reports_once_however_many_rules_ask(self) -> None:
+        project = "proj-10"
+        orch = _session(
+            "orch-1",
+            project,
+            role="orchestrator",
+            status="idle",
+            activity="idle",
+            last_activity_at=_ts("2026-12-06T11:55:00Z"),
+        )
+        worker = _session(
+            "w-1",
+            project,
+            role="worker",
+            last_activity_at=_ts("2026-12-06T11:50:00Z"),
+        )
+        reports = (
+            PendingReport("rpt-1", "w-1", project, "needs_input", _ts("2026-12-06T11:56:00Z")),
+        )
+        foto = _make_foto(
+            _ts("2026-12-06T12:00:00Z"),
+            projects=(ProjectInfo(id=project, github_repo=None),),
+            sessions=(orch, worker),
+            pending_reports=reports,
+        )
+        counted = _CountingFoto(foto)
+
+        hechos = detect(counted).hechos  # type: ignore[arg-type]
+
+        self.assertEqual([h.kind for h in hechos], ["F8_worker_report"])
+        self.assertEqual(counted.pending_report_reads, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

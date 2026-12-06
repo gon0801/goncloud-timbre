@@ -93,14 +93,7 @@ class View:
         processed = frozenset(
             pid for pid in every if pid not in unread and (only is None or pid in only)
         )
-        failed_repos = {repo.lower() for repo in foto.failed_gh_repos}
-        pr_frozen = frozenset(
-            pid for gap in foto.gaps if gap.scope is GapScope.PRS for pid in gap.project_ids
-        ) | frozenset(
-            project.id
-            for project in foto.projects
-            if project.github_repo and project.github_repo.lower() in failed_repos
-        )
+        pr_frozen = foto.pr_unreadable_projects()
         return cls(
             foto=foto,
             processed=processed,
