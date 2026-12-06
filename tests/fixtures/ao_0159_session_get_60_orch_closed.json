@@ -1,0 +1,128 @@
+{
+  "session": {
+    "id": "sess-1",
+    "projectId": "proj-10",
+    "role": "orchestrator",
+    "kind": "orchestrator",
+    "status": "working",
+    "activity": {
+      "state": "idle",
+      "lastActivityAt": "2026-12-06T10:02:46Z"
+    },
+    "isTerminated": false,
+    "createdAt": "2026-12-06T05:22:32.478413Z",
+    "updatedAt": "2026-12-06T10:02:46Z",
+    "prs": [],
+    "mode": "chat"
+  },
+  "transcript": {
+    "source": "ao_conversation",
+    "conversationId": "<redactado>",
+    "activeBranchId": "<redactado>",
+    "order": "oldest_first",
+    "requested": 60,
+    "returned": 4,
+    "latestSequence": 598,
+    "oldestSequence": 591,
+    "hasMoreBefore": true,
+    "cap": {
+      "unit": "chars",
+      "value": 400
+    },
+    "controller": "ready",
+    "turns": [
+      {
+        "id": "turn-1",
+        "state": "completed",
+        "requestedAt": "2026-12-06T10:01:47Z",
+        "startedAt": "2026-12-06T10:01:47Z",
+        "completedAt": "2026-12-06T10:02:46Z"
+      }
+    ],
+    "entries": [
+      {
+        "clientMessageId": "a1b2c3d4e5f60718293a4b5c",
+        "createdAt": "2026-12-06T10:01:47Z",
+        "editAvailable": true,
+        "id": "id-1",
+        "kind": "message",
+        "origin": "human",
+        "revision": 0,
+        "role": "user",
+        "sequence": 591,
+        "streaming": false,
+        "text": "<redactado>",
+        "turnId": "turn-1"
+      },
+      {
+        "activityKind": "mcp_tool",
+        "createdAt": "2026-12-06T10:01:54Z",
+        "detail": {
+          "output": "<redactado>"
+        },
+        "id": "id-2",
+        "kind": "activity",
+        "providerItemId": "<redactado>",
+        "revision": 3,
+        "sequence": 593,
+        "status": "completed",
+        "summary": "<redactado>",
+        "truncations": [
+          {
+            "field": "detail.output",
+            "originalChars": 12007,
+            "keptChars": 400,
+            "strategy": "head_tail"
+          }
+        ],
+        "turnId": "turn-1"
+      },
+      {
+        "activityKind": "command",
+        "createdAt": "2026-12-06T10:02:14Z",
+        "detail": {
+          "input": {
+            "CommandLine": "<redactado>"
+          }
+        },
+        "id": "id-3",
+        "kind": "activity",
+        "providerItemId": "<redactado>",
+        "revision": 3,
+        "sequence": 597,
+        "status": "completed",
+        "summary": "<redactado>",
+        "truncations": [
+          {
+            "field": "summary",
+            "originalChars": 755,
+            "keptChars": 400,
+            "strategy": "head_tail"
+          }
+        ],
+        "turnId": "turn-1"
+      },
+      {
+        "createdAt": "2026-12-06T10:02:21Z",
+        "editAvailable": false,
+        "id": "id-4",
+        "kind": "message",
+        "origin": "provider",
+        "revision": 122,
+        "role": "assistant",
+        "sequence": 598,
+        "streaming": false,
+        "text": "CIERRE_ENCARGO: 18 PRs integrados en main, auditoría final aprobada y 0 PRs abiertos.\n\n[... 9130 chars omitted; full entry: ao session get sess-1 --transcript 1 --before 598 --cap 0 ...]\n<redactado>",
+        "truncations": [
+          {
+            "field": "text",
+            "originalChars": 9530,
+            "keptChars": 400,
+            "strategy": "head_tail"
+          }
+        ],
+        "turnId": "turn-1"
+      }
+    ]
+  }
+}

@@ -92,6 +92,101 @@ class TestTheRedactorKnowsTheF10Key(unittest.TestCase):
         self.assertTrue(redact_state.is_neutral("f10:proj-1:sess-1:turn-1"))
 
 
+class TestTheRedactorKnowsTheF11KeyAndClosure(unittest.TestCase):
+    def test_the_redactor_knows_the_f11_key_and_closure(self) -> None:
+        import tempfile
+
+        redactor = redact_state.Redactor("machine-mac")
+        redactor.alias("proj", "cliente-privado")
+        redactor.alias("sess", "cliente-privado-1")
+        self.assertEqual(
+            redactor.key("f11:cliente-privado:cliente-privado-1:entry-99"),
+            "f11:proj-1:sess-1:id-1",
+        )
+        self.assertIn("F11_project_closed", redact_state.ENUM_VALUES)
+        self.assertIn("closed", redact_state.ENUM_VALUES)
+        self.assertIn("reopened", redact_state.ENUM_VALUES)
+        self.assertIn("closure", redact_state.FIELD_NAMES)
+        self.assertIn("declared_at", redact_state.FIELD_NAMES)
+        self.assertIn("sticky", redact_state.FIELD_NAMES)
+        self.assertTrue(redact_state.is_neutral("f11:proj-1:sess-1:id-1"))
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src"
+            dst = Path(td) / "dst"
+            src.mkdir()
+            (src / "last_foto.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "machine": "MacBook-Pro.local",
+                        "ao_version": "0.15.9",
+                        "captured_at": "2026-12-06T10:03:00Z",
+                        "projects": [{"id": "cliente-privado", "github_repo": "org/privado"}],
+                        "sessions": [
+                            {
+                                "id": "cliente-privado-1",
+                                "project_id": "cliente-privado",
+                                "role": "orchestrator",
+                                "status": "working",
+                                "activity": "idle",
+                                "is_terminated": False,
+                                "last_activity_at": "2026-12-06T10:02:46Z",
+                                "updated_at": "2026-12-06T10:02:46Z",
+                                "pr_numbers": [],
+                                "closure": {
+                                    "id": "entry-99",
+                                    "kind": "closed",
+                                    "declared_at": "2026-12-06T10:02:21Z",
+                                    "summary": "Entregado para cliente secreto",
+                                },
+                            }
+                        ],
+                        "reviews": [],
+                        "open_prs": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (src / "state.json").write_text(
+                json.dumps(
+                    {
+                        "version": 2,
+                        "sent_keys": {
+                            "f11:cliente-privado:cliente-privado-1:entry-99": {
+                                "status": "sent",
+                                "updated_at": "2026-12-06T10:03:00Z",
+                                "target": "david",
+                                "kind": "F11_project_closed",
+                                "sticky": True,
+                            }
+                        },
+                        "pending_david_alerts": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (src / "silence.json").write_text(json.dumps({}), encoding="utf-8")
+
+            summary = redact_state.redact_dir(src, dst, "machine-mac")
+            self.assertEqual(summary["leaks"], 0)
+            self.assertEqual(summary["non_neutral"], [])
+            self.assertTrue(summary["written"])
+            redacted_foto = json.loads((dst / "last_foto.json").read_text(encoding="utf-8"))
+            redacted_state = json.loads((dst / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                redacted_foto["sessions"][0]["closure"],
+                {
+                    "id": "id-1",
+                    "kind": "closed",
+                    "declared_at": "2026-12-06T10:02:21Z",
+                    "summary": "<redactado>",
+                },
+            )
+            self.assertIn("f11:proj-1:sess-1:id-1", redacted_state["sent_keys"])
+            self.assertIs(redacted_state["sent_keys"]["f11:proj-1:sess-1:id-1"]["sticky"], True)
+
+
 class TestTheStateFixturesLoad(unittest.TestCase):
     def test_the_three_states_load_and_keep_their_marks(self) -> None:
         # The fixtures are v1 files: loading one is a cold start that keeps every

@@ -263,6 +263,12 @@ class TestLoadRulesBundle(unittest.TestCase):
             "Sin esperas por tiempo",
             "Nunca le pidas a David que corra algo a mano",
             "ssh pc",
+            "## Cierre de encargo y limpieza",
+            "ao session kill",
+            "ao session cleanup",
+            "CIERRE_ENCARGO:",
+            "REAPERTURA_ENCARGO:",
+            "No cierres tu propia sesión de coordinador",
         ):
             self.assertIn(token, orch)
 
@@ -900,6 +906,34 @@ class TestEveryRulesChangeReachesTheCoordinator(unittest.TestCase):
             self._sync(ao, rules_b, state_dir, notify_live=True)
             self._sync(ao, rules_b, state_dir, notify_live=True)
             self.assertEqual(len(ao.delivered), 2)
+
+    def test_sync_updates_closure_rules_preserving_manual_prefix_verbatim(self) -> None:
+        manual_prefix = (
+            "# Reglas manuales del proyecto\n"
+            "Conserva este prefijo manual intacto antes del bloque administrado.\n"
+        )
+        old_managed = (
+            "<!-- TIMBRE-RULES:BEGIN -->\n"
+            "# Reglas viejas\n"
+            "<!-- TIMBRE-RULES:END -->"
+        )
+        runner = FakeProjectRunner(
+            project_id="proj-caso",
+            orchestrator_rules=f"{manual_prefix}\n{old_managed}\n",
+            agent_rules="",
+        )
+        res = sync_project_rules("proj-caso", runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(res, RulesSyncResult)
+        assert isinstance(res, RulesSyncResult)
+        self.assertTrue(res.orchestrator_updated)
+        self.assertTrue(runner.orchestrator_rules.startswith(manual_prefix))
+        self.assertIn("## Cierre de encargo y limpieza", runner.orchestrator_rules)
+        self.assertIn("CIERRE_ENCARGO:", runner.orchestrator_rules)
+        self.assertNotIn("# Reglas viejas", runner.orchestrator_rules)
+        checked = check_project_rules("proj-caso", runner=runner, ao_bin="/bin/ao")
+        self.assertIsInstance(checked, RulesCheckResult)
+        assert isinstance(checked, RulesCheckResult)
+        self.assertTrue(checked.in_sync)
 
 
 if __name__ == "__main__":

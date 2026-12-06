@@ -213,5 +213,33 @@ class TestTheReplayWorldNeverAsksATurnAnything(unittest.TestCase):
         self.assertEqual(world.sessions["s"].entries[0]["role"], "assistant")
 
 
+class TestTheReplayWorldNeverDeclaresClosure(unittest.TestCase):
+    """The wire under F11: replay entries carry `summary` only, never `text` or closure markers."""
+
+    def test_the_replay_world_never_declares_closure(self) -> None:
+        for seed in range(1, 501):
+            for step in generate(seed).steps:
+                for op in step["ops"]:
+                    if op["op"] == "entry":
+                        self.assertNotIn("text", op)
+                        self.assertNotIn("CIERRE_ENCARGO:", json.dumps(op))
+
+        world = AoWorld()
+        world.projects["p"] = WorldProject(id="p")
+        world.sessions["orch"] = WorldSession(
+            id="orch",
+            project_id="p",
+            role="orchestrator",
+            activity="idle",
+            last_activity_at="2026-12-06T10:00:00Z",
+            updated_at="2026-12-06T10:00:00Z",
+        )
+        apply_op(
+            world,
+            {"op": "entry", "session": "orch", "turn": "t", "at": "2026-12-06T10:01:00Z"},
+        )
+        self.assertNotIn("text", world.sessions["orch"].entries[0])
+
+
 if __name__ == "__main__":
     unittest.main()

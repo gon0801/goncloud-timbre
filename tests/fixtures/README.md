@@ -31,6 +31,18 @@ Copias derivadas de respuestas reales de Agent Orchestrator 0.15.3:
   `reasoning` de las 11:16:21Z del turno `turn-1`: ninguna respuesta del asistente.
   Quita los turnos y las entradas posteriores, que no existían a las 11:19Z. Es el
   caso que la regla `F10_worker_dead` despierta a los 120 s del fallo.
+- `ao_0159_session_get_60_orch_closed.json`: el caso del encargo ya cerrado que
+  seguía disparando `F5_stalled_2h` cada 2 h (2026-12-06). Copia recortada y
+  redactada de `ao session get <orch> --transcript 60 --cap 400 --json` en AO
+  0.15.9. Conserva la forma real del turno de cierre del coordinador (`turn-1`,
+  10:01:47Z a 10:02:46Z) y sus cuatro entradas clave (mensaje de entrada,
+  actividad `mcp_tool`, actividad `command` y respuesta final del asistente a las
+  10:02:21Z con `truncations` `head_tail` de `--cap 400`), declarando el cierre en
+  la primera línea (`CIERRE_ENCARGO: ...`). Se empareja en las pruebas con el
+  trabajador residual de auditoría `sess-20` (último turno completado a las
+  10:01:27Z, `updated_at` previo a `declared_at`, y reporte a las 10:01:10Z) para
+  verificar las tres variantes: con cierre (0 F5 y 1 Telegram `F11_project_closed`),
+  sin cierre (F5 como antes) y actividad posterior (reapertura automática).
 
 Los campos de texto, comandos, contenido de herramientas, rutas, URLs y nombres
 de personas están redactados, pero los contenedores (`content`, `input`,
