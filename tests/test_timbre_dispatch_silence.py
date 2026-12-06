@@ -375,6 +375,102 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertEqual([a["event"] for a in rep_next.actions], ["sent"])
             self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
 
+    def test_a_failed_second_write_leaves_the_project_silenced_with_a_clean_streak(self) -> None:
+        # The state write lands first; a disk failure while lifting the silence must
+        # never re-activate the project on the stale streak it had when it was silenced.
+        import timbre.store as store_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            t_orch = _utc(2026, 11, 22, 10, 0, 0)
+            t_worker = _utc(2026, 11, 22, 10, 2, 0)
+            t_tick = _utc(2026, 11, 22, 10, 5, 0)
+            _seed_state(
+                state_dir,
+                unanswered_streak={"proj-a": 2},
+                last_alert_check={
+                    "proj-a": {
+                        "fact_key": "f1:proj-a:w-old",
+                        "sent_at": format_utc_timestamp(t_orch),
+                        "orch_id": "orch-a",
+                    }
+                },
+            )
+            silenced = SilenceStore()
+            silenced.add("proj-a", "orch_unresponsive_2_alerts", t_orch)
+            silenced.save(state_dir / "silence.json")
+
+            def sessions(worker_at: datetime) -> list[dict[str, Any]]:
+                return [
+                    _make_ao_session_json(
+                        session_id="orch-a",
+                        project_id="proj-a",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=t_orch,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-1",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=worker_at,
+                    ),
+                ]
+
+            world = FakeAoWorld(sessions=sessions(t_worker))
+            notifier = FakeNotifier()
+
+            real_write = store_mod.atomic_write_text
+            writes = {"count": 0}
+
+            def failing_second_write(path: Path, text: str) -> None:
+                writes["count"] += 1
+                if writes["count"] == 2:
+                    raise OSError("disk full")
+                return real_write(path, text)
+
+            with mock.patch.object(store_mod, "atomic_write_text", failing_second_write):
+                with self.assertRaises(OSError):
+                    main(["silence", "rm", "proj-a", "--state-dir", td])
+
+            # The failure landed after the state write: the silence is still in force
+            # and the streak is already clean.
+            self.assertTrue(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+            self.assertEqual(Ledger.load(state_dir / "state.json").attention.streak("proj-a"), 0)
+
+            # The next tick keeps the project silenced instead of escalating on the old streak.
+            r1 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t_tick,
+            )
+            self.assertEqual([a["event"] for a in r1.actions], ["suppressed_silenced"])
+            self.assertEqual(notifier.messages, [])
+            self.assertEqual(Ledger.load(state_dir / "state.json").attention.streak("proj-a"), 0)
+
+            # A healthy retry converges: the silence goes and the next fact dispatches cleanly.
+            buf = io.StringIO()
+            self.assertEqual(
+                main(["silence", "rm", "proj-a", "--state-dir", td], stdout=buf), EXIT_OK
+            )
+            self.assertFalse(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-a"))
+
+            world.sessions = sessions(t_worker + timedelta(minutes=6))
+            r2 = run_tick(
+                state_dir=state_dir,
+                machine="mac-test",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: t_worker + timedelta(minutes=9),
+            )
+            self.assertEqual([a["event"] for a in r2.actions], ["sent"])
+            self.assertEqual(notifier.messages, [])
+
     def test_exited_orch_deferred_and_recover_only_respects_idle(self) -> None:
         t_orch = _utc(2026, 11, 22, 10, 0, 0)
         t_worker = _utc(2026, 11, 22, 10, 2, 0)

@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 from timbre.ao import AO_READ_TIMEOUT_SECONDS, AoClient
 from timbre import keys as timbre_keys
-from timbre.decide import DavidAlert, Plan, View, decide, remigrated_alert
+from timbre.decide import DavidAlert, Plan, Remigrated, View, decide, remigrated_alert
 from timbre.delivery import (
     Outcome,
     deliver_remigrated,
@@ -34,7 +34,7 @@ from timbre.delivery import (
 from timbre.guard import ActionGuard, CommandRunner, Notifier, make_ssh_telegram_notifier
 from timbre.outlets import DryOutlet, Meta, Outlet, RealOutlet
 from timbre.lector import read_foto, resolve_ao_binary
-from timbre.ledger import AlertPhase, Ledger, RetryContext
+from timbre.ledger import AlertPhase, Ledger, QueuedAlert, RetryContext
 from timbre.models import (
     CliContractError,
     DaemonOffline,
@@ -87,6 +87,13 @@ class TickReport:
             "hechos_count": self.hechos_count,
             "actions": list(self.actions),
         }
+
+
+@dataclass(frozen=True, slots=True)
+class UnsilenceResult:
+    """What `silence rm` did: the transaction completed, found nothing, or met the tick."""
+
+    status: Literal["removed", "not_found", "busy"]
 
 
 @dataclass
@@ -376,7 +383,6 @@ class TickEnv:
         )
 
 
-
 def _read_marker(path: Path) -> str | None:
     if not path.is_file():
         return None
@@ -387,6 +393,81 @@ def _read_marker(path: Path) -> str | None:
     if isinstance(payload, dict) and isinstance(payload.get("fingerprint"), str):
         return payload["fingerprint"]
     return None
+
+
+def unsilence_project(
+    state_dir: Path,
+    project_id: str,
+    *,
+    machine: str | None = None,
+    now: Callable[[], datetime] | None = None,
+) -> UnsilenceResult:
+    """Lift a silence and reset its streak, writing in fail-safe order.
+
+    The state goes first: `state.json` keeps the reset streak (and the queued v1
+    warning), and only then does `silence.json` lose the silence. A failure between
+    the two writes leaves the project silenced with a clean streak, so the next tick
+    does not re-activate its alerts on a stale count; retrying `silence rm`
+    converges. The `remigrated_v1` event is emitted only after the state it
+    describes is on disk, so a failed write leaves no phantom event.
+    """
+    with OsLock(state_dir / "timbre.tick.lock") as lock:
+        if not lock.acquired:
+            return UnsilenceResult("busy")
+        silence_path = state_dir / "silence.json"
+        store = SilenceStore.load(silence_path)
+        if not store.remove(project_id):
+            return UnsilenceResult("not_found")
+        state_path = state_dir / "state.json"
+        queued_remigrated: Remigrated | None = None
+        if state_path.is_file():
+            ledger = Ledger.load(state_path)
+            ledger.attention.reset(project_id)
+            now_dt = (
+                now() if now is not None else datetime.now(timezone.utc)
+            ).astimezone(timezone.utc)
+            # A version 1 file is rewritten as version 2 here, without a tick to
+            # warn first: queue the same warning the tick would send, so the next
+            # `early()` delivers it once.
+            alert = remigrated_alert(
+                ledger, machine if machine is not None else socket.gethostname()
+            )
+            if (
+                alert is not None
+                and not ledger.marks.delivered(alert.fact_key)
+                and not ledger.alerts.queued(alert.fact_key)
+            ):
+                ledger.alerts.push(
+                    QueuedAlert(
+                        fact_key=alert.fact_key,
+                        text=alert.text,
+                        queued_at=now_dt,
+                        kind="remigrated_v1",
+                        project_id=None,
+                    )
+                )
+                queued_remigrated = alert
+            # First atomic write: the state lands before the silence is lifted.
+            ledger.save(state_path)
+            if queued_remigrated is not None:
+                # Only after the state is on disk, so no event describes a write
+                # that never happened.
+                Telemetry(
+                    lambda event: append_jsonl(state_dir / "events.jsonl", event),
+                    now=lambda: now_dt,
+                ).emit(
+                    "remigrated_v1",
+                    ts=format_utc_timestamp(now_dt),
+                    machine=queued_remigrated.machine,
+                    fingerprint=queued_remigrated.fingerprint,
+                    fact_key=queued_remigrated.fact_key,
+                    notified=False,
+                    queued=True,
+                    deduped=False,
+                )
+        # Second atomic write: only now does the silence go.
+        store.save(silence_path)
+        return UnsilenceResult("removed")
 
 
 def run_tick(

@@ -7,7 +7,6 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import socket
 import sys
 from typing import Any, NamedTuple, TextIO
 
@@ -19,9 +18,9 @@ from timbre.autostart import (
     uninstall_autostart,
 )
 from timbre.detector import detect
-from timbre.tick import TickConfig, TickEnv, TickReport, run_tick
+from timbre.tick import TickConfig, TickEnv, TickReport, run_tick, unsilence_project
 from timbre.delivery import execute
-from timbre.decide import decide, remigrated_alert
+from timbre.decide import decide
 from timbre.guard import CommandRunner, Notifier, format_cmdline, make_ssh_telegram_notifier
 from timbre.lector import read_foto
 from timbre.models import (
@@ -40,7 +39,7 @@ from timbre.rules import (
     load_rules_bundle,
     sync_project_rules,
 )
-from timbre.ledger import Baseline, Ledger, QueuedAlert
+from timbre.ledger import Baseline
 from timbre.report_text import (
     _format_detect_human,
     _format_human,
@@ -53,8 +52,6 @@ from timbre.store import (
     OsLock,
     SilenceStore,
     StateCorruptionError,
-    Telemetry,
-    append_jsonl,
     default_state_dir,
 )
 
@@ -368,7 +365,7 @@ def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
     if args.silence_cmd == "add":
         return _silence_add(args, state_dir, silence_path, lock_path, out)
     if args.silence_cmd == "rm":
-        return _silence_rm(args, state_dir, silence_path, lock_path, out)
+        return _silence_rm(args, state_dir, out)
     return 1
 
 
@@ -409,58 +406,14 @@ def _silence_add(
     return EXIT_OK
 
 
-def _silence_rm(
-    args: argparse.Namespace, state_dir: Path, silence_path: Path, lock_path: Path, out: TextIO
-) -> int:
-    with OsLock(lock_path) as lock:
-        if not lock.acquired:
-            return _emit_silence_busy(args, state_dir, out)
-        try:
-            store = SilenceStore.load(silence_path)
-            removed = store.remove(args.project_id)
-            if removed:
-                state_path = state_dir / "state.json"
-                ledger: Ledger | None = None
-                if state_path.is_file():
-                    ledger = Ledger.load(state_path)
-                    ledger.attention.reset(args.project_id)
-                    now_dt = datetime.now(timezone.utc)
-                    # A version 1 file is rewritten as version 2 here, without a
-                    # tick to warn first: queue the same warning the tick would
-                    # send, so the next `early()` delivers it once.
-                    alert = remigrated_alert(ledger, socket.gethostname())
-                    if (
-                        alert is not None
-                        and not ledger.marks.delivered(alert.fact_key)
-                        and not ledger.alerts.queued(alert.fact_key)
-                    ):
-                        ledger.alerts.push(
-                            QueuedAlert(
-                                fact_key=alert.fact_key,
-                                text=alert.text,
-                                queued_at=now_dt,
-                                kind="remigrated_v1",
-                                project_id=None,
-                            )
-                        )
-                        append_jsonl(
-                            state_dir / "events.jsonl",
-                            {
-                                "ts": format_utc_timestamp(now_dt),
-                                "event": "remigrated_v1",
-                                "machine": alert.machine,
-                                "fingerprint": alert.fingerprint,
-                                "fact_key": alert.fact_key,
-                                "notified": False,
-                                "queued": True,
-                                "deduped": False,
-                            },
-                        )
-                store.save(silence_path)
-                if ledger is not None:
-                    ledger.save(state_path)
-        except StateCorruptionError as exc:
-            return _emit_state_error(exc, as_json=args.as_json, out=out)
+def _silence_rm(args: argparse.Namespace, state_dir: Path, out: TextIO) -> int:
+    try:
+        result = unsilence_project(state_dir, args.project_id)
+    except StateCorruptionError as exc:
+        return _emit_state_error(exc, as_json=args.as_json, out=out)
+    if result.status == "busy":
+        return _emit_silence_busy(args, state_dir, out)
+    removed = result.status == "removed"
     if args.as_json:
         _write_json(
             out,
