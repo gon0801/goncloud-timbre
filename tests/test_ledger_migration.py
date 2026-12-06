@@ -15,6 +15,7 @@ import io
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from timbre import keys
 from timbre.cli import main
@@ -200,6 +201,39 @@ class TestTheV1StateOnDisk(unittest.TestCase):
             self.assertEqual(second.status, "ok")
             self.assertEqual(len(world.telegrams), 1)
             self.assertEqual(world.sends, [])
+
+    def test_a_failed_ledger_write_on_a_v1_state_leaves_no_phantom_event(self) -> None:
+        # The state is written before the silence and before the telemetry event: a
+        # failed ledger write must leave the silence in force and no `remigrated_v1`
+        # line describing a write that never happened.
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            atomic_write_json(state_dir / "state.json", {"version": 1})
+            silence = SilenceStore()
+            silence.add("proj-1", "manual", T0 - timedelta(minutes=1))
+            silence.save(state_dir / "silence.json")
+
+            with mock.patch.object(Ledger, "save", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    main(["silence", "rm", "proj-1", "--state-dir", str(state_dir)])
+
+            self.assertTrue(SilenceStore.load(state_dir / "silence.json").is_silenced("proj-1"))
+            events_path = state_dir / "events.jsonl"
+            events = (
+                []
+                if not events_path.exists()
+                else [
+                    json.loads(line)
+                    for line in events_path.read_text(encoding="utf-8").splitlines()
+                ]
+            )
+            self.assertEqual(
+                [event for event in events if event.get("event") == "remigrated_v1"], []
+            )
+            # The v1 file is untouched: the retry can still warn once.
+            self.assertEqual(
+                json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["version"], 1
+            )
 
     def test_a_sticky_mark_survives_a_clock_jump_and_never_rewrites_the_v1_map(self) -> None:
         old = T0 - timedelta(days=8)
