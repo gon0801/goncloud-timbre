@@ -23,7 +23,15 @@ from typing import Any, Literal
 
 from timbre.ao import AO_READ_TIMEOUT_SECONDS, AoClient
 from timbre import keys as timbre_keys
-from timbre.decide import DavidAlert, Plan, Remigrated, View, decide, remigrated_alert
+from timbre.decide import (
+    DavidAlert,
+    Plan,
+    ProviderLookup,
+    Remigrated,
+    View,
+    decide,
+    remigrated_alert,
+)
 from timbre.delivery import (
     Outcome,
     deliver_remigrated,
@@ -41,6 +49,7 @@ from timbre.models import (
     DetectorConfig,
     Foto,
     FotoOk,
+    ReadOutcome,
     format_utc_timestamp,
 )
 from timbre.quota import after_probes
@@ -255,7 +264,7 @@ class TickEnv:
         if alert is not None:
             deliver_remigrated(alert, self.ledger, self.outlet, self.tel, self.now_dt)
 
-    def read(self) -> Foto | DaemonOffline | CliContractError:
+    def read(self) -> ReadOutcome:
         """Read the current Foto; a rehearsal never writes the repo cache."""
         return read_foto(
             machine=self.machine,
@@ -288,6 +297,53 @@ class TickEnv:
                 silence_path=self.silence_path,
             )
         return self.outlet
+
+    def run(
+        self,
+        *,
+        read: Callable[[], ReadOutcome] | None = None,
+        default_provider: ProviderLookup | None = None,
+    ) -> TickReport:
+        """Run the full tick sequence once; callers may inject a pre-loaded Foto and lookup.
+
+        `run_tick` and `cli._emit_plan` share this sequence, so the tick and its
+        `detect --state-dir` rehearsal cannot drift: lock, state, early phase, read,
+        outlet, prune, decide, execute, finish and report happen here and nowhere else.
+        A stored Foto is passed as a `read` that returns it without touching AO, and
+        its provider lookup is injected too.
+        """
+        with self.lock() as held:
+            if not held:
+                return self.report("busy")
+            if self.load() is None:
+                return self.report("state_error")
+            self.early()
+            outcome_read = self.read() if read is None else read()
+            if not isinstance(outcome_read, FotoOk):
+                return self.report_stop(outcome_read)
+            self.captured_at = outcome_read.foto.captured_at
+            self.foto = outcome_read.foto
+            self.outlet_for()
+            self.ledger.prune(outcome_read.foto.captured_at)
+            plan = decide(
+                outcome_read.foto,
+                self.ledger,
+                self.silence,
+                self.config,
+                default_provider=(
+                    self.ao.default_provider
+                    if default_provider is None
+                    else default_provider
+                ),
+            )
+            outcome = execute(plan, self.ledger, self.outlet, self.tel, self.config)
+            self.finish(plan, outcome)
+            return self.report(
+                "ok",
+                ao_version=outcome_read.foto.ao_version,
+                hechos_count=plan.hechos_count,
+                machine=outcome_read.foto.machine,
+            )
 
     def report_stop(self, outcome: DaemonOffline | CliContractError) -> TickReport:
         """A read that stopped the tick: silent when AO is down, one Telegram per template."""
@@ -492,34 +548,7 @@ def run_tick(
         config=config,
         now=now,
     )
-    with env.lock() as held:
-        if not held:
-            return env.report("busy")
-        if env.load() is None:
-            return env.report("state_error")
-        env.early()
-        read = env.read()
-        if not isinstance(read, FotoOk):
-            return env.report_stop(read)
-        env.captured_at = read.foto.captured_at
-        env.foto = read.foto
-        env.outlet_for()
-        env.ledger.prune(read.foto.captured_at)
-        plan = decide(
-            read.foto,
-            env.ledger,
-            env.silence,
-            config,
-            default_provider=env.ao.default_provider,
-        )
-        outcome = execute(plan, env.ledger, env.outlet, env.tel, config)
-        env.finish(plan, outcome)
-        return env.report(
-            "ok",
-            ao_version=read.foto.ao_version,
-            hechos_count=plan.hechos_count,
-            machine=read.foto.machine,
-        )
+    return env.run()
 
 
 __all__ = ["TickConfig", "TickEnv", "TickReport", "run_tick"]

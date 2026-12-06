@@ -280,6 +280,34 @@ def module_functions(path: Path) -> dict[str, int]:
 RUN_TICK_MAX_LINES = 120
 
 
+TICK_OWNERS = frozenset({"decide", "execute"})
+TICK_MODULES = frozenset({"timbre.decide", "timbre.delivery"})
+
+
+def direct_tick_owners(root: Path = PACKAGE) -> list[str]:
+    """Every import or call of `decide`/`execute` in cli.py, as `file:line:name`.
+
+    `cli.py` only builds a `TickEnv` and calls `TickEnv.run`; the tick sequence
+    (early, Foto, outlet, prune, decide, execute, report) lives there once.
+    """
+    path = root / "cli.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in TICK_MODULES:
+            for alias in node.names:
+                if alias.name in TICK_OWNERS:
+                    found.append(f"timbre/cli.py:{node.lineno}:{alias.name}")
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in TICK_OWNERS
+        ):
+            found.append(f"timbre/cli.py:{node.lineno}:{node.func.id}")
+    return sorted(found, key=lambda item: int(item.split(":")[1]))
+
+
+
 def run_tick_problems(root: Path = PACKAGE) -> list[str]:
     """Everything wrong with where `run_tick` lives and how long it is.
 
@@ -334,6 +362,57 @@ class TestRunTickFitsOnAScreen(unittest.TestCase):
             (pkg / "dispatch.py").unlink()
             (pkg / "tick.py").write_text("def run_tick():\n    return None\n", encoding="utf-8")
             self.assertEqual(run_tick_problems(pkg), [])
+
+
+class TestOnlyTickEnvRunsATick(unittest.TestCase):
+    """The tick sequence has one home: `TickEnv.run` (plan §2 PR6)."""
+
+    def test_the_cli_never_decides_or_executes_on_its_own(self) -> None:
+        self.assertEqual(
+            direct_tick_owners(),
+            [],
+            "cli.py builds TickEnv and calls TickEnv.run; the sequence lives there",
+        )
+
+    def test_run_tick_delegates_to_the_shared_operation(self) -> None:
+        path = PACKAGE / "tick.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        runs = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "run_tick"
+        ]
+        self.assertEqual(len(runs), 1)
+        called = {
+            node.func.attr
+            for node in ast.walk(runs[0])
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        }
+        self.assertIn("run", called, "run_tick must return env.run()")
+
+    def test_the_lint_catches_a_direct_decide_or_execute(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "cli.py").write_text(
+                "from timbre.decide import decide\n"
+                "from timbre.delivery import execute\n"
+                "def go(plan):\n"
+                "    plan = decide(None, None, None, None)\n"
+                "    return execute(plan)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                direct_tick_owners(pkg),
+                [
+                    "timbre/cli.py:1:decide",
+                    "timbre/cli.py:2:execute",
+                    "timbre/cli.py:4:decide",
+                    "timbre/cli.py:5:execute",
+                ],
+            )
 
 
 DRY_RUN_ATTR = "dry_run"

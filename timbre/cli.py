@@ -19,8 +19,6 @@ from timbre.autostart import (
 )
 from timbre.detector import detect
 from timbre.tick import TickConfig, TickEnv, TickReport, run_tick, unsilence_project
-from timbre.delivery import execute
-from timbre.decide import decide
 from timbre.guard import CommandRunner, Notifier, format_cmdline, make_ssh_telegram_notifier
 from timbre.lector import read_foto
 from timbre.models import (
@@ -243,43 +241,27 @@ def _emit_plan(
         ),
         now=None,
     )
-    if env.load() is None:
-        return _emit_state_error(env.error, as_json=args.as_json, out=out)
     if args.foto is not None:
         try:
             foto = _load_foto_file(args.foto)
         except (OSError, json.JSONDecodeError, ValueError) as exc:
+            # The stored state keeps its place: a corrupt `state.json` (exit 5) is
+            # reported before a broken `--foto` (exit 1), as it always was.
+            if env.load() is None:
+                return _emit_state_error(env.error, as_json=args.as_json, out=out)
             _write_json(out, {"status": "input_error", "path": args.foto, "detail": str(exc)})
             return 1
         # The saved snapshot carries the machine the alert would name.
         env.machine = foto.machine
-        env.early()
-        read: FotoOk | DaemonOffline | CliContractError = FotoOk(foto)
+        report = env.run(
+            read=lambda: FotoOk(foto),
+            # A stored Foto must not depend on today's AO configuration.
+            default_provider=lambda _pid, _role: None,
+        )
     else:
-        env.early()
-        # `TickEnv.read` is the rehearsal's read: no repository cache is written.
-        read = env.read()
-    if not isinstance(read, FotoOk):
-        return _emit_plan_report(args, env.report_stop(read), out)
-    env.foto = read.foto
-    env.captured_at = read.foto.captured_at
-    env.outlet_for()
-    env.ledger.prune(read.foto.captured_at)
-    plan = decide(
-        read.foto,
-        env.ledger,
-        env.silence,
-        env.config,
-        # A stored Foto must not depend on today's AO configuration.
-        default_provider=(lambda _pid, _role: None) if args.foto is not None else env.ao.default_provider,
-    )
-    execute(plan, env.ledger, env.outlet, env.tel, env.config)
-    report = env.report(
-        "ok",
-        ao_version=read.foto.ao_version,
-        hechos_count=plan.hechos_count,
-        machine=read.foto.machine,
-    )
+        report = env.run()
+    if report.status == "state_error" and env.error is not None:
+        return _emit_state_error(env.error, as_json=args.as_json, out=out)
     return _emit_plan_report(args, report, out)
 
 
