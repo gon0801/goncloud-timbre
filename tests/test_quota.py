@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
 from datetime import datetime, timezone
 import unittest
 
 from timbre import keys as timbre_keys
+from timbre import quota as quota_module
 from timbre.models import Foto, SessionSnapshot, TurnSnapshot
 from timbre.quota import (
     NO_HOUR_LABEL,
@@ -407,7 +409,7 @@ class TestStep(unittest.TestCase):
         assert original is not None
         self.assertIs(original.kind, ProviderStopKind.UNKNOWN)
         self.assertFalse(original.notice_pending)
-        self.assertEqual(original.seen_turn_ids, ["turn-q"])
+        self.assertEqual(original.seen_turn_ids, ("turn-q",))
         self.assertIsNone(original.default_provider)
 
     def test_a_new_wait_reports_an_entry_and_an_existing_one_an_update(self) -> None:
@@ -576,7 +578,7 @@ class TestStep(unittest.TestCase):
         untouched = result.book.get(STEP_PID)
         assert untouched is not None
         self.assertIs(untouched.kind, ProviderStopKind.UNKNOWN)
-        self.assertEqual(untouched.seen_turn_ids, ["turn-q"])
+        self.assertEqual(untouched.seen_turn_ids, ("turn-q",))
         self.assertEqual(result.blocked, frozenset())
         self.assertEqual(result.events, ())
         self.assertEqual(result.notices, ())
@@ -723,7 +725,7 @@ class TestTheQuotaWaitRoundTrip(unittest.TestCase):
         wait = QuotaWait.from_dict(payload)
 
         self.assertEqual(wait.kind, ProviderStopKind.QUOTA_WITH_TIME)
-        self.assertEqual(wait.seen_turn_ids, ["turn-1"])
+        self.assertEqual(wait.seen_turn_ids, ("turn-1",))
         self.assertFalse(wait.notice_pending)
 
     def test_a_legacy_wait_without_an_hour_reads_as_unknown(self) -> None:
@@ -759,6 +761,85 @@ class TestTheQuotaWaitRoundTrip(unittest.TestCase):
 
         self.assertIsNotNone(wait)
         self.assertIsNone(wait.resume_source)
+
+
+class TestTheQuotaWaitIsImmutable(unittest.TestCase):
+    def test_a_wait_read_from_state_is_frozen_and_keeps_a_tuple(self) -> None:
+        wait = QuotaWait.from_dict(
+            {
+                "since": "2026-11-24T10:00:00Z",
+                "source_session_id": "sess-1",
+                "source_turn_id": "turn-1",
+                "next_check": "2026-11-24T10:15:00Z",
+                "seen_turn_ids": ["turn-1", "turn-2"],
+            }
+        )
+        assert wait is not None
+        self.assertIsInstance(wait.seen_turn_ids, tuple)
+        self.assertEqual(wait.seen_turn_ids, ("turn-1", "turn-2"))
+        with self.assertRaises(FrozenInstanceError):
+            wait.kind = ProviderStopKind.BALANCE  # type: ignore[misc]
+        with self.assertRaises(FrozenInstanceError):
+            wait.seen_turn_ids = ()  # type: ignore[misc]
+
+    def test_a_wait_built_from_a_list_keeps_a_tuple_and_the_saved_shape(self) -> None:
+        wait = _wait(seen_turn_ids=["turn-q", "turn-r"])
+        self.assertIsInstance(wait.seen_turn_ids, tuple)
+        self.assertEqual(wait.seen_turn_ids, ("turn-q", "turn-r"))
+        # The persisted shape stays the list production already stores on disk.
+        self.assertEqual(wait.to_dict()["seen_turn_ids"], ["turn-q", "turn-r"])
+
+
+class TestTheMachineNeverMutatesItsInput(unittest.TestCase):
+    def test_step_after_probes_and_ack_notice_leave_the_received_book_alone(self) -> None:
+        now = _utc("2026-11-24T10:05:00Z")
+        failed = _turn(
+            "turn-new", "failed", "2026-11-24T10:04:00Z", "2026-11-24T10:04:30Z", QUOTA_2411
+        )
+        book = QuotaBook(
+            {STEP_PID: _wait(next_check=_utc("2026-11-24T10:00:00Z"), notice_pending=True)}
+        )
+        received = book.get(STEP_PID)
+        assert received is not None
+
+        stepped = _step(book, _foto(now, _session(failed=(failed,))), now=now)
+
+        # The map is a shallow copy and the waits are frozen: the book that went in
+        # comes back exactly as it was, and the new one is a different value.
+        self.assertIs(book.get(STEP_PID), received)
+        self.assertEqual(received.kind, ProviderStopKind.UNKNOWN)
+        self.assertEqual(received.seen_turn_ids, ("turn-q",))
+        self.assertEqual(received.next_check, _utc("2026-11-24T10:00:00Z"))
+        returned = stepped.book.get(STEP_PID)
+        assert returned is not None
+        self.assertIsNot(returned, received)
+        self.assertIsInstance(returned.seen_turn_ids, tuple)
+        self.assertEqual(returned.seen_turn_ids, ("turn-q", "turn-new"))
+        self.assertEqual(returned.resume_at, _utc("2026-11-24T11:06:11Z"))
+        with self.assertRaises(AttributeError):
+            returned.seen_turn_ids.append("turn-elsewhere")  # type: ignore[attr-defined]
+
+        probed, _ = after_probes(
+            book, delivered=lambda key: True, projects=frozenset({STEP_PID}), now=now
+        )
+        self.assertIs(book.get(STEP_PID), received)
+        self.assertEqual(received.probe_seq, 0)
+        probed_wait = probed.get(STEP_PID)
+        assert probed_wait is not None
+        self.assertEqual(probed_wait.probe_seq, 1)
+
+        acked = ack_notice(book, STEP_PID)
+        self.assertIs(book.get(STEP_PID), received)
+        self.assertTrue(received.notice_pending)
+        acked_wait = acked.get(STEP_PID)
+        assert acked_wait is not None
+        self.assertFalse(acked_wait.notice_pending)
+
+    def test_the_hand_copy_helper_is_gone(self) -> None:
+        self.assertFalse(
+            hasattr(quota_module, "_copy_wait"),
+            "the shallow map copy plus frozen waits replaced the hand copy",
+        )
 
 
 if __name__ == "__main__":

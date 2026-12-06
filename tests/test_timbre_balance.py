@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta, timezone
 import io
 import json
@@ -38,7 +39,7 @@ from timbre.guard import (
 from timbre.models import Hecho, SessionSnapshot, format_utc_timestamp, parse_utc_timestamp
 from timbre.ledger import Ledger, QueuedAlert, WakeCheck
 from timbre.tick import TickConfig, TickReport, run_tick
-from timbre.quota import QuotaWait
+from timbre.quota import ProviderStopKind, QuotaWait
 from timbre.store import (
     OsLock,
     SilenceStore,
@@ -272,6 +273,62 @@ class TestBalanceIsNotQuota(unittest.TestCase):
             wait = Ledger.load(state_dir / "state.json").quota.get("concentrador")
             self.assertIsNone(wait.provider)
             self.assertEqual(wait.default_provider, "DeepSeek")
+
+    def test_run_tick_saves_a_balance_wait_that_reads_back_frozen_with_tuple_turns(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            failed_at = _utc(2026, 11, 24, 19, 30, 5)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-bal", "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-bal",
+                        project_id="proj-bal",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=_utc(2026, 11, 24, 19, 20, 0),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-bal",
+                        project_id="proj-bal",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=failed_at,
+                    ),
+                ],
+                turns_by_session={
+                    "w-bal": [
+                        _turn(
+                            "turn-bal-frozen",
+                            "failed",
+                            _utc(2026, 11, 24, 19, 30, 0),
+                            failed_at,
+                            BALANCE_ERROR_1745,
+                        )
+                    ]
+                },
+            )
+            notifier = FakeNotifier()
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 19, 31, 1),
+            )
+            self.assertEqual(len(notifier.messages), 1, notifier.messages)
+            self.assertIn("Recarga saldo", notifier.messages[0])
+
+            saved = Ledger.load(state_dir / "state.json").quota.get("proj-bal")
+            assert saved is not None
+            self.assertIs(saved.kind, ProviderStopKind.BALANCE)
+            self.assertIsInstance(saved.seen_turn_ids, tuple)
+            self.assertEqual(saved.seen_turn_ids, ("turn-bal-frozen",))
+            with self.assertRaises(FrozenInstanceError):
+                saved.next_check = _utc(2026, 11, 24, 20, 0, 0)  # type: ignore[misc]
 
     def test_an_unreadable_project_model_leaves_the_notice_without_a_guess(self) -> None:
         with tempfile.TemporaryDirectory() as td:

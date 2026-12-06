@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta, timezone
 import io
 import json
@@ -38,7 +39,7 @@ from timbre.guard import (
 from timbre.models import Hecho, SessionSnapshot, format_utc_timestamp, parse_utc_timestamp
 from timbre.ledger import Ledger, QueuedAlert, WakeCheck
 from timbre.tick import TickConfig, TickReport, run_tick
-from timbre.quota import QuotaWait
+from timbre.quota import ProviderStopKind, QuotaWait
 from timbre.store import (
     OsLock,
     SilenceStore,
@@ -438,7 +439,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             )
             saved = Ledger.load(state_dir / "state.json")
             self.assertEqual(len(saved.alerts), 0)
-            self.assertEqual(saved.quota.get("proj-q").seen_turn_ids, ["turn-new"])
+            self.assertEqual(saved.quota.get("proj-q").seen_turn_ids, ("turn-new",))
 
     def test_only_project_filter_does_not_touch_other_projects(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -757,6 +758,68 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             )
             # A new hour updates the wait; the incident still sends one Telegram.
             self.assertEqual(len(notifier.messages), 1)
+
+
+class TestTheWaitASavedTickReadsBack(unittest.TestCase):
+    def test_run_tick_saves_a_wait_that_reads_back_frozen_with_tuple_turns(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            failed_at = _utc(2026, 11, 23, 10, 18, 17)
+            world = FakeAoWorld(
+                projects=[{"id": "proj-q", "repo": None}],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="orch-q",
+                        project_id="proj-q",
+                        role="orchestrator",
+                        activity="idle",
+                        last_activity_at=_utc(2026, 11, 23, 10, 15, 0),
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-q",
+                        project_id="proj-q",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=failed_at,
+                    ),
+                ],
+                turns_by_session={
+                    "w-q": [
+                        _turn(
+                            "turn-frozen",
+                            "failed",
+                            _utc(2026, 11, 23, 10, 14, 0),
+                            failed_at,
+                            QUOTA_ERROR_2311,
+                        )
+                    ]
+                },
+            )
+            notifier = FakeNotifier()
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 23, 10, 19, 1),
+            )
+            self.assertEqual(len(notifier.messages), 1)
+            self.assertIn("Se acabó la cuota", notifier.messages[0])
+
+            saved = Ledger.load(state_dir / "state.json").quota.get("proj-q")
+            assert saved is not None
+            self.assertIsInstance(saved.seen_turn_ids, tuple)
+            self.assertEqual(saved.seen_turn_ids, ("turn-frozen",))
+            self.assertIs(saved.kind, ProviderStopKind.QUOTA_WITH_TIME)
+            with self.assertRaises(FrozenInstanceError):
+                saved.notice_pending = True  # type: ignore[misc]
+
+            # The file keeps the historical list shape.
+            payload = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                payload["quota_wait"]["proj-q"]["seen_turn_ids"], ["turn-frozen"]
+            )
 
 
 if __name__ == "__main__":
