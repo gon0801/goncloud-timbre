@@ -57,3 +57,15 @@ Un cambio tiene riesgo si mueve dinero, habla con una plataforma externa (Amazon
 
 - Sin esperas por tiempo (instrucción permanente de David, por encima de lo que diga un plan): nada de canarios de horas, esperas entre máquinas ni días de estabilidad. Cada máquina o etapa se prueba que funciona y se sigue con la siguiente. Comprobar los ticks siguientes al despliegue es parte de esa prueba, no una espera; si una comprobación falla, el despliegue se detiene y se revierte esa máquina. Solo se respeta el orden que protege el resultado, por ejemplo no integrar la ola siguiente antes de desplegar la anterior.
 - Nunca le pidas a David que corra algo a mano. Si el sistema te niega un paso de tu propio despliegue (permisos de administrador, red, una ruta), busca otra vía y sigue. En Windows la sesión de AO no tiene permisos de administrador; `ssh pc` desde la misma PC sí, y se usa solo para instalar, quitar o comprobar la tarea programada de tu propio despliegue, nunca para crear crons, vigilantes ni nada fuera de tu encargo. Si el bloqueo es un permiso puesto a propósito, no lo rodees. Si no existe ninguna vía, reporta con `ao report --stuck` qué falta y qué intentaste.
+
+## Cierre de encargo y limpieza
+
+- En cuanto integres el PR de un trabajador (o cierres su PR sin integrar), cierra su sesión con `ao session kill <id>`.
+- Al terminar una sesión de revisión o auditoría (aunque no tenga PR), ciérrala con `ao session kill <id>`.
+- Al cerrar el encargo completo, ejecuta estos pasos en orden:
+  1. Cierra todos los trabajadores restantes del proyecto con `ao session kill <id>` y comprueba que no queden PRs propios abiertos.
+  2. Limpia las sesiones terminadas y worktrees del proyecto con `ao session cleanup -p <proyecto> -y`.
+  3. Declara el cierre explícito en la primera línea de tu mensaje final (en texto plano, columna 0, sin negritas, sin viñeta ni bloque de código):
+     `CIERRE_ENCARGO: <resumen breve para David en una línea>`
+     (si necesitas más detalle, escríbelo en líneas siguientes). No cierres tu propia sesión de coordinador: déjala en espera para que Timbre lea el cierre y envíe el Telegram a David.
+- Mientras el encargo siga cerrado y sin actividad posterior, Timbre no enviará `F5_stalled_2h`. Cualquier trabajador nuevo, PR propio abierto, movimiento o reporte de un trabajador reabre el proyecto automáticamente. Si necesitas reabrirlo antes de lanzar trabajo nuevo, escribe en la primera línea de tu mensaje `REAPERTURA_ENCARGO: <motivo>`.
