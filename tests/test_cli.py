@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, main
+from timbre.ao import AoClient
 from timbre.ledger import Ledger, Mark
 from timbre.lector import read_foto
 from timbre.quota import ProviderStopKind, QuotaWait
@@ -610,6 +611,91 @@ class TestDetectReproducesAnEscalation(_CliCase):
             "a rehearsal escalates each notice it would have sent, as the tick always did",
         )
         self.assertEqual(self.events(both["detect"], "dry_run_ao_send"), [])
+
+
+class TestBothCommandsRunTheSameTick(_CliCase):
+    """`tick --dry-run` and `detect --state-dir` run one shared `TickEnv.run`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.world.projects["proj-a"] = WorldProject(id="proj-a")
+        self.world.sessions["orch-a"] = WorldSession(
+            id="orch-a",
+            project_id="proj-a",
+            role="orchestrator",
+            activity="idle",
+            last_activity_at=_stamp(_utc(10, 40)),
+            updated_at=_stamp(_utc(10, 40)),
+        )
+        self.world.sessions["w-a"] = WorldSession(
+            id="w-a",
+            project_id="proj-a",
+            role="worker",
+            activity="idle",
+            last_activity_at=_stamp(_utc(10, 20)),
+            updated_at=_stamp(_utc(10, 41)),
+        )
+
+    def test_both_commands_run_tick_env_run_once(self) -> None:
+        seen: list[bool] = []
+        real_run = TickEnv.run
+
+        def counting_run(env: TickEnv, **kwargs: object) -> object:
+            seen.append(env.config.dry_run)
+            return real_run(env, **kwargs)
+
+        before = sorted(path.name for path in self.state_dir.iterdir())
+        with mock.patch.object(TickEnv, "run", counting_run):
+            dry = self.dry_tick()
+            detected = self.detect()
+        after = sorted(path.name for path in self.state_dir.iterdir())
+
+        self.assertEqual(seen, [True, True], "each command runs the shared operation once")
+        self.assertEqual(before, after, "both are rehearsals: neither writes a file")
+        self.assertEqual(detected["status"], dry["status"])
+        self.assertEqual(detected["hechos_count"], dry["hechos_count"])
+        self.assertEqual(detected["actions"], dry["actions"])
+
+    def test_a_corrupt_state_stops_both_the_same_way(self) -> None:
+        corrupt = self.state_dir / "state.json"
+        corrupt.write_text("{truncated", encoding="utf-8")
+
+        dry = self._cli(
+            ["tick", "--dry-run", "--state-dir", str(self.state_dir), "--json"], code=5
+        )
+        detected = self._cli(
+            ["detect", "--state-dir", str(self.state_dir), "--json"], code=5
+        )
+        self.assertEqual(dry["status"], "state_error")
+        self.assertEqual(detected["status"], "state_error")
+        self.assertEqual(detected["path"], str(corrupt))
+        self.assertEqual(corrupt.read_text(encoding="utf-8"), "{truncated")
+
+    def test_a_stored_foto_remigrates_with_its_own_machine_and_never_reads_ao(self) -> None:
+        (self.state_dir / "state.json").write_text(
+            json.dumps({"version": 1}), encoding="utf-8"
+        )
+        foto_path = self.state_dir / "foto.json"
+        read = read_foto(
+            machine="gon-pc", runner=self.world, ao_bin="ao", gh_bin="gh", now=lambda: _utc(10, 50)
+        )
+        foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
+        self.world.calls.clear()
+
+        with mock.patch.object(
+            AoClient,
+            "default_provider",
+            side_effect=AssertionError("a stored Foto must not look up the provider"),
+        ):
+            detected = self._cli(
+                ["detect", "--foto", str(foto_path), "--state-dir", str(self.state_dir), "--json"]
+            )
+
+        self.assertEqual(self.world.calls, [], "the preview of a stored Foto reads no AO")
+        remigrated = self.events(detected, "remigrated_v1")
+        self.assertEqual(len(remigrated), 1)
+        self.assertEqual(remigrated[0]["machine"], "gon-pc")
+        self.assertFalse((self.state_dir / "repo_cache.json").exists())
 
 
 if __name__ == "__main__":
