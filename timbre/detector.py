@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any
 
 from timbre import keys
@@ -17,7 +18,6 @@ from timbre.models import (
     FactKind,
     FactTarget,
     Foto,
-    GapScope,
     Hecho,
     PendingReport,
     PrSnapshot,
@@ -218,6 +218,7 @@ class _Project:
     open_prs: Mapping[int, PrSnapshot]
     has_pending_work: bool
     captured_at: datetime
+    reports_by_session: Mapping[str, tuple[PendingReport, ...]]
 
 
 @dataclass(slots=True)
@@ -228,6 +229,7 @@ class _Tick:
     baseline: Baseline
     config: DetectorConfig
     f1_baselines: Mapping[str, datetime]
+    pr_unreadable: frozenset[str]
     held: set[tuple[str, int]] = field(default_factory=set)
     closures: dict[str, ClosureSignal] = field(default_factory=dict)
 
@@ -264,11 +266,20 @@ def _fact(
     )
 
 
+def _reports_by_project(foto: Foto) -> dict[str, dict[str, list[PendingReport]]]:
+    """Every pending report once, indexed by project and session for the whole tick."""
+    index: dict[str, dict[str, list[PendingReport]]] = {}
+    for report in foto.pending_reports:
+        index.setdefault(report.project_id, {}).setdefault(report.session_id, []).append(report)
+    return index
+
+
 def _projects(foto: Foto, projects: frozenset[str] | None = None) -> list[_Project]:
     """Every project with a coordinator, sorted by id, with what its rules share."""
     project_ids = sorted(
         {project.id for project in foto.projects} | {session.project_id for session in foto.sessions}
     )
+    reports = _reports_by_project(foto)
     found: list[_Project] = []
     for pid in project_ids:
         if projects is not None and pid not in projects:
@@ -281,6 +292,9 @@ def _projects(foto: Foto, projects: frozenset[str] | None = None) -> list[_Proje
         orch = max(live_orchs or all_orchs, key=lambda s: (s.updated_at, s.id))
         owned = _owned_prs(sessions, foto.reviews, pid)
         open_prs = _open_prs(foto.open_prs, pid)
+        by_session = MappingProxyType(
+            {session_id: tuple(items) for session_id, items in reports.get(pid, {}).items()}
+        )
         found.append(
             _Project(
                 id=pid,
@@ -290,6 +304,7 @@ def _projects(foto: Foto, projects: frozenset[str] | None = None) -> list[_Proje
                 open_prs=open_prs,
                 has_pending_work=_has_pending_work(sessions, open_prs, owned),
                 captured_at=foto.captured_at,
+                reports_by_session=by_session,
             )
         )
     return found
@@ -422,10 +437,7 @@ def _f8(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
     the coordinator to the same transcript, so the dispatcher drops this one; it only
     does so while that notice is still unsent.
     """
-    reports_by_session: dict[str, list[PendingReport]] = {}
-    for report in t.foto.pending_reports:
-        if report.project_id == p.id:
-            reports_by_session.setdefault(report.session_id, []).append(report)
+    reports_by_session = p.reports_by_session
     seen_at = _coordinator_seen_at(p.orch)
     emitted: list[Hecho] = []
     for session in p.sessions:
@@ -516,10 +528,7 @@ def _f10(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
     One fact per turn, whatever the coordinator did afterwards. It marks the worker so
     F1 stays quiet, and never absorbs the worker's F8 (`covers_reports` is False).
     """
-    reports_by_session: dict[str, list[PendingReport]] = {}
-    for report in t.foto.pending_reports:
-        if report.project_id == p.id:
-            reports_by_session.setdefault(report.session_id, []).append(report)
+    reports_by_session = p.reports_by_session
     emitted: list[Hecho] = []
     for session in p.sessions:
         dead = _dead_turn(
@@ -665,21 +674,6 @@ def _f5(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
     ]
 
 
-def _prs_unreadable(foto: Foto, project_id: str) -> bool:
-    """True when this tick could not read the project's open PRs."""
-    if any(gap.scope is GapScope.PRS and project_id in gap.project_ids for gap in foto.gaps):
-        return True
-    failed_repos = {repo.lower() for repo in foto.failed_gh_repos}
-    if not failed_repos:
-        return False
-    return any(
-        project.id == project_id
-        and project.github_repo
-        and project.github_repo.lower() in failed_repos
-        for project in foto.projects
-    )
-
-
 def _worker_moved_after(
     session: SessionSnapshot,
     declared_at: datetime,
@@ -711,7 +705,7 @@ def _project_closure(p: _Project, t: _Tick) -> ClosureSignal | None:
     declared_at = closure.declared_at
     if declared_at > p.captured_at:
         return None
-    if t.foto.reports_error is not None or _prs_unreadable(t.foto, p.id):
+    if t.foto.reports_error is not None or p.id in t.pr_unreadable:
         return None
     if any(num in p.owned_prs for num in p.open_prs):
         return None
@@ -721,13 +715,15 @@ def _project_closure(p: _Project, t: _Tick) -> ClosureSignal | None:
             continue
         if _worker_moved_after(session, declared_at, known):
             return None
-    worker_ids = {session.id for session in p.sessions if session.role == "worker"}
     seen_at = _coordinator_seen_at(p.orch)
-    for report in t.foto.pending_reports:
-        if report.project_id != p.id or report.session_id not in worker_ids:
+    for session in p.sessions:
+        if session.role != "worker":
             continue
-        if report.created_at > declared_at or _unseen_reports((report,), seen_at, p.captured_at):
-            return None
+        for report in p.reports_by_session.get(session.id, ()):
+            if report.created_at > declared_at or _unseen_reports(
+                (report,), seen_at, p.captured_at
+            ):
+                return None
     return closure
 
 
@@ -814,6 +810,7 @@ def detect(
         baseline=active,
         config=config,
         f1_baselines=f1_anchors or {},
+        pr_unreadable=foto.pr_unreadable_projects(),
     )
     project_index = {project.id: project for project in _projects(foto, projects)}
     emitted: list[Hecho] = []

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import unittest
@@ -12,12 +13,14 @@ from unittest import mock
 
 from timbre import TickConfig, run_tick
 from timbre.ledger import Baseline, CutMemo
+from timbre.models import GapScope, ProjectInfo, PrSnapshot, ReadGap
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from support.ao_world import AoWorld, WorldPr, WorldProject, WorldSession  # noqa: E402
+from support.detector_fixtures import _make_foto  # noqa: E402
 
 T0 = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
 REPO = "git@github.com:owner/repo-1.git"
@@ -244,6 +247,87 @@ class TestTheBaselineRoundTrip(unittest.TestCase):
         self.assertEqual(baseline.sessions, frozenset())
         self.assertEqual(baseline.pr_ci, {("proj-1", 10): "pending"})
         self.assertEqual(set(baseline.cuts), {"f7:proj-1:w-1"})
+
+
+def _ci_foto(
+    *,
+    ci: str = "passing",
+    repo: str | None = "owner/repo-1",
+    failed: tuple[str, ...] = (),
+    gap_project: str | None = None,
+):
+    """A Foto with one open PR and, optionally, an unreadable-PR signal for proj-1."""
+    pr = PrSnapshot("proj-1", 10, "OPEN", "sha10", ci, T0)  # type: ignore[arg-type]
+    foto = _make_foto(
+        T0,
+        projects=(ProjectInfo(id="proj-1", github_repo=repo),),
+        open_prs=(pr,),
+    )
+    gaps = (
+        (
+            ReadGap(
+                scope=GapScope.PRS,
+                command="gh pr list",
+                fault="transient",
+                detail="timeout",
+                project_ids=(gap_project,),
+            ),
+        )
+        if gap_project is not None
+        else ()
+    )
+    return replace(foto, failed_gh_repos=failed, gaps=gaps)
+
+
+def _advanced(foto) -> Baseline:
+    """Advance a baseline whose caller forgot to pass any frozen project."""
+    baseline = Baseline(sessions=frozenset(), pr_ci={("proj-1", 10): "pending"})
+    advanced, _ = baseline.advance(
+        foto,
+        processed=frozenset({"proj-1"}),
+        pr_frozen=frozenset(),
+        kept_ci=frozenset(),
+        delivered=lambda key: False,
+        cut_fresh_seconds=3600,
+        now=T0 + timedelta(minutes=5),
+    )
+    return advanced
+
+
+class TestTheUnreadablePrPolicyHasOneSource(unittest.TestCase):
+    """`Foto.pr_unreadable_projects()` decides, also where a caller passes nothing."""
+
+    def test_a_prs_gap_freezes_the_ci_edge_of_its_project(self) -> None:
+        foto = _ci_foto(gap_project="proj-1")
+
+        self.assertEqual(foto.pr_unreadable_projects(), frozenset({"proj-1"}))
+        self.assertEqual(_advanced(foto).pr_ci, {("proj-1", 10): "pending"})
+
+    def test_a_failed_gh_repo_freezes_its_project_whatever_the_case(self) -> None:
+        foto = _ci_foto(failed=("Owner/Repo-1",))
+
+        self.assertEqual(foto.pr_unreadable_projects(), frozenset({"proj-1"}))
+        self.assertEqual(_advanced(foto).pr_ci, {("proj-1", 10): "pending"})
+
+    def test_a_readable_project_still_advances(self) -> None:
+        foto = _ci_foto()
+
+        self.assertEqual(foto.pr_unreadable_projects(), frozenset())
+        self.assertEqual(_advanced(foto).pr_ci, {("proj-1", 10): "passing"})
+
+    def test_from_foto_never_invents_a_ci_edge_from_unreadable_prs(self) -> None:
+        # Only `timbre detect --prev-foto` reads from_foto; the exclusion keeps one
+        # interpretation of an unreadable repo (deliberate change, PR4 note P2 #5).
+        for label, foto in (
+            ("prs gap", _ci_foto(gap_project="proj-1")),
+            ("failed repo", _ci_foto(failed=("owner/repo-1",))),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(Baseline.from_foto(foto).pr_ci, {})
+
+        self.assertEqual(
+            Baseline.from_foto(_ci_foto()).pr_ci, {("proj-1", 10): "passing"}
+        )
 
 
 if __name__ == "__main__":

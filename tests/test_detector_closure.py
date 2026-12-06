@@ -361,5 +361,47 @@ class TestProjectClosure(unittest.TestCase):
         self.assertEqual([h.kind for h in hechos], ["F11_project_closed"])
 
 
+class TestClosureAndViewAgreeOnUnreadablePrs(unittest.TestCase):
+    """F11 and `View.of` read the same `Foto.pr_unreadable_projects()` policy."""
+
+    def test_a_prs_gap_or_failed_repo_blocks_f11_exactly_like_view(self) -> None:
+        from timbre import TickConfig
+        from timbre.decide import View
+
+        cases = {
+            "readable": ((), ()),
+            "failed repo": ((REPO,), ()),
+            "failed repo, other case": ((REPO.upper(),), ()),
+            "prs gap": ((), (PROJECT,)),
+        }
+        for label, (failed, gap_projects) in cases.items():
+            with self.subTest(case=label):
+                gaps = tuple(
+                    ReadGap(
+                        scope=GapScope.PRS,
+                        command="gh pr list",
+                        fault="transient",
+                        detail="timeout",
+                        project_ids=(pid,),
+                    )
+                    for pid in gap_projects
+                )
+                foto = _make_foto(
+                    _ts("2026-12-06T12:04:00Z"),
+                    projects=(ProjectInfo(id=PROJECT, github_repo=REPO),),
+                    sessions=(_orch(closure=_closure()), _worker()),
+                )
+                foto = replace(foto, failed_gh_repos=failed, gaps=gaps)
+
+                view = View.of(foto, TickConfig())
+                kinds = [h.kind for h in detect(foto).hechos]
+
+                self.assertEqual(PROJECT in view.pr_frozen, "F11_project_closed" not in kinds)
+                if label == "readable":
+                    self.assertEqual(kinds, ["F11_project_closed"])
+                else:
+                    self.assertIn("F5_stalled_2h", kinds)
+
+
 if __name__ == "__main__":
     unittest.main()

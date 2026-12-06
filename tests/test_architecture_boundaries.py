@@ -582,6 +582,87 @@ class TestStateWritesHaveOneHome(unittest.TestCase):
             )
 
 
+PR_POLICY_MODULES = frozenset({"models.py", "lector.py"})
+
+
+def _is_gap_scope_prs(node: ast.AST) -> bool:
+    """`GapScope.PRS`, the literal that marks a project's PRs as unknown."""
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "PRS"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "GapScope"
+    )
+
+
+def pr_unreadable_offenders(root: Path = PACKAGE) -> list[str]:
+    """Reads of `failed_gh_repos` or `GapScope.PRS` outside the one policy.
+
+    `Foto.pr_unreadable_projects()` builds the set; `lector.py` is the only place
+    that fills the field. Everyone else asks the Foto (plan §2 PR4).
+    """
+    found: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name in PR_POLICY_MODULES:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "failed_gh_repos":
+                found.append(f"timbre/{path.name}:{node.lineno}:failed_gh_repos")
+            elif _is_gap_scope_prs(node):
+                found.append(f"timbre/{path.name}:{node.lineno}:GapScope.PRS")
+    return sorted(
+        found, key=lambda item: (item.rsplit(":", 2)[0], int(item.rsplit(":", 2)[1]))
+    )
+
+
+class TestPrUnreadabilityHasOneSource(unittest.TestCase):
+    def test_pr_unreadability_has_one_source(self) -> None:
+        self.assertEqual(
+            pr_unreadable_offenders(),
+            [],
+            "ask Foto.pr_unreadable_projects(); never rebuild the policy",
+        )
+
+    def test_the_lint_catches_a_second_policy(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "models.py").write_text(
+                "class Foto:\n"
+                "    failed_gh_repos: tuple[str, ...] = ()\n"
+                "    def pr_unreadable_projects(self):\n"
+                "        return frozenset()\n",
+                encoding="utf-8",
+            )
+            (pkg / "lector.py").write_text(
+                "failed_gh_repos = set()\n"
+                "gap = GapScope.PRS\n",
+                encoding="utf-8",
+            )
+            (pkg / "decide.py").write_text(
+                "a = foto.failed_gh_repos\n"
+                "b = gap.scope is GapScope.PRS\n",
+                encoding="utf-8",
+            )
+            (pkg / "detector.py").write_text(
+                "c = foto.failed_gh_repos\n"
+                "d = gap.scope is GapScope.PRS\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                pr_unreadable_offenders(pkg),
+                [
+                    "timbre/decide.py:1:failed_gh_repos",
+                    "timbre/decide.py:2:GapScope.PRS",
+                    "timbre/detector.py:1:failed_gh_repos",
+                    "timbre/detector.py:2:GapScope.PRS",
+                ],
+            )
+
+
 # PR11: the v1 compatibility path is gone. A `version: 1` file is a cold start,
 # never a migration, and nothing in the package may name the old mirrors again.
 V1_COMPAT_TOKENS = frozenset({
