@@ -220,6 +220,8 @@ class _Delivery:
                 self.ledger.attention.reset(event.fields["project_id"])
         for notice in self.plan.quota.notices:
             out = self.outlet.notify_quota(notice, self.at, self.tel, self.ts)
+            if out is not None and out.ok:
+                self.sent += 1
             self.david_event(out, notice.project_id, "quota_wait", notice.fact_key)
         for pid in sorted(self.plan.quota.blocked):
             held = self.plan.quota.book.get(pid)
