@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from timbre import keys as timbre_keys
 from timbre.detector import detect
@@ -42,9 +42,29 @@ from timbre.models import (
     notice_head,
     parse_utc_timestamp,
 )
+from timbre.plan import (
+    DavidAlert,
+    DeferNoticeAction,
+    DriftGap,
+    EscalateNoticeAction,
+    Held,
+    NonstandardNote,
+    NonstandardPlan,
+    Notice,
+    NoticeAction,
+    NotifyDavidAction,
+    RecoverNoticeAction,
+    Remigrated,
+    Retention,
+    SendNoticeAction,
+    UnreadableNote,
+    UnreadablePlan,
+    WakeEvent,
+)
 from timbre.quota import QuotaStep, is_quota_error, step as quota_step
 from timbre.texts import (
     david_hecho_message,
+    escalation_text,
     friendly_machine_name,
     gap_contract_text,
     nonstandard_alert,
@@ -111,30 +131,6 @@ class View:
     def scoped(self, project_id: str) -> bool:
         """Whether the project is inside `--only-project`, before any read is known."""
         return self.only is None or project_id in self.only
-
-
-@dataclass(frozen=True, slots=True)
-class Held:
-    """A fact this tick did not act on, and the filter that held it."""
-
-    hecho: Hecho
-    reason: HoldReason
-
-
-@dataclass(frozen=True, slots=True)
-class Retention:
-    """What the filters let through, what they held, and the evidence they keep.
-
-    `counted` is the list as it stood after the nonstandard hold and before the
-    silenced and F8 holds: it is the tick's `hechos_count`, which has never counted
-    those two.
-    """
-
-    kept: tuple[Hecho, ...]
-    counted: tuple[Hecho, ...]
-    held: tuple[Held, ...]
-    ci_kept: frozenset[tuple[str, int]]
-    covered_f8: dict[str, tuple[str, ...]]
 
 
 def ci_edge(hecho: Hecho) -> tuple[str, int] | None:
@@ -244,42 +240,6 @@ def retain(
 # -- what goes out ------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class Notice:
-    """One coordinator send: a single fact, or every fact of one quiet occasion."""
-
-    facts: tuple[Hecho, ...]
-
-    @property
-    def lead(self) -> Hecho:
-        return self.facts[0]
-
-    @property
-    def project_id(self) -> str:
-        return self.lead.project_id
-
-    @property
-    def target(self) -> Any:
-        return self.lead.target
-
-    @property
-    def orchestrator_id(self) -> str | None:
-        return self.lead.orchestrator_id
-
-    @property
-    def kind_label(self) -> str:
-        return "+".join(sorted({hecho.kind for hecho in self.facts}))
-
-    @property
-    def fact_key(self) -> str:
-        return "|".join(hecho.fact_key for hecho in self.facts)
-
-    @property
-    def counts_toward_streak(self) -> bool:
-        """A delivered notice counts as unanswered unless all it carries is exempt."""
-        return any(KINDS[hecho.kind].counts_toward_streak for hecho in self.facts)
-
-
 def _notice_text(notice: Notice) -> str:
     if len(notice.facts) == 1:
         body = " ".join(notice.facts[0].summary.split())
@@ -387,98 +347,6 @@ fact_client_message_id = timbre_keys.client_message_id
 # -- the plan -----------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class DavidAlert:
-    """One Telegram to David, with the key that makes it sound once per episode."""
-
-    fact_key: str
-    text: str
-    kind: str
-    project_id: str | None = None
-    sticky: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class DriftGap:
-    """One read gap: its `read_gap` event, and the once-per-template Telegram it earns."""
-
-    fields: Mapping[str, Any]
-    alert: DavidAlert | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class UnreadableNote:
-    """One project left unread: whether the episode starts here, and what it says."""
-
-    project_id: str
-    alert: DavidAlert | None = None
-    suppressed: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class NonstandardNote:
-    """One session in an activity Timbre does not wake."""
-
-    project_id: str
-    session_id: str
-    activity: str
-    activity_detail: str | None
-    alert: DavidAlert | None = None
-    suppressed: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class NonstandardPlan:
-    """The notes to sound and the projects whose coordinators wait this tick."""
-
-    notes: tuple[NonstandardNote, ...]
-    held_projects: frozenset[str]
-
-
-@dataclass(frozen=True, slots=True)
-class UnreadablePlan:
-    """A project left unread: the notes to sound, the episodes starting and cleared."""
-
-    notes: tuple[UnreadableNote, ...]
-    started: tuple[str, ...]
-    cleared: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class WakeEvent:
-    """A wake notice the coordinator answered, or failed to answer, this tick."""
-
-    outcome: Literal["confirmed", "failed"]
-    project_id: str
-    orch_id: str
-    fact_key: str
-    turn_id: str
-    wake_latency_s: int | None = None
-    quota_failed: bool = False
-    detail: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class PlannedNotice:
-    """One notice ready to send, with everything the send needs already decided."""
-
-    notice: Notice
-    recovery_cid: str | None
-    keys: tuple[str, ...]
-    spoken_for: tuple[str, ...]
-    anchors: Mapping[str, F1Anchor]
-
-
-@dataclass(frozen=True, slots=True)
-class Remigrated:
-    """A v1 state found again after a migration: one Telegram per file fingerprint."""
-
-    fact_key: str
-    text: str
-    machine: str
-    fingerprint: str
-
-
 def remigrated_alert(ledger: Ledger, machine: str) -> Remigrated | None:
     """The alert an old process earns writing a v1 state after a migration.
 
@@ -508,7 +376,7 @@ class Plan:
     nonstandard: NonstandardPlan
     drift: tuple[DriftGap, ...]
     unreadable: UnreadablePlan
-    notices: tuple[PlannedNotice | DavidAlert, ...]
+    notices: tuple[NoticeAction, ...]
     held: tuple[Held, ...]
     kept_ci: frozenset[tuple[str, int]]
     baseline: Baseline
@@ -748,10 +616,67 @@ def _wake_events(
     return tuple(planned)
 
 
+def _zeroed_streaks(resets: frozenset[str], wake: Sequence[WakeEvent]) -> frozenset[str]:
+    """The projects whose attention count this tick resets before the notices run."""
+    return frozenset(
+        resets | {event.project_id for event in wake if event.outcome == "confirmed"}
+    )
+
+
+def _send_action(
+    notice: Notice,
+    orch: SessionSnapshot,
+    keys: tuple[str, ...],
+    spoken_for: tuple[str, ...],
+    anchors: Mapping[str, F1Anchor],
+    ci_edges: tuple[tuple[str, int], ...],
+) -> SendNoticeAction:
+    """One coordinator send with its cid, message and anchors already decided."""
+    return SendNoticeAction(
+        notice=notice,
+        orch_id=orch.id,
+        cid=fact_client_message_id(notice.fact_key),
+        message=format_notice_message(notice),
+        keys=keys,
+        spoken_for=spoken_for,
+        anchors=anchors,
+        ci_edges=ci_edges,
+    )
+
+
+def _escalation_action(
+    notice: Notice,
+    orch: SessionSnapshot,
+    streak: int,
+    machine: str,
+    at: datetime,
+    send_if_streak_moved: SendNoticeAction,
+    ci_edges: tuple[tuple[str, int], ...],
+) -> EscalateNoticeAction:
+    """The escalation a coordinator earned, and the send that replaces it intra-tick."""
+    return EscalateNoticeAction(
+        notice=notice,
+        orch_id=orch.id,
+        reason="orch_unresponsive_2_alerts",
+        alert=DavidAlert(
+            fact_key=timbre_keys.escalation(notice.project_id, at),
+            text=escalation_text(machine, notice.project_id, streak),
+            kind="escalated_unresponsive",
+            project_id=notice.project_id,
+        ),
+        send_if_streak_moved=send_if_streak_moved,
+        ci_edges=ci_edges,
+    )
+
+
 def _notices_for(
-    retention: Retention, ledger: Ledger, foto: Foto
-) -> tuple[PlannedNotice | DavidAlert, ...]:
-    """The notices this tick sends."""
+    retention: Retention,
+    ledger: Ledger,
+    foto: Foto,
+    config: "TickConfig",
+    zeroed: frozenset[str],
+) -> tuple[NoticeAction, ...]:
+    """The notices this tick sends, each with everything its delivery needs decided."""
     sessions_by_id = {session.id: session for session in foto.sessions}
     recovery_cids: dict[str, str] = {}
     for hecho in retention.kept:
@@ -760,39 +685,83 @@ def _notices_for(
             cid = prior.client_message_id or fact_client_message_id(hecho.fact_key)
             recovery_cids[hecho.fact_key] = cid
 
-    notices: list[PlannedNotice | DavidAlert] = []
+    actions: list[NoticeAction] = []
     for notice, recovery_cid in plan_notices(retention.kept, recovery_cids):
         if notice.target == "david":
-            notices.append(
-                DavidAlert(
-                    fact_key=notice.fact_key,
-                    text=david_hecho_message(notice.lead, foto.machine),
-                    kind=notice.kind_label,
-                    project_id=notice.project_id,
-                    sticky=KINDS[notice.lead.kind].sticky,
+            actions.append(
+                NotifyDavidAction(
+                    DavidAlert(
+                        fact_key=notice.fact_key,
+                        text=david_hecho_message(notice.lead, foto.machine),
+                        kind=notice.kind_label,
+                        project_id=notice.project_id,
+                        sticky=KINDS[notice.lead.kind].sticky,
+                    )
                 )
             )
+            continue
+        orch = sessions_by_id.get(notice.orchestrator_id or "")
+        if orch is None:
+            # No live session to address the notice to: it stays quiet, as it always
+            # did (`delivery` used to stop at the same lookup).
             continue
         keys = tuple(hecho.fact_key for hecho in notice.facts)
         keys += tuple(
             key for hecho in notice.facts if KINDS[hecho.kind].covers_reports
             for key in retention.covered_f8.get(hecho.session_id or "", ())
         )
-        orch = sessions_by_id.get(notice.orchestrator_id or "")
-        notices.append(
-            PlannedNotice(
-                notice=notice,
-                recovery_cid=recovery_cid,
-                keys=keys,
-                spoken_for=_spoken_for_keys(notice, sessions_by_id),
-                anchors=(
-                    _anchors_for(notice, sessions_by_id, orch, foto.captured_at)
-                    if orch is not None
-                    else {}
-                ),
-            )
+        ci_edges = tuple(
+            edge for hecho in notice.facts if (edge := ci_edge(hecho)) is not None
         )
-    return tuple(notices)
+        send = _send_action(
+            notice,
+            orch,
+            keys,
+            _spoken_for_keys(notice, sessions_by_id),
+            _anchors_for(notice, sessions_by_id, orch, foto.captured_at),
+            ci_edges,
+        )
+        pid = notice.project_id
+        streak = 0 if pid in zeroed else ledger.attention.streak(pid)
+        escalates = notice.counts_toward_streak and streak >= config.max_unanswered_alerts
+        if orch.activity != "idle":
+            actions.append(
+                DeferNoticeAction(
+                    notice=notice,
+                    orch_id=orch.id,
+                    event_name=(
+                        "deferred_active" if orch.activity == "active" else "deferred_not_idle"
+                    ),
+                    activity=orch.activity,
+                    ci_edges=ci_edges,
+                )
+            )
+        elif recovery_cid is not None:
+            actions.append(
+                RecoverNoticeAction(
+                    notice=notice,
+                    orch_id=orch.id,
+                    cid=recovery_cid,
+                    keys=keys,
+                    fallback=(
+                        _escalation_action(
+                            notice, orch, streak, foto.machine, foto.captured_at, send, ci_edges
+                        )
+                        if escalates
+                        else send
+                    ),
+                    ci_edges=ci_edges,
+                )
+            )
+        elif escalates:
+            actions.append(
+                _escalation_action(
+                    notice, orch, streak, foto.machine, foto.captured_at, send, ci_edges
+                )
+            )
+        else:
+            actions.append(send)
+    return tuple(actions)
 
 
 def decide(
@@ -825,6 +794,7 @@ def decide(
     unreadable = plan_unreadable(foto, ledger, silence, view)
     nonstandard = plan_nonstandard(foto, ledger, silence, view)
     wake = _wake_events(foto, ledger, view, resets, blocked)
+    zeroed = _zeroed_streaks(resets, wake)
 
     f1_baselines, surviving_anchors = resolve_anchors(ledger.f1_anchors, foto, ledger.marks)
     detection = detect(
@@ -854,7 +824,7 @@ def decide(
         nonstandard=nonstandard,
         drift=drift,
         unreadable=unreadable,
-        notices=_notices_for(retention, ledger, foto),
+        notices=_notices_for(retention, ledger, foto, config, zeroed),
         held=retention.held,
         kept_ci=retention.ci_kept,
         baseline=baseline,

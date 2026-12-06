@@ -1,20 +1,21 @@
 """Deliver a `Plan`: the only place that touches the world.
 
-`decide` said what this tick does; this module does it in the order the tick has
-always used (plan §3.3): the state that came back to v1, the gaps a broken contract
-explained, a project unread for ten minutes, a session in an unknown activity, the
-queued Telegrams of each phase, the provider machine, the wake notices, the facts a
-filter held, and the notices themselves with `ao send`, `--recover-only`, the
-Telegram to David and the escalation exactly as they used to go out.
+`decide` said what this tick does, down to the action each notice becomes; this
+module does it in the order the tick has always used (plan §3.3): the state that
+came back to v1, the gaps a broken contract explained, a project unread for ten
+minutes, a session in an unknown activity, the queued Telegrams of each phase, the
+provider machine, the wake notices, the facts a filter held, and the notices
+themselves with `ao send`, `--recover-only`, the Telegram to David and the
+escalation exactly as they used to go out.
 
 `Outlet` is the only difference between a real tick and a rehearsal: `RealOutlet`
 runs the action and saves the ledger; `DryOutlet` announces the same action with
-`dry_run_*` and saves nothing. So `TickEnv` picks one, once, and no other module
-looks at `dry_run`.
+`dry_run_*` and saves nothing. So `TickEnv` picks one, once, and neither this
+module nor `decide` ever asks whether the tick is a rehearsal.
 
 `checkpoint()` runs before and after every external action, which is what protects a
 crashed tick and what stops a full disk from repeating a Telegram every tick (plan
-§17 notes 16 and 24). Before each Telegram, `say_once` looks again at the mark and
+§17 notes 16 and 24). Before each Telegram, the outlet looks again at the mark and
 the queue: a key already delivered or queued is never said twice.
 """
 
@@ -22,31 +23,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any
 
-from timbre import keys as timbre_keys
-from timbre.decide import (
-    DavidAlert,
-    Plan,
-    PlannedNotice,
-    Remigrated,
-    ci_edge,
-    ci_kept_by,
-    fact_client_message_id,
-    format_notice_message,
-)
-from timbre.texts import escalation_text
-from timbre.ledger import (
-    AlertPhase,
-    Ledger,
-    QueuedAlert,
-    RetryAction,
-    RetryContext,
-    WakeCheck,
-)
+from timbre.decide import Plan, ci_kept_by
+from timbre.ledger import AlertPhase, Ledger, RetryContext, WakeCheck
+from timbre.models import Deferral, HoldReason, format_utc_timestamp
 from timbre.outlets import Meta, NotifyOutcome, Outlet
-from timbre.models import Deferral, HoldReason, SessionSnapshot, format_utc_timestamp
-from timbre.quota import ack_notice
+from timbre.plan import (
+    DavidAlert,
+    DeferNoticeAction,
+    EscalateNoticeAction,
+    Notice,
+    NotifyDavidAction,
+    RecoverNoticeAction,
+    Remigrated,
+    SendNoticeAction,
+)
 from timbre.store import Telemetry
 
 if TYPE_CHECKING:  # the tick owns the config and imports this module
@@ -64,7 +56,6 @@ class Outcome:
 
 
 def say_once(
-    ledger: Ledger,
     outlet: Outlet,
     alert: DavidAlert | None,
     at: datetime,
@@ -75,49 +66,18 @@ def say_once(
 ) -> NotifyOutcome | None:
     """Send one Telegram, unless its key is already delivered or queued.
 
-    It looks again at the mark and the queue before speaking: a key an earlier phase
-    of this same tick already delivered (or queued) is never said twice (§17 note 16).
-    With `precheck`, the ledger is checked writable first, so a full disk stops the
+    It is the filtering half of the old in-place `say_once`: the outlet checks the
+    mark and the queue again before speaking, so a key an earlier phase of this
+    same tick already delivered (or queued) is never said twice (§17 note 16). With
+    `precheck`, the ledger is checked writable first, so a full disk stops the
     Telegram instead of repeating it every tick (§17 note 24). `once=False` is the
     quota entry notice, whose episode is closed by `quota.ack_notice`, not by a mark.
     """
-    if alert is None:
-        return None
-    if once and (
-        ledger.marks.delivered(alert.fact_key) or ledger.alerts.queued(alert.fact_key)
-    ):
-        return None
-    if precheck:
-        outlet.checkpoint()
-    out = outlet.notify(
-        alert.text,
-        Meta(
-            action=action,
-            fact_key=alert.fact_key,
-            kind=alert.kind,
-            project_id=alert.project_id,
-        ),
-    )
-    if out.status == "ok":
-        ledger.record_david_alert(alert.fact_key, kind=alert.kind, at=at, sticky=alert.sticky)
-    elif out.status == "failed" and not ledger.alerts.queued(alert.fact_key):
-        ledger.alerts.push(
-            QueuedAlert(
-                fact_key=alert.fact_key,
-                text=alert.text,
-                queued_at=at,
-                kind=alert.kind,
-                project_id=alert.project_id,
-                sticky=alert.sticky,
-            )
-        )
-    outlet.checkpoint()
-    return out
+    return outlet.notify_once(alert, at, action=action, precheck=precheck, once=once)
 
 
 def deliver_remigrated(
     item: Remigrated,
-    ledger: Ledger,
     outlet: Outlet,
     tel: Telemetry,
     now: datetime,
@@ -129,19 +89,7 @@ def deliver_remigrated(
     goes through the persistent David queue, so a Telegram failure is retried next
     tick instead of being lost with the evidence.
     """
-    notified = queued = deduped = False
-    if not outlet.rehearses:
-        if ledger.marks.delivered(item.fact_key) or ledger.alerts.queued(item.fact_key):
-            deduped = True
-        else:
-            out = say_once(
-                ledger,
-                outlet,
-                DavidAlert(item.fact_key, item.text, "remigrated_v1"),
-                now,
-            )
-            notified = out is not None and out.ok
-            queued = out is not None and not out.ok
+    notified, queued, deduped = outlet.deliver_remigrated(item, now)
     tel.emit(
         "remigrated_v1",
         ts=format_utc_timestamp(now),
@@ -160,53 +108,31 @@ def deliver_remigrated(
 class _Delivery:
     """One tick's delivery: the plan, the ledger it writes and the outlet it uses."""
 
-    def __init__(
-        self,
-        plan: Plan,
-        ledger: Ledger,
-        outlet: Outlet,
-        tel: Telemetry,
-        *,
-        max_unanswered_alerts: int,
-    ) -> None:
+    def __init__(self, plan: Plan, ledger: Ledger, outlet: Outlet, tel: Telemetry) -> None:
         self.plan = plan
         self.ledger = ledger
         self.outlet = outlet
         self.tel = tel
-        self.max_unanswered_alerts = max_unanswered_alerts
         self.foto = plan.view.foto
         self.now = tel.now()
         self.at = self.foto.captured_at if self.foto is not None else self.now
         self.ts = format_utc_timestamp(self.at)
-        self.machine = self.foto.machine if self.foto is not None else ""
-        self.sessions: dict[str, SessionSnapshot] = {
-            session.id: session for session in (self.foto.sessions if self.foto else ())
-        }
         self.kept_ci: set[tuple[str, int]] = set(plan.kept_ci)
         self.sent = 0
         self.streak_incremented: set[str] = set()
 
     # -- David ---------------------------------------------------------------------
 
-    def say(
-        self,
-        alert: DavidAlert | None,
-        action: str = "notify",
-        at: datetime | None = None,
-        *,
-        precheck: bool = True,
-        once: bool = True,
-    ) -> NotifyOutcome | None:
-        """Send one Telegram, unless its key is already delivered or queued."""
-        out = say_once(
-            self.ledger,
-            self.outlet,
-            alert,
-            at if at is not None else self.at,
-            action=action,
-            precheck=precheck,
-            once=once,
-        )
+    def _say(self, alert: DavidAlert | None, at: datetime) -> NotifyOutcome | None:
+        """A Telegram that filters the mark and the queue, in either mode."""
+        out = say_once(self.outlet, alert, at)
+        if out is not None and out.ok:
+            self.sent += 1
+        return out
+
+    def _notify_david(self, alert: DavidAlert | None, at: datetime) -> NotifyOutcome | None:
+        """A Telegram that a rehearsal announces without consulting the queue."""
+        out = self.outlet.notify_david(alert, at)
         if out is not None and out.ok:
             self.sent += 1
         return out
@@ -234,14 +160,9 @@ class _Delivery:
             **extra,
         )
 
-    def announce(self, text: str, action: str, fact_key: str, kind: str, project_id: str | None) -> None:
-        self.outlet.notify(
-            text, Meta(action=action, fact_key=fact_key, kind=kind, project_id=project_id)
-        )
-
     def gaps(self) -> None:
         for gap in self.plan.drift:
-            out = self.say(gap.alert)
+            out = self._say(gap.alert, self.at)
             self.tel.emit(
                 "read_gap",
                 ts=self.ts,
@@ -260,7 +181,7 @@ class _Delivery:
             if note.suppressed:
                 self.suppressed(note.project_id, "project_unreadable", key)
                 continue
-            self.david_event(self.say(note.alert), note.project_id, "project_unreadable", key)
+            self.david_event(self._say(note.alert, self.at), note.project_id, "project_unreadable", key)
 
     def nonstandard(self) -> None:
         for note in self.plan.nonstandard.notes:
@@ -271,19 +192,8 @@ class _Delivery:
                     session_id=note.session_id,
                 )
                 continue
-            if note.alert is not None and self.outlet.rehearses:
-                # A rehearsal announces it even while a copy waits in the queue: the
-                # queue is only consulted when the Telegram is really attempted.
-                self.announce(
-                    note.alert.text,
-                    "notify",
-                    note.alert.fact_key,
-                    note.alert.kind,
-                    note.alert.project_id,
-                )
-                continue
-            out = self.say(note.alert, at=self.now)
-            if out is None:
+            out = self._notify_david(note.alert, self.now)
+            if out is None or out.status == "dry":
                 continue
             self.tel.emit(
                 "nonstandard_session_activity",
@@ -309,31 +219,9 @@ class _Delivery:
                 # where the old in-place machine used to reset it.
                 self.ledger.attention.reset(event.fields["project_id"])
         for notice in self.plan.quota.notices:
-            if self.outlet.rehearses:
-                self.ledger.quota = ack_notice(self.ledger.quota, notice.project_id)
-                self.announce(
-                    notice.text, "quota_notify", notice.fact_key, "quota_wait", notice.project_id
-                )
-                continue
-            # The ledger must be writable before the Telegram goes out (note 24). The
-            # acknowledgment goes into the book only after that, so the save that
-            # follows the send is the one that remembers it (PR6).
-            self.outlet.checkpoint()
-            self.ledger.quota = ack_notice(self.ledger.quota, notice.project_id)
-            if self.outlet.silenced(notice.project_id):
-                self.tel.emit(
-                    "quota_notice_silenced",
-                    ts=self.ts,
-                    project_id=notice.project_id,
-                    kind="quota_wait",
-                )
-                continue
-            out = self.say(
-                DavidAlert(notice.fact_key, notice.text, "quota_wait", notice.project_id),
-                action="quota_notify",
-                precheck=False,
-                once=False,
-            )
+            out = self.outlet.notify_quota(notice, self.at, self.tel, self.ts)
+            if out is not None and out.ok:
+                self.sent += 1
             self.david_event(out, notice.project_id, "quota_wait", notice.fact_key)
         for pid in sorted(self.plan.quota.blocked):
             held = self.plan.quota.book.get(pid)
@@ -412,216 +300,175 @@ class _Delivery:
             self.tel.emit("held_ci_done", ts=self.ts, project_id=pid, pr=pr)
 
     def notices(self) -> None:
-        for item in self.plan.notices:
-            if isinstance(item, DavidAlert):
-                pid, kind_label, notice_key = item.project_id, item.kind, item.fact_key
-            else:
-                pid = item.notice.project_id
-                kind_label, notice_key = item.notice.kind_label, item.notice.fact_key
+        for action in self.plan.notices:
+            pid = action.project_id
             if self.outlet.silenced(pid or ""):
                 # Silenced earlier in this same tick by an escalation: one escalation per
                 # project, and its remaining notices wait like any silenced fact (B4).
-                self.defer_notice(item, HoldReason.SILENCED)
-                self.suppressed(pid or "", kind_label, notice_key)
+                self.defer(action, HoldReason.SILENCED)
+                self.suppressed(pid or "", action.kind_label, action.fact_key)
                 continue
-            if not isinstance(item, DavidAlert):
-                self.orchestrator_notice(item, kind_label, notice_key)
-            elif self.outlet.rehearses:
-                self.announce(
-                    item.text, "notify", item.fact_key, item.kind, item.project_id
-                )
-            else:
-                self.david_event(self.say(item), item.project_id, item.kind, item.fact_key)
+            match action:
+                case NotifyDavidAction():
+                    self.david_event(
+                        self._notify_david(action.alert, self.at),
+                        action.project_id,
+                        action.kind_label,
+                        action.fact_key,
+                    )
+                case DeferNoticeAction():
+                    self.defer_notice(action)
+                case RecoverNoticeAction():
+                    self.recover(action)
+                case EscalateNoticeAction():
+                    self.escalate(action)
+                case SendNoticeAction():
+                    self.send_notice(action)
 
-    def orchestrator_notice(self, item: PlannedNotice, kind_label: str, notice_key: str) -> None:
-        pid = item.notice.project_id
-        orch = self.sessions.get(item.notice.orchestrator_id or "")
-        if orch is None:
-            return
-        if orch.activity != "idle":
-            event_name = "deferred_active" if orch.activity == "active" else "deferred_not_idle"
-            activity = {"activity": orch.activity} if event_name == "deferred_not_idle" else {}
-            self.notice_event(event_name, pid, orch.id, kind_label, notice_key, **activity)
-            self.defer_notice(item, Deferral.ORCH_BUSY)
-            return
-        if item.recovery_cid is not None and self.recover(item, orch, kind_label, notice_key):
-            return
-        if self.escalates(item):
-            self.escalate(item, orch, kind_label, notice_key)
-            return
-        self.send_notice(item, orch, kind_label, notice_key)
+    def defer_notice(self, action: DeferNoticeAction) -> None:
+        extra = (
+            {"activity": action.activity}
+            if action.event_name == "deferred_not_idle"
+            else {}
+        )
+        self.notice_event(
+            action.event_name,
+            action.project_id,
+            action.orch_id,
+            action.kind_label,
+            action.fact_key,
+            **extra,
+        )
+        self.defer(action, action.reason)
 
-    def recover(
-        self, item: PlannedNotice, orch: SessionSnapshot, kind_label: str, notice_key: str
-    ) -> bool:
-        """Try `--recover-only`; True when this notice is done with the tick."""
-        cid = item.recovery_cid or ""
-        keys = item.keys
-        covered = self.ledger.marks.covered(keys[0], keys)
+    def recover(self, action: RecoverNoticeAction) -> None:
+        """Try `--recover-only`; either finish, defer, or run the fallback."""
+        cid = action.cid
+        covered = self.ledger.marks.covered(action.keys[0], action.keys)
         meta = Meta(
             action="recover",
-            fact_key=notice_key,
-            kind=kind_label,
-            project_id=item.notice.project_id,
-            orch_id=orch.id,
+            fact_key=action.fact_key,
+            kind=action.kind_label,
+            project_id=action.project_id,
+            orch_id=action.orch_id,
             client_message_id=cid,
         )
-        if self.outlet.rehearses:
-            self.outlet.send(orch.id, "", client_message_id=cid, recover_only=True, meta=meta)
-            return True
         self.outlet.checkpoint()
-        out = self.outlet.send(orch.id, "", client_message_id=cid, recover_only=True, meta=meta)
+        out = self.outlet.send(
+            action.orch_id, "", client_message_id=cid, recover_only=True, meta=meta
+        )
+        if out.status == "dry":
+            return
         if out.ok:
-            self.confirm(item, orch, notice_key, cid=cid, covered=covered)
+            self.confirm(action.notice, action.orch_id, action.fact_key, cid=cid, covered=covered)
             self.notice_event(
                 "recovered",
-                item.notice.project_id,
-                orch.id,
-                kind_label,
-                notice_key,
+                action.project_id,
+                action.orch_id,
+                action.kind_label,
+                action.fact_key,
                 client_message_id=cid,
             )
-            return True
+            return
         self.notice_event(
             "recover_error",
-            item.notice.project_id,
-            orch.id,
-            kind_label,
-            notice_key,
+            action.project_id,
+            action.orch_id,
+            action.kind_label,
+            action.fact_key,
             client_message_id=cid,
             returncode=out.returncode,
             detail=out.detail,
         )
-        failures = self.ledger.marks.bump_recover_failures(keys)
+        failures = self.ledger.marks.bump_recover_failures(action.keys)
         if out.cid_not_found or failures >= 2:
-            self.ledger.marks.forget(keys)
+            self.ledger.marks.forget(action.keys)
             self.outlet.checkpoint()
-            return False
-        self.outlet.checkpoint()
-        self.defer_notice(item, Deferral.RECOVER_TRANSIENT)
-        return True
-
-    def escalates(self, item: PlannedNotice) -> bool:
-        pid = item.notice.project_id
-        return (
-            pid not in self.streak_incremented
-            and item.notice.counts_toward_streak
-            and self.ledger.attention.streak(pid) >= self.max_unanswered_alerts
-        )
-
-    def escalate(
-        self, item: PlannedNotice, orch: SessionSnapshot, kind_label: str, notice_key: str
-    ) -> None:
-        pid = item.notice.project_id
-        reason = "orch_unresponsive_2_alerts"
-        if self.outlet.rehearses:
-            self.outlet.notify(
-                "",
-                Meta(
-                    action="escalation",
-                    fact_key=notice_key,
-                    kind=kind_label,
-                    project_id=pid,
-                    orch_id=orch.id,
-                    reason=reason,
-                ),
-            )
+            self.dispatch(action.fallback)
             return
-        streak_count = self.ledger.attention.streak(pid)
-        text = escalation_text(self.machine, pid, streak_count)
-        out = self.say(
-            DavidAlert(
-                timbre_keys.escalation(pid, self.at),
-                text,
-                "escalated_unresponsive",
-                pid,
-            )
-        )
-        self.outlet.silence(pid, reason, self.at)
         self.outlet.checkpoint()
+        self.defer(action, Deferral.RECOVER_TRANSIENT)
+
+    def escalate(self, action: EscalateNoticeAction) -> None:
+        if action.project_id in self.streak_incremented:
+            # An earlier notice of the same project already counted this tick: the
+            # escalation would be the double one B4 forbids, so the send replaces it.
+            self.send_notice(action.send_if_streak_moved)
+            return
+        out = self.outlet.escalate(action, self.at)
+        if out is not None and out.status == "dry":
+            return
+        notified = bool(out is not None and out.ok)
+        if notified:
+            self.sent += 1
         self.notice_event(
             "escalated_unresponsive",
-            pid,
-            orch.id,
-            kind_label,
-            notice_key,
-            reason=reason,
-            notified=bool(out is not None and out.ok),
+            action.project_id,
+            action.orch_id,
+            action.kind_label,
+            action.fact_key,
+            reason=action.reason,
+            notified=notified,
         )
-        self.defer_notice(item, Deferral.ESCALATED)
+        self.defer(action, Deferral.ESCALATED)
 
-    def send_notice(
-        self, item: PlannedNotice, orch: SessionSnapshot, kind_label: str, notice_key: str
-    ) -> None:
-        pid = item.notice.project_id
-        cid = fact_client_message_id(notice_key)
-        message = format_notice_message(item.notice)
-        meta = Meta(
-            action="send",
-            fact_key=notice_key,
-            kind=kind_label,
-            project_id=pid,
-            orch_id=orch.id,
-            client_message_id=cid,
-        )
-        if self.outlet.rehearses:
-            self.outlet.send(
-                orch.id, message, client_message_id=cid, recover_only=False, meta=meta
-            )
+    def send_notice(self, action: SendNoticeAction) -> None:
+        out = self.outlet.send_notice(action, self.at)
+        if out.status == "dry":
             return
-        # Write-ahead pending_send before invoking `ao send`
-        self.ledger.marks.begin(
-            item.keys,
-            cid=cid,
-            orch_id=orch.id,
-            at=self.at,
-            covered=item.keys,
-            spoken_for=item.spoken_for,
-            anchors=item.anchors,
-        )
-        self.outlet.checkpoint()
-        out = self.outlet.send(
-            orch.id, message, client_message_id=cid, recover_only=False, meta=meta
-        )
         if out.ok:
-            self.confirm(item, orch, notice_key, cid=cid, keys=item.keys)
+            self.confirm(
+                action.notice, action.orch_id, action.fact_key, cid=action.cid, keys=action.keys
+            )
             self.notice_event(
-                "sent", pid, orch.id, kind_label, notice_key, client_message_id=cid
+                "sent",
+                action.project_id,
+                action.orch_id,
+                action.kind_label,
+                action.fact_key,
+                client_message_id=action.cid,
             )
             return
         self.notice_event(
             "send_error",
-            pid,
-            orch.id,
-            kind_label,
-            notice_key,
-            client_message_id=cid,
+            action.project_id,
+            action.orch_id,
+            action.kind_label,
+            action.fact_key,
+            client_message_id=action.cid,
             returncode=out.returncode,
             detail=out.detail,
         )
-        self.defer_notice(item, Deferral.SEND_ERROR)
+        self.defer(action, Deferral.SEND_ERROR)
+
+    def dispatch(self, action: SendNoticeAction | EscalateNoticeAction) -> None:
+        match action:
+            case EscalateNoticeAction():
+                self.escalate(action)
+            case SendNoticeAction():
+                self.send_notice(action)
 
     def confirm(
         self,
-        item: PlannedNotice,
-        orch: SessionSnapshot,
-        notice_key: str,
+        notice: Notice,
+        orch_id: str,
+        fact_key: str,
         *,
         cid: str,
         covered: tuple[str, ...] = (),
         keys: tuple[str, ...] = (),
     ) -> None:
         """Record a delivered notice: its marks, its anchors, the streak and the check."""
-        pid = item.notice.project_id
+        pid = notice.project_id
         for group in (covered, keys):
             if not group:
                 continue
-            self.ledger.marks.confirm(group, cid=cid, orch_id=orch.id, at=self.at)
+            self.ledger.marks.confirm(group, cid=cid, orch_id=orch_id, at=self.at)
             self.ledger.absorb_anchors(group, at=self.at)
-        counts = item.notice.counts_toward_streak and pid not in self.streak_incremented
+        counts = notice.counts_toward_streak and pid not in self.streak_incremented
         self.ledger.attention.note_sent(
             pid,
-            WakeCheck(orch_id=orch.id, fact_key=notice_key, sent_at=self.at),
+            WakeCheck(orch_id=orch_id, fact_key=fact_key, sent_at=self.at),
             counts=counts,
         )
         if counts:
@@ -629,15 +476,14 @@ class _Delivery:
         self.outlet.checkpoint()
         self.sent += 1
 
-    def defer_notice(
-        self, item: PlannedNotice | DavidAlert, reason: HoldReason | Deferral
+    def defer(
+        self,
+        action: NotifyDavidAction | DeferNoticeAction | SendNoticeAction | EscalateNoticeAction
+        | RecoverNoticeAction,
+        reason: HoldReason | Deferral,
     ) -> None:
-        if isinstance(item, DavidAlert):
-            return
-        for hecho in item.notice.facts:
-            edge = ci_edge(hecho)
-            if edge is not None:
-                self.kept_ci.update(ci_kept_by(reason, [edge]))
+        """Keep the CI edges a hold or deferral defends, as the F2b row decides."""
+        self.kept_ci.update(ci_kept_by(reason, action.ci_edges))
 
 
 def execute(
@@ -648,9 +494,7 @@ def execute(
     config: "TickConfig",
 ) -> Outcome:
     """Deliver the plan in the tick's order, writing the ledger through the outlet."""
-    delivery = _Delivery(
-        plan, ledger, outlet, tel, max_unanswered_alerts=config.max_unanswered_alerts
-    )
+    delivery = _Delivery(plan, ledger, outlet, tel)
     # The baseline and the anchors are already decided; the quota book is not installed
     # yet: it goes in with its entry resets, as one write, at the provider phase (see
     # `_Delivery.quota`). A tick cut before that leaves the old book on disk, so the
@@ -662,10 +506,7 @@ def execute(
     if plan.reports_error:
         tel.emit("reports_unreadable", ts=delivery.ts, detail=plan.reports_error)
     delivery.nonstandard()
-    retry_alerts(
-        ledger,
-        outlet,
-        tel,
+    outlet.retry_alerts(
         AlertPhase.AFTER_FOTO,
         RetryContext(
             only=plan.view.only,
@@ -677,12 +518,10 @@ def execute(
                 if session.role == "orchestrator" and not session.is_terminated
             ),
         ),
+        tel,
     )
     delivery.quota()
-    retry_alerts(
-        ledger,
-        outlet,
-        tel,
+    outlet.retry_alerts(
         AlertPhase.AFTER_QUOTA,
         RetryContext(
             only=plan.view.only,
@@ -690,75 +529,10 @@ def execute(
             silenced=outlet.silenced_projects(),
             blocked=frozenset(plan.quota.blocked),
         ),
+        tel,
     )
     delivery.wake()
     tel.emit_all(plan.cut_events)
     delivery.held_events()
     delivery.notices()
     return Outcome(kept_ci=frozenset(delivery.kept_ci), sent_count=delivery.sent)
-
-
-# -- the queued Telegrams -------------------------------------------------------------
-
-
-def retry_alerts(
-    ledger: Ledger,
-    outlet: Outlet,
-    tel: Telemetry,
-    phase: AlertPhase,
-    ctx: RetryContext,
-) -> None:
-    """Try the queued alerts whose phase is `phase`, in queue order.
-
-    Every alert leaves the queue, and the ledger is written, as soon as it is sent or
-    discarded: a tick that dies before the next one does not repeat the Telegram it
-    already delivered (§17 note 24). An alert that is not sent stays in its place, so
-    the order David sees never depends on which phase touched it. A rehearsal retries
-    nothing: the tick it announces is the one that would.
-    """
-    if outlet.rehearses or not ledger.alerts:
-        return
-    for decision in ledger.alerts.due(phase, ctx).decisions:
-        item = decision.alert
-        if decision.action is RetryAction.WAIT:
-            continue
-        if decision.action is RetryAction.DROP:
-            _dequeue(ledger, item)
-            if decision.reason is not None:
-                tel.emit(
-                    decision.reason,
-                    fact_key=item.fact_key,
-                    project_id=item.project_id,
-                    kind=item.kind,
-                )
-            outlet.checkpoint()
-            continue
-        outlet.checkpoint()
-        out = outlet.notify(
-            item.text,
-            Meta(
-                action="notify",
-                fact_key=item.fact_key,
-                kind=item.kind or "retry",
-                project_id=item.project_id,
-            ),
-        )
-        if not out.ok:
-            tel.emit(
-                "david_retry_failed",
-                fact_key=item.fact_key,
-                project_id=item.project_id,
-                detail=out.detail,
-            )
-            continue
-        ledger.record_david_alert(
-            item.fact_key, kind=item.kind or "retry", at=tel.now(), sticky=item.sticky
-        )
-        _dequeue(ledger, item)
-        outlet.checkpoint()
-        tel.emit("david_retry_sent", fact_key=item.fact_key, project_id=item.project_id)
-
-
-def _dequeue(ledger: Ledger, item: QueuedAlert) -> None:
-    """Take this one alert out of the queue, leaving the rest in their order."""
-    ledger.alerts.replace([alert for alert in ledger.alerts.entries() if alert is not item])
