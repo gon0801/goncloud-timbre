@@ -12,10 +12,12 @@ from timbre.ledger import Baseline
 from timbre.models import (
     KINDS,
     QUIET_REPORT_STATES,
+    ClosureSignal,
     DetectorConfig,
     FactKind,
     FactTarget,
     Foto,
+    GapScope,
     Hecho,
     PendingReport,
     PrSnapshot,
@@ -36,6 +38,7 @@ from timbre.texts import (
     f8_summary,
     f9_summary,
     f10_summary,
+    f11_summary,
 )
 
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
@@ -226,6 +229,7 @@ class _Tick:
     config: DetectorConfig
     f1_baselines: Mapping[str, datetime]
     held: set[tuple[str, int]] = field(default_factory=set)
+    closures: dict[str, ClosureSignal] = field(default_factory=dict)
 
 
 # A rule reads its project and the tick, and may mark the sessions it spoke for:
@@ -661,9 +665,89 @@ def _f5(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
     ]
 
 
+def _prs_unreadable(foto: Foto, project_id: str) -> bool:
+    """True when this tick could not read the project's open PRs."""
+    if any(gap.scope is GapScope.PRS and project_id in gap.project_ids for gap in foto.gaps):
+        return True
+    failed_repos = {repo.lower() for repo in foto.failed_gh_repos}
+    if not failed_repos:
+        return False
+    return any(
+        project.id == project_id
+        and project.github_repo
+        and project.github_repo.lower() in failed_repos
+        for project in foto.projects
+    )
+
+
+def _worker_moved_after(
+    session: SessionSnapshot,
+    declared_at: datetime,
+    known: frozenset[str] | None,
+) -> bool:
+    """True if a live non-orchestrator session is active, new, or moved after `declared_at`."""
+    if session.activity not in ("idle", "exited") or session.open_turn is not None:
+        return True
+    if known is not None and session.id not in known:
+        return True
+    if session.last_activity_at > declared_at or session.updated_at > declared_at:
+        return True
+    if session.progress is not None and session.progress.last_entry_at > declared_at:
+        return True
+    if session.last_turn is not None:
+        ended_at = session.last_turn.completed_at or session.last_turn.started_at
+        if session.last_turn.started_at > declared_at or ended_at > declared_at:
+            return True
+    return False
+
+
+def _project_closure(p: _Project, t: _Tick) -> ClosureSignal | None:
+    """Return the active closure declaration when the project is closed this tick."""
+    if p.orch.is_terminated:
+        return None
+    closure = p.orch.closure
+    if closure is None or closure.kind != "closed":
+        return None
+    declared_at = closure.declared_at
+    if declared_at > p.captured_at:
+        return None
+    if t.foto.reports_error is not None or _prs_unreadable(t.foto, p.id):
+        return None
+    if any(num in p.owned_prs for num in p.open_prs):
+        return None
+    known = t.baseline.known_session_ids()
+    for session in p.sessions:
+        if session.role == "orchestrator" or session.is_terminated:
+            continue
+        if _worker_moved_after(session, declared_at, known):
+            return None
+    worker_ids = {session.id for session in p.sessions if session.role == "worker"}
+    seen_at = _coordinator_seen_at(p.orch)
+    for report in t.foto.pending_reports:
+        if report.project_id != p.id or report.session_id not in worker_ids:
+            continue
+        if report.created_at > declared_at or _unseen_reports((report,), seen_at, p.captured_at):
+            return None
+    return closure
+
+
+def _f11(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F11: the project's live coordinator declared explicit closure with no later work."""
+    closure = t.closures[p.id]
+    return [
+        _fact(
+            "F11_project_closed",
+            p,
+            keys.f11(p.id, p.orch.id, closure.id),
+            f11_summary(closure.summary),
+            event_at=closure.declared_at,
+        )
+    ]
+
+
 # The rules of a project whose coordinator is alive, in order: F6/F7 mark the
 # sessions they spoke for before F1 looks at them, and F10 adds a dead worker the
-# same way. A terminated coordinator gets only `_f4`.
+# same way. A terminated coordinator gets only `_f4`; a closed project gets `_f11`.
 _RULES: tuple[_Rule, ...] = (_f6_f7, _f10, _f1, _f8, _f9, _reviews, _f2b, _f5)
 
 
@@ -687,6 +771,9 @@ def _remembered_cuts(
             continue
         project = project_index.get(memo.project_id)
         if project is None or project.orch.is_terminated:
+            continue
+        closure = t.closures.get(memo.project_id)
+        if closure is not None and memo.cut_at <= closure.declared_at:
             continue
         if (t.foto.captured_at - memo.cut_at).total_seconds() > t.config.cut_turn_fresh_seconds:
             continue
@@ -732,7 +819,13 @@ def detect(
     emitted: list[Hecho] = []
     for project in project_index.values():
         flagged: set[str] = set()
-        rules: Sequence[_Rule] = (_f4,) if project.orch.is_terminated else _RULES
+        if project.orch.is_terminated:
+            rules: Sequence[_Rule] = (_f4,)
+        elif (closure := _project_closure(project, tick)) is not None:
+            tick.closures[project.id] = closure
+            rules = (_f11,)
+        else:
+            rules = _RULES
         for rule in rules:
             emitted.extend(rule(project, tick, flagged))
 

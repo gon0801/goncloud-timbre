@@ -30,6 +30,7 @@ from timbre.baseline import (
 )
 from timbre.marks import Mark, Marks
 from timbre.models import (
+    KINDS,
     format_utc_timestamp,
 )
 from timbre.quota import QuotaBook, QuotaWait
@@ -75,8 +76,10 @@ class QueuedAlert:
         kind = data.get("kind")
         pid = data.get("project_id")
         # A queued alert written before `sticky` existed carries it in its kind: a
-        # nonstandard alert stays sticky on the way back.
-        sticky = kind in ("waiting_input_activity", "unknown_activity")
+        # nonstandard alert or a sticky fact kind stays sticky on the way back.
+        sticky = kind in ("waiting_input_activity", "unknown_activity") or (
+            isinstance(kind, str) and kind in KINDS and KINDS[kind].sticky  # type: ignore[index]
+        )
         return cls(
             fact_key=key if isinstance(key, str) else "",
             text=text if isinstance(text, str) else "",

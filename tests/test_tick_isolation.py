@@ -463,5 +463,100 @@ class TestDriftKeys(unittest.TestCase):
             self.assertIn(session_ls, state_of(Path(td))["sent_keys"])
 
 
+CLOSED_GET = json.dumps(
+    {
+        "transcript": {
+            "order": "oldest_first",
+            "turns": [
+                {
+                    "id": "turn-close",
+                    "state": "completed",
+                    "requestedAt": "2026-11-29T11:35:00Z",
+                    "startedAt": "2026-11-29T11:35:00Z",
+                    "completedAt": "2026-11-29T11:40:00Z",
+                }
+            ],
+            "entries": [
+                {
+                    "id": "id-close",
+                    "kind": "message",
+                    "role": "assistant",
+                    "origin": "provider",
+                    "streaming": False,
+                    "createdAt": "2026-11-29T11:39:00Z",
+                    "sequence": 10,
+                    "turnId": "turn-close",
+                    "text": "CIERRE_ENCARGO: Todo desplegado.",
+                }
+            ],
+        }
+    }
+)
+
+
+class TestAClosedProjectIsIsolated(unittest.TestCase):
+    """F11 obeys the same project isolation, offline stop and --only-project scope."""
+
+    def _closed_world(self) -> World:
+        world = World(
+            [
+                sess("alpha-orch", "alpha", "orchestrator", lastActivityAt="2026-11-29T11:40:00Z", updatedAt="2026-11-29T11:40:00Z"),
+                sess("alpha-1", "alpha", "worker", lastActivityAt="2026-11-29T11:30:00Z", updatedAt="2026-11-29T11:30:00Z"),
+            ],
+            projects=("alpha",),
+        )
+        world.transcripts["alpha-orch"] = CLOSED_GET
+        return world
+
+    def test_a_failed_orchestrator_transcript_read_skips_the_project(self) -> None:
+        for rc, stderr in (
+            (124, "command timed out after 10.0s"),
+            (1, "HTTP 403: Forbidden"),
+        ):
+            with self.subTest(stderr=stderr), tempfile.TemporaryDirectory() as td:
+                state_dir = Path(td)
+                world = self._closed_world()
+                world.fail("session", "get", "alpha-orch", rc=rc, stderr=stderr)
+                telegram = Telegram()
+                report = tick(state_dir, world, telegram, NOW)
+                self.assertEqual(report.status, "ok")
+                self.assertEqual(telegram.texts, [])
+                self.assertEqual(world.sends, [])
+                self.assertNotIn("f11:alpha:alpha-orch:id-close", state_of(state_dir).get("sent_keys", {}))
+                world.faults.clear()
+                self.assertEqual(tick(state_dir, world, telegram, NOW).status, "ok")
+                self.assertEqual(len(telegram.texts), 1)
+                self.assertIn("Encargo cerrado.", telegram.texts[0])
+
+    def test_closure_waits_cleanly_when_daemon_is_offline(self) -> None:
+        world = self._closed_world()
+        world.fail("status", "--json", rc=1, stderr="connection refused: daemon is not running")
+        telegram = Telegram()
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            self.assertEqual(tick(state_dir, world, telegram, NOW).status, "daemon_offline")
+            self.assertEqual(telegram.texts, [])
+            world.faults.clear()
+            self.assertEqual(tick(state_dir, world, telegram, NOW).status, "ok")
+            self.assertEqual(len(telegram.texts), 1)
+            self.assertIn("Encargo cerrado.", telegram.texts[0])
+
+    def test_closure_outside_only_project_is_untouched(self) -> None:
+        world = self._closed_world()
+        telegram = Telegram()
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            report = tick(
+                state_dir,
+                world,
+                telegram,
+                NOW,
+                config=TickConfig(only_projects=frozenset({"beta"})),
+            )
+            self.assertEqual(report.status, "ok")
+            self.assertEqual(telegram.texts, [])
+            self.assertNotIn("f11:alpha:alpha-orch:id-close", state_of(state_dir).get("sent_keys", {}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -420,7 +420,7 @@ class TestSessionSnapshot(ModelCase):
                 "completed_turns": [turn("turn-1").to_dict()],
                 "progress_readable": False,
                 "progress_covers_turn": True,
-                "last_turn_reply": "unknown", "last_turn_asked_at": None,
+                "last_turn_reply": "unknown", "last_turn_asked_at": None, "closure": None,
             },
         )
         self.assertIsInstance(dumped["pr_numbers"], list)
@@ -449,7 +449,7 @@ class TestSessionSnapshot(ModelCase):
                 "completed_turns",
                 "progress_readable",
                 "progress_covers_turn",
-                "last_turn_reply", "last_turn_asked_at",
+                "last_turn_reply", "last_turn_asked_at", "closure",
             ],
         )
 
@@ -464,7 +464,7 @@ class TestSessionSnapshot(ModelCase):
 
     def test_historical_defaults_for_every_optional_field(self) -> None:
         base = session().to_dict()
-        for key in ("last_turn", "activity_detail", "progress", "open_turn", "last_turn_asked_at"):
+        for key in ("last_turn", "activity_detail", "progress", "open_turn", "last_turn_asked_at", "closure"):
             loaded = SessionSnapshot.from_dict({k: v for k, v in base.items() if k != key})
             self.assertIsNone(getattr(loaded, key))
         for key in ("failed_turns", "completed_turns"):

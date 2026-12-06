@@ -776,6 +776,7 @@ def _notices_for(
                     text=david_hecho_message(notice.lead, foto.machine),
                     kind=notice.kind_label,
                     project_id=notice.project_id,
+                    sticky=KINDS[notice.lead.kind].sticky,
                 )
             )
             continue
