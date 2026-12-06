@@ -4,12 +4,16 @@ AO 0.15.3 omits `turns` when the window does not cross a turn boundary; a wider
 window retries once. The entries still date the worker's newest output, and an entry
 we cannot date must never be read as silence (plan §6.2). `_read_transcript` is the
 single entry point `read_foto` calls.
+
+`_parse_window` is the one AO -> Timbre frontier: it walks `transcript.entries` once
+into typed `TranscriptEntry` values, and every consumer below reads that window
+instead of the raw payload.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import re
 from typing import Any
@@ -53,55 +57,159 @@ _STOP_FAULTS: frozenset[AoFault] = frozenset({AoFault.OFFLINE, AoFault.TRANSIENT
 
 
 @dataclass(frozen=True, slots=True)
-class TranscriptRead:
-    """What one `ao session get` tells us: turns plus the newest durable entry."""
+class TranscriptEntry:
+    """One transcript entry, already reduced to the fields Timbre reads."""
 
-    last_turn: TurnSnapshot | None
-    open_turn: TurnSnapshot | None
-    progress: ProgressSnapshot | None
-    failed_turns: tuple[TurnSnapshot, ...] = ()
-    progress_readable: bool = True
-    progress_covers_turn: bool = True
-    completed_turns: tuple[TurnSnapshot, ...] = ()
-    last_turn_reply: TurnReply = "unknown"
-    last_turn_asked_at: datetime | None = None
-    closure: ClosureSignal | None = None
+    id: str | None
+    created_at: datetime | None
+    sequence: int | None
+    turn_id: str | None
+    role: str | None
+    kind: str | None
+    origin: str | None
+    activity_kind: str | None
+    streaming: bool
+    text: str | None
+    summary: str | None
+
+    @property
+    def is_model_input(self) -> bool:
+        return self.role == "user" or self.origin in ("human", "automation")
+
+    @property
+    def is_model_output(self) -> bool:
+        return self.role == "assistant"
+
+    @property
+    def stable_id(self) -> str | None:
+        """Stable episode id of one entry: id, else turnId, else seqN."""
+        for raw in (self.id, self.turn_id):
+            if raw is not None and raw.strip():
+                cleaned = raw.strip()
+                return None if ":" in cleaned else cleaned
+        return f"seq{self.sequence}" if self.sequence is not None else None
 
 
-def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
+@dataclass(frozen=True, slots=True)
+class TranscriptWindow:
+    """One `ao session get` payload, parsed once at the AO frontier."""
+
+    entries: tuple[TranscriptEntry, ...]
+    entries_readable: bool
+    oldest_first: bool
+    has_more_before: bool | None
+    has_turns: bool
+    turns: tuple[Any, ...] = ()
+    turns_shape_error: str | None = None
+    payload_error: str | None = None
+
+
+def _text_field(item: Mapping[str, Any], key: str) -> str | None:
+    """A string field of one raw entry, or None when the value is anything else."""
+    raw = item.get(key)
+    return raw if isinstance(raw, str) else None
+
+
+def _transcript_entry(item: Mapping[str, Any]) -> TranscriptEntry:
+    """Reduce one raw entry to the fields Timbre reads; never raises on a bad value."""
+    raw_turn = item.get("turnId")
+    return TranscriptEntry(
+        id=_text_field(item, "id"),
+        created_at=_entry_at(item),
+        sequence=_entry_sequence(item),
+        turn_id=raw_turn if isinstance(raw_turn, str) and raw_turn else None,
+        role=_text_field(item, "role"),
+        kind=_text_field(item, "kind"),
+        origin=_text_field(item, "origin"),
+        activity_kind=_text_field(item, "activityKind"),
+        streaming=item.get("streaming") is True,
+        text=_text_field(item, "text"),
+        summary=_text_field(item, "summary"),
+    )
+
+
+def _parse_window(payload: Any) -> TranscriptWindow:
+    """Parse one `ao session get` payload into the typed window every reader uses.
+
+    A missing payload or transcript is a `payload_error` that `_read_transcript`
+    turns into a shape error; an unreadable `entries` degrades to
+    `entries_readable=False` instead of raising.
+    """
+    if not isinstance(payload, Mapping):
+        return TranscriptWindow(
+            entries=(),
+            entries_readable=False,
+            oldest_first=False,
+            has_more_before=None,
+            has_turns=False,
+            payload_error="session get payload is not a JSON object",
+        )
+    transcript = payload.get("transcript")
+    if not isinstance(transcript, Mapping):
+        return TranscriptWindow(
+            entries=(),
+            entries_readable=False,
+            oldest_first=False,
+            has_more_before=None,
+            has_turns=False,
+            payload_error="session get payload is missing the 'transcript' object",
+        )
+    raw_more = transcript.get("hasMoreBefore")
+    has_more_before = raw_more if isinstance(raw_more, bool) else None
+    has_turns = "turns" in transcript and transcript.get("turns") is not None
+    turns: tuple[Any, ...] = ()
+    turns_shape_error: str | None = None
+    if has_turns:
+        raw_turns = transcript.get("turns")
+        if not isinstance(raw_turns, list):
+            turns_shape_error = "field 'turns' must be a list"
+        else:
+            turns = tuple(raw_turns)
+    raw_entries = transcript.get("entries")
+    if not isinstance(raw_entries, list):
+        return TranscriptWindow(
+            entries=(),
+            entries_readable=False,
+            oldest_first=False,
+            has_more_before=has_more_before,
+            has_turns=has_turns,
+            turns=turns,
+            turns_shape_error=turns_shape_error,
+        )
+    entries = tuple(
+        _transcript_entry(item) for item in raw_entries if isinstance(item, Mapping)
+    )
+    return TranscriptWindow(
+        entries=entries,
+        entries_readable=True,
+        oldest_first=transcript.get("order", "oldest_first") == "oldest_first",
+        has_more_before=has_more_before,
+        has_turns=has_turns,
+        turns=turns,
+        turns_shape_error=turns_shape_error,
+    )
+
+
+def _parse_progress(window: TranscriptWindow) -> tuple[ProgressSnapshot | None, bool]:
     """Return the newest output the harness produced, and whether we could look.
 
     "No readable output" and "no output" lead to different notices: the first is
     silence of ours, the second the worker's. Only a readable window with either
     no entry or a dated one justifies a claim about the worker.
     """
-    if not isinstance(payload, dict):
-        return None, False
-    transcript = payload.get("transcript")
-    if not isinstance(transcript, dict):
-        return None, False
-    raw_entries = transcript.get("entries")
-    if not isinstance(raw_entries, list):
+    if not window.entries_readable:
         return None, False
 
     newest_at: datetime | None = None
-    newest_entry: Mapping[str, Any] | None = None
+    newest_entry: TranscriptEntry | None = None
     newest_sequence: int | None = None
     undated_sequences: list[int] = []
     undated_unordered = False
-    for item in raw_entries:
-        if not isinstance(item, Mapping):
+    for entry in window.entries:
+        if entry.is_model_input:
             continue
-        if _is_model_input(item):
-            continue
-        sequence = _entry_sequence(item)
-        raw_at = item.get("createdAt")
-        entry_at: datetime | None = None
-        if isinstance(raw_at, str) and raw_at:
-            try:
-                entry_at = parse_utc_timestamp(raw_at)
-            except ValueError:
-                entry_at = None
+        sequence = entry.sequence
+        entry_at = entry.created_at
         if entry_at is None:
             if sequence is None:
                 undated_unordered = True
@@ -110,7 +218,7 @@ def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
             continue
         if newest_at is None or entry_at > newest_at:
             newest_at = entry_at
-            newest_entry = item
+            newest_entry = entry
             newest_sequence = sequence
 
     if newest_at is None or newest_entry is None:
@@ -127,13 +235,11 @@ def _parse_progress(payload: Any) -> tuple[ProgressSnapshot | None, bool]:
         if newest_sequence is None or max(undated_sequences) > newest_sequence:
             return None, False
 
-    raw_turn_id = newest_entry.get("turnId")
-    turn_id = raw_turn_id if isinstance(raw_turn_id, str) and raw_turn_id else None
     return (
         ProgressSnapshot(
             last_entry_at=newest_at,
             last_step=_describe_entry(newest_entry),
-            turn_id=turn_id,
+            turn_id=newest_entry.turn_id,
         ),
         True,
     )
@@ -154,20 +260,11 @@ def _entry_sequence(entry: Mapping[str, Any]) -> int | None:
     return None
 
 
-def _is_model_input(entry: Mapping[str, Any]) -> bool:
-    """Return True for an entry that carries a prompt into the session."""
-    if entry.get("role") == "user":
-        return True
-    return entry.get("origin") in ("human", "automation")
-
-
-def _is_model_output(entry: Mapping[str, Any]) -> bool:
-    """Return True for the model's own reply: the only answer a turn can leave."""
-    return entry.get("role") == "assistant"
-
-
 def _entry_at(entry: Mapping[str, Any]) -> datetime | None:
-    """The instant of one transcript entry, or None when it cannot be read."""
+    """The instant of one transcript entry, or None when it cannot be read.
+
+    The single place where an entry's `createdAt` becomes a `datetime`.
+    """
     raw = entry.get("createdAt")
     if not isinstance(raw, str) or not raw:
         return None
@@ -175,17 +272,6 @@ def _entry_at(entry: Mapping[str, Any]) -> datetime | None:
         return parse_utc_timestamp(raw)
     except ValueError:
         return None
-
-
-def _entry_id(entry: Mapping[str, Any]) -> str | None:
-    """Stable episode id of one transcript entry: id, else turnId, else seqN."""
-    for key in ("id", "turnId"):
-        raw = entry.get(key)
-        if isinstance(raw, str) and raw.strip():
-            cleaned = raw.strip()
-            return None if ":" in cleaned else cleaned
-    seq = _entry_sequence(entry)
-    return f"seq{seq}" if seq is not None else None
 
 
 def _parse_declaration_lines(text: str) -> tuple[ClosureKind, str, bool] | None:
@@ -215,7 +301,7 @@ def _parse_declaration_lines(text: str) -> tuple[ClosureKind, str, bool] | None:
 
 
 def _parse_closure(
-    payload: Any, open_turn: TurnSnapshot | None
+    window: TranscriptWindow, open_turn: TurnSnapshot | None
 ) -> tuple[ClosureSignal | None, bool]:
     """Newest explicit closure/reopen declaration from an orchestrator's transcript.
 
@@ -223,43 +309,43 @@ def _parse_closure(
     visible declaration line was elided by `--cap 400`, so a caller may re-read once
     with `--cap 0` and still fail open (`None`) if that re-read fails.
     """
-    transcript = payload.get("transcript") if isinstance(payload, Mapping) else None
-    entries = transcript.get("entries") if isinstance(transcript, Mapping) else None
-    if not isinstance(entries, list) or transcript.get("order", "oldest_first") != "oldest_first":
+    if not window.entries_readable or not window.oldest_first:
         return None, False
     latest: ClosureSignal | None = None
     latest_truncated = False
-    for item in entries:
-        if not isinstance(item, Mapping):
+    for entry in window.entries:
+        if entry.role != "assistant" or entry.kind != "message":
             continue
-        if item.get("role") != "assistant" or item.get("kind") != "message":
+        if entry.streaming:
             continue
-        if item.get("streaming") is True:
+        if open_turn is not None and entry.turn_id == open_turn.id:
             continue
-        if open_turn is not None and item.get("turnId") == open_turn.id:
+        if entry.text is None:
             continue
-        raw_text = item.get("text")
-        if not isinstance(raw_text, str):
-            continue
-        parsed = _parse_declaration_lines(raw_text)
+        parsed = _parse_declaration_lines(entry.text)
         if parsed is None:
             continue
         kind, summary, truncated = parsed
-        declared_at = _entry_at(item)
-        entry_id = _entry_id(item)
         if truncated:
             latest = None
             latest_truncated = True
             continue
         latest_truncated = False
-        if declared_at is None or entry_id is None:
+        if entry.created_at is None or entry.stable_id is None:
             latest = None
             continue
-        latest = ClosureSignal(id=entry_id, kind=kind, declared_at=declared_at, summary=summary)
+        latest = ClosureSignal(
+            id=entry.stable_id,
+            kind=kind,
+            declared_at=entry.created_at,
+            summary=summary,
+        )
     return latest, latest_truncated
 
 
-def _turn_reply(payload: Any, turn: TurnSnapshot | None) -> tuple[TurnReply, datetime | None]:
+def _turn_reply(
+    window: TranscriptWindow, turn: TurnSnapshot | None
+) -> tuple[TurnReply, datetime | None]:
     """Return whether `turn` left its own reply, and when it was last asked.
 
     A turn was answered when an assistant message of that turn lands at or after its
@@ -269,21 +355,19 @@ def _turn_reply(payload: Any, turn: TurnSnapshot | None) -> tuple[TurnReply, dat
     """
     if turn is None:
         return "unknown", None
-    transcript = payload.get("transcript") if isinstance(payload, Mapping) else None
-    entries = transcript.get("entries") if isinstance(transcript, Mapping) else None
-    if not isinstance(entries, list) or transcript.get("order", "oldest_first") != "oldest_first":
+    if not window.entries_readable or not window.oldest_first:
         return "unknown", None
     asked: tuple[datetime, int] | None = None
     replied: tuple[datetime, int] | None = None
-    for position, item in enumerate(entries):
-        if not isinstance(item, Mapping) or item.get("turnId") != turn.id:
+    for position, entry in enumerate(window.entries):
+        if entry.turn_id != turn.id:
             continue
-        at = _entry_at(item)
+        at = entry.created_at
         if at is None:
             return "unknown", None
-        if _is_model_input(item):
+        if entry.is_model_input:
             asked = (at, position)
-        elif _is_model_output(item):
+        elif entry.is_model_output:
             replied = (at, position)
     if asked is None:
         return "unknown", None
@@ -291,14 +375,12 @@ def _turn_reply(payload: Any, turn: TurnSnapshot | None) -> tuple[TurnReply, dat
     return reply, asked[0]
 
 
-def _describe_entry(entry: Mapping[str, Any]) -> str:
+def _describe_entry(entry: TranscriptEntry) -> str:
     """Name the last step in plain words for the coordinator's alert."""
-    kind = entry.get("activityKind") or entry.get("kind")
-    label = kind if isinstance(kind, str) and kind else "entrada"
-    summary = entry.get("summary")
-    if not isinstance(summary, str):
-        summary = entry.get("text")
-    detail = " ".join(summary.split()) if isinstance(summary, str) else ""
+    kind = entry.activity_kind or entry.kind
+    label = kind if kind else "entrada"
+    detail_source = entry.summary if entry.summary is not None else entry.text
+    detail = " ".join(detail_source.split()) if detail_source is not None else ""
     if not detail:
         return label
     return f"{label}: {detail[:120]}"
@@ -378,24 +460,20 @@ def _newest_orderable(
     return newest
 
 
-def _parse_turns(payload: Any) -> ParsedTurns | str:
+def _parse_turns(window: TranscriptWindow) -> ParsedTurns | str:
     """Pick the newest finished and running turns, and retain all failures and completions."""
-    if not isinstance(payload, dict):
-        return "session get payload is not a JSON object"
-    transcript = payload.get("transcript")
-    if not isinstance(transcript, dict):
-        return "session get payload is missing the 'transcript' object"
-    if "turns" not in transcript or transcript.get("turns") is None:
+    if window.payload_error is not None:
+        return window.payload_error
+    if not window.has_turns:
         return ParsedTurns(last_finished=None, running=None, failed=())
-    raw_turns = transcript.get("turns")
-    if not isinstance(raw_turns, list):
-        return "field 'turns' must be a list"
+    if window.turns_shape_error is not None:
+        return window.turns_shape_error
 
     finished: list[TurnSnapshot] = []
     running: list[TurnSnapshot] = []
     unknown_positions: list[datetime] = []
     unorderable_unknown = False
-    for item in raw_turns:
+    for item in window.turns:
         if not isinstance(item, dict):
             return "turn item is not an object"
         turn_id = item.get("id")
@@ -434,7 +512,7 @@ def _parse_turns(payload: Any) -> ParsedTurns | str:
     )
 
 
-def _window_covers_turn(payload: Mapping[str, Any], open_turn: TurnSnapshot | None) -> bool:
+def _window_covers_turn(window: TranscriptWindow, open_turn: TurnSnapshot | None) -> bool:
     """Return True when the window reaches back to the open turn's first instant.
 
     The notice may only claim "no output since the turn started" when this is True.
@@ -442,26 +520,15 @@ def _window_covers_turn(payload: Mapping[str, Any], open_turn: TurnSnapshot | No
     """
     if open_turn is None:
         return True
-    transcript = payload.get("transcript")
-    if not isinstance(transcript, Mapping):
-        return False
-    has_more = transcript.get("hasMoreBefore")
-    if has_more is False:
+    if window.has_more_before is False:
         return True
     # A missing flag is drift, not proof that the window reached the beginning.
-    raw_entries = transcript.get("entries")
-    if not isinstance(raw_entries, list):
+    if not window.entries_readable:
         return False
     earliest: datetime | None = None
-    for item in raw_entries:
-        if not isinstance(item, Mapping):
-            continue
-        raw_at = item.get("createdAt")
-        if not isinstance(raw_at, str) or not raw_at:
-            continue
-        try:
-            entry_at = parse_utc_timestamp(raw_at)
-        except ValueError:
+    for entry in window.entries:
+        entry_at = entry.created_at
+        if entry_at is None:
             continue
         if earliest is None or entry_at < earliest:
             earliest = entry_at
@@ -478,11 +545,45 @@ def _quota_error_lost_its_middle(parsed: ParsedTurns) -> bool:
     return False
 
 
+def _reread_uncapped(
+    client: AoClient,
+    session: SessionSnapshot,
+    window_size: int,
+    *,
+    expect_turns: bool,
+) -> tuple[TranscriptWindow, ParsedTurns | None] | None:
+    """Re-read the same window with no cap, when the cap hid a quota hour or closure line.
+
+    Returns `None` when the re-read fails or, for a turn read, when its turns cannot
+    be parsed: the caller then keeps the capped reading (or fails open for closure).
+    """
+    template = (
+        f"ao session get <session> --transcript {window_size} "
+        f"--cap {TURN_TRANSCRIPT_FULL_CAP} --json"
+    )
+    payload = client.read(
+        template,
+        [session.id],
+        item_scoped=True,
+        want_object=True,
+        counted=False,
+    )
+    if isinstance(payload, AoError):
+        return None
+    window = _parse_window(payload)
+    if not expect_turns:
+        return window, None
+    parsed = _parse_turns(window)
+    if isinstance(parsed, str):
+        return None
+    return window, parsed
+
+
 def _read_transcript(
     client: AoClient,
     session: SessionSnapshot,
-) -> TranscriptRead | None | AoError:
-    """Read the newest transcript window: turns plus the newest entry that dates it.
+) -> SessionSnapshot | AoError:
+    """Read the newest transcript window and return the enriched session.
 
     AO 0.15.3 omits `turns` when the requested entry window does not cross a turn
     boundary. That is not a contract error: retry once with a wider window, then
@@ -491,98 +592,96 @@ def _read_transcript(
     windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
     progress: ProgressSnapshot | None = None
     progress_readable = True
-    last_payload: dict[str, Any] | None = None
-    last_window = TURN_TRANSCRIPT_ENTRIES
+    last_window: TranscriptWindow | None = None
+    last_size = TURN_TRANSCRIPT_ENTRIES
 
-    for window in windows:
+    for window_size in windows:
         template = (
-            f"ao session get <session> --transcript {window} --cap {TURN_TRANSCRIPT_CAP} --json"
+            f"ao session get <session> --transcript {window_size} "
+            f"--cap {TURN_TRANSCRIPT_CAP} --json"
         )
         turn_payload = client.read(template, [session.id], item_scoped=True, want_object=True)
         if isinstance(turn_payload, AoError):
             if turn_payload.fault not in _STOP_FAULTS and turn_payload.mentions(
                 _NO_TRANSCRIPT_MARKERS
             ):
-                return None
+                return session
             return turn_payload
-        transcript = turn_payload.get("transcript")
-        if not isinstance(transcript, dict):
-            return client.shape_error(
-                template, [session.id], "session get payload is missing the 'transcript' object"
-            )
-        last_payload = turn_payload
+        window = _parse_window(turn_payload)
+        if window.payload_error is not None:
+            return client.shape_error(template, [session.id], window.payload_error)
         last_window = window
-        parsed_progress, entries_readable = _parse_progress(turn_payload)
+        last_size = window_size
+        parsed_progress, entries_readable = _parse_progress(window)
         if not entries_readable:
             progress_readable = False
         elif parsed_progress is not None:
             progress = parsed_progress
-        if "turns" not in transcript or transcript.get("turns") is None:
+        if not window.has_turns:
             continue
-        parsed_turns = _parse_turns(turn_payload)
+        parsed_turns = _parse_turns(window)
         if isinstance(parsed_turns, str):
             return client.shape_error(template, [session.id], parsed_turns)
         closure: ClosureSignal | None = None
         closure_truncated = False
         if session.role == "orchestrator":
-            closure, closure_truncated = _parse_closure(turn_payload, parsed_turns.running)
+            closure, closure_truncated = _parse_closure(window, parsed_turns.running)
         if _quota_error_lost_its_middle(parsed_turns) or closure_truncated:
             # The cap elided a quota error or the newest closure line. Re-read the
             # same window with no cap: only the number changes, the read stays the same.
-            full_payload = client.read(
-                f"ao session get <session> --transcript {window} "
-                f"--cap {TURN_TRANSCRIPT_FULL_CAP} --json",
-                [session.id],
-                item_scoped=True,
-                want_object=True,
-                counted=False,
+            reread = _reread_uncapped(
+                client, session, window_size, expect_turns=True
             )
-            if not isinstance(full_payload, AoError):
-                full_turns = _parse_turns(full_payload)
-                if not isinstance(full_turns, str):
-                    full_progress, full_readable = _parse_progress(full_payload)
+            if reread is not None:
+                full_window, full_turns = reread
+                if full_turns is not None:
                     parsed_turns = full_turns
-                    turn_payload = full_payload
+                    window = full_window
+                    full_progress, full_readable = _parse_progress(full_window)
                     if full_readable and full_progress is not None:
                         progress = full_progress
                         progress_readable = True
                     if session.role == "orchestrator":
-                        closure, _ = _parse_closure(full_payload, parsed_turns.running)
-        reply, asked_at = _turn_reply(turn_payload, parsed_turns.last_finished)
-        return TranscriptRead(
+                        closure, _ = _parse_closure(full_window, parsed_turns.running)
+        reply, asked_at = _turn_reply(window, parsed_turns.last_finished)
+        return replace(
+            session,
             last_turn=parsed_turns.last_finished,
             open_turn=parsed_turns.running,
             progress=progress,
             failed_turns=parsed_turns.failed,
             completed_turns=parsed_turns.completed,
             progress_readable=progress_readable,
-            progress_covers_turn=_window_covers_turn(turn_payload, parsed_turns.running),
+            progress_covers_turn=_window_covers_turn(window, parsed_turns.running),
             last_turn_reply=reply,
             last_turn_asked_at=asked_at,
             closure=closure,
         )
+
     fallback_closure: ClosureSignal | None = None
-    if session.role == "orchestrator" and last_payload is not None:
-        fallback_closure, fallback_truncated = _parse_closure(last_payload, None)
+    if session.role == "orchestrator" and last_window is not None:
+        fallback_closure, fallback_truncated = _parse_closure(last_window, None)
         if fallback_truncated:
-            full_payload = client.read(
-                f"ao session get <session> --transcript {last_window} "
-                f"--cap {TURN_TRANSCRIPT_FULL_CAP} --json",
-                [session.id],
-                item_scoped=True,
-                want_object=True,
-                counted=False,
+            reread = _reread_uncapped(
+                client, session, last_size, expect_turns=False
             )
-            if not isinstance(full_payload, AoError):
-                fallback_closure, _ = _parse_closure(full_payload, None)
-                full_progress, full_readable = _parse_progress(full_payload)
+            if reread is not None:
+                full_window, _ = reread
+                fallback_closure, _ = _parse_closure(full_window, None)
+                full_progress, full_readable = _parse_progress(full_window)
                 if full_readable and full_progress is not None:
                     progress = full_progress
                     progress_readable = True
-    return TranscriptRead(
+    return replace(
+        session,
         last_turn=None,
         open_turn=None,
         progress=progress,
+        failed_turns=(),
+        completed_turns=(),
         progress_readable=progress_readable,
+        progress_covers_turn=True,
+        last_turn_reply="unknown",
+        last_turn_asked_at=None,
         closure=fallback_closure,
     )

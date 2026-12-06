@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import ntpath
@@ -606,24 +606,7 @@ class _FotoReader:
                 self._leave_gap(transcript_read, session.project_id, session.id)
                 enriched.append(session)
                 continue
-            if transcript_read is None:
-                enriched.append(session)
-                continue
-            enriched.append(
-                replace(
-                    session,
-                    last_turn=transcript_read.last_turn,
-                    open_turn=transcript_read.open_turn,
-                    progress=transcript_read.progress,
-                    failed_turns=transcript_read.failed_turns,
-                    completed_turns=transcript_read.completed_turns,
-                    progress_readable=transcript_read.progress_readable,
-                    progress_covers_turn=transcript_read.progress_covers_turn,
-                    last_turn_reply=transcript_read.last_turn_reply,
-                    last_turn_asked_at=transcript_read.last_turn_asked_at,
-                    closure=transcript_read.closure,
-                )
-            )
+            enriched.append(transcript_read)
         return enriched
 
     def _reviews(self, sessions: list[SessionSnapshot]) -> list[ReviewSnapshot]:

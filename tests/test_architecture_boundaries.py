@@ -711,6 +711,114 @@ def v1_compat_offenders(root: Path = PACKAGE) -> list[str]:
     return [f"{where}:{line}:{token}" for where, line, token in sorted(found)]
 
 
+# PR5: one AO -> Timbre frontier. Entry dates are parsed in `_entry_at` only, the
+# window consumers read `TranscriptWindow`, and `lector.py` never copies the
+# transcript fields one by one out of a separate return type.
+TRANSCRIPT_ENTRY_DATE_OWNERS = frozenset({"_entry_at", "_parse_turn", "_unknown_turn_position"})
+TRANSCRIPT_WINDOW_CONSUMERS = (
+    "_parse_progress",
+    "_parse_closure",
+    "_turn_reply",
+    "_window_covers_turn",
+    "_parse_turns",
+)
+TRANSCRIPT_COPY_FIELDS = frozenset({
+    "last_turn", "open_turn", "progress", "failed_turns", "completed_turns",
+    "progress_readable", "progress_covers_turn", "last_turn_reply",
+    "last_turn_asked_at", "closure",
+})
+
+
+def transcript_date_owners(path: Path) -> set[str]:
+    """Functions that call `parse_utc_timestamp` in one module."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    owners: set[str] = set()
+    for func in (
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ):
+        for node in ast.walk(func):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "parse_utc_timestamp"
+            ):
+                owners.add(func.name)
+    return owners
+
+
+def transcript_copy_offenders(path: Path) -> list[str]:
+    """Calls in one module that copy transcript fields by keyword, as `file:line:field`."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for keyword in node.keywords:
+            if keyword.arg in TRANSCRIPT_COPY_FIELDS:
+                found.append(f"{path.name}:{node.lineno}:{keyword.arg}")
+    return found
+
+
+class TestTranscriptWindowHasOneFrontier(unittest.TestCase):
+    def test_entry_dates_are_parsed_in_one_place(self) -> None:
+        self.assertEqual(
+            transcript_date_owners(PACKAGE / "transcripts.py"),
+            TRANSCRIPT_ENTRY_DATE_OWNERS,
+            "entries must date themselves through `_entry_at`; turns keep their own readers",
+        )
+
+    def test_every_window_consumer_reads_the_typed_window(self) -> None:
+        path = PACKAGE / "transcripts.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        functions = {
+            node.name: node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        for name in TRANSCRIPT_WINDOW_CONSUMERS:
+            self.assertIn(name, functions)
+            self.assertEqual(
+                ast.unparse(functions[name].args.args[0].annotation),
+                "TranscriptWindow",
+                f"{name} must read the parsed window, not the raw payload",
+            )
+
+    def test_the_lector_no_longer_copies_transcript_fields(self) -> None:
+        self.assertEqual(transcript_copy_offenders(PACKAGE / "lector.py"), [])
+        for name in ("transcripts.py", "lector.py"):
+            self.assertNotIn(
+                "TranscriptRead", (PACKAGE / name).read_text(encoding="utf-8")
+            )
+
+    def test_the_lint_catches_a_second_frontier(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "transcripts.py").write_text(
+                "def _entry_at(entry):\n"
+                "    return parse_utc_timestamp(entry)\n"
+                "def _parse_progress(payload):\n"
+                "    return parse_utc_timestamp(payload)\n",
+                encoding="utf-8",
+            )
+            (pkg / "lector.py").write_text(
+                "replace(session, last_turn=read.last_turn)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                transcript_date_owners(pkg / "transcripts.py"),
+                {"_entry_at", "_parse_progress"},
+            )
+            self.assertEqual(
+                transcript_copy_offenders(pkg / "lector.py"),
+                ["lector.py:1:last_turn"],
+            )
+
+
 class TestNoV1CodePathsRemain(unittest.TestCase):
     def test_no_v1_code_paths_remain(self) -> None:
         self.assertEqual(
