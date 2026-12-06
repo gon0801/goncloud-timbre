@@ -521,7 +521,9 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
             dry_report = self._tick(
                 state_dir, world, now, config=TickConfig(dry_run=True)
             )
-            outcome = read_foto(runner=world, ao_bin="ao", gh_bin="gh", now=lambda: now)
+            outcome = read_foto(
+                machine="mac.lan", runner=world, ao_bin="ao", gh_bin="gh", now=lambda: now
+            )
             foto = outcome.foto  # type: ignore[attr-defined]
             self.assertIsInstance(foto, Foto)
             foto_path = Path(td) / "foto.json"
