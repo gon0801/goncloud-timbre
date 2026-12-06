@@ -701,7 +701,7 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
         wait = self.wait()
         self.assertEqual(wait.since, self.at(9, 10, 20))
         self.assertIsNone(wait.resume_at)
-        self.assertEqual(wait.seen_turn_ids, ["new-quota"])
+        self.assertEqual(wait.seen_turn_ids, ("new-quota",))
         self.assertTrue(
             any(
                 a["event"] == "suppressed_quota_wait" and a["kind"] == "F1_worker_idle"

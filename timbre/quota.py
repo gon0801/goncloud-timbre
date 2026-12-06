@@ -9,8 +9,9 @@ The kind is what the notice may promise: an hour (quota), no hour (balance), or
 that Timbre does not know (anything unrecognised). What that notice prints lives in
 `timbre.texts`.
 
-`step` and `after_probes` are the whole machine and they are pure: they read a
-`QuotaBook` and a `Foto`, never mutate either, never send and never read AO. A
+`step`, `after_probes` and `ack_notice` are the whole machine and they are pure:
+they read a `QuotaBook`, never change it (the waits themselves are frozen), never
+send and never read AO. A
 balance with no provider name in its error text asks the injected
 `default_provider` for the project's model, which is the one read the caller
 performs; everything else the dispatcher needs is returned as notices and events.
@@ -187,13 +188,17 @@ def next_check_after_probe(
 # -- the persisted piece ------------------------------------------------------------
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class QuotaWait:
     """A project held while one of its providers is stopped, whatever the kind.
 
     The source turn anchors probe keys. The kind decides what the notice may
     promise and how often the coordinator is touched; the hour, when there is one,
     can come from a later failure than the source turn.
+
+    Frozen: a book that was already handed to the dispatcher can never be changed
+    through one of its waits, so `step`, `after_probes` and `ack_notice` return new
+    values instead of writing through the ones they were given.
     """
 
     since: datetime
@@ -201,13 +206,19 @@ class QuotaWait:
     source_turn_id: str
     resume_at: datetime | None
     next_check: datetime
-    seen_turn_ids: list[str] = field(default_factory=list)
+    seen_turn_ids: tuple[str, ...] = ()
     probe_seq: int = 0
     resume_source: tuple[datetime, str] | None = None
     notice_pending: bool = False
     kind: ProviderStopKind = ProviderStopKind.UNKNOWN
     provider: str | None = None
     default_provider: str | None = None
+
+    def __post_init__(self) -> None:
+        # A hand-built fixture may pass a list: normalize it once, on construction,
+        # so every wait that exists keeps its immutable tuple from then on.
+        if not isinstance(self.seen_turn_ids, tuple):
+            object.__setattr__(self, "seen_turn_ids", tuple(self.seen_turn_ids))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -247,12 +258,12 @@ class QuotaWait:
         source_turn_id = str(data.get("source_turn_id", ""))
         seen_raw = data.get("seen_turn_ids")
         seen_turn_ids = (
-            [i for i in seen_raw if isinstance(i, str)]
+            tuple(i for i in seen_raw if isinstance(i, str))
             if isinstance(seen_raw, list)
-            else []
+            else ()
         )
         if not seen_turn_ids and source_turn_id:
-            seen_turn_ids = [source_turn_id]
+            seen_turn_ids = (source_turn_id,)
         resume_source = None
         source_raw = data.get("resume_source")
         if (
@@ -413,7 +424,9 @@ def step(
     `default_provider(project_id, role)` is asked only for a balance the error text
     named no provider for; it is injected so the machine itself never reads AO.
     """
-    waits = {pid: _copy_wait(wait) for pid, wait in book.waits.items()}
+    # A shallow copy of the map: the waits themselves are frozen, so a project this
+    # tick does not touch comes back as the same value it went in with.
+    waits = dict(book.waits)
     # Ordered, not a set: a project this tick does not touch must come back with the
     # same `ignored_failed_turns` order the state file had.
     answered = {pid: list(ids) for pid, ids in book.answered.items()}
@@ -490,7 +503,7 @@ def _resolve_wait(
     default_provider: ProviderLookup,
     events: list[Event],
 ) -> QuotaWait | None:
-    """Bring one project's wait up to date; the local copies are what get mutated."""
+    """Bring one project's wait up to date; the local map is where the new one lands."""
     wait = waits.get(pid)
     had_wait = wait is not None
     wait, active = _close_on_healthy_turn(pid, wait, turns, answered, events)
@@ -500,7 +513,16 @@ def _resolve_wait(
         active = _recent_failures(active, had_wait, now)
     if not active:
         return wait
-    wait = _advance_wait(pid, wait, active, now, default_provider, events)
+    stop, stop_session, resume_source = _blocking_stop(active)
+    if wait is None:
+        wait, decided = _open_wait(
+            pid, active, stop, stop_session, resume_source, now, default_provider
+        )
+    else:
+        wait, decided = _update_wait(
+            pid, wait, active, stop, stop_session, resume_source, now, default_provider
+        )
+    events.extend(decided)
     waits[pid] = wait
     return wait
 
@@ -561,59 +583,77 @@ def _recent_failures(
     ]
 
 
-def _advance_wait(
+def _open_wait(
     pid: str,
-    wait: QuotaWait | None,
     active: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
+    stop: ProviderStop | None,
+    stop_session: SessionSnapshot | None,
+    resume_source: tuple[datetime, str] | None,
     now: datetime,
     default_provider: ProviderLookup,
-    events: list[Event],
-) -> QuotaWait:
-    """Open the wait, or move the existing one: new turns, a new kind, a new hour."""
-    stop, stop_session, resume_source = _blocking_stop(active)
+) -> tuple[QuotaWait, tuple[Event, ...]]:
+    """The wait a project starts with, and the one event that announces it."""
+    since, source_session, source_turn = active[0]
     _, session, turn = active[-1]
-    entered = wait is None
-    if wait is None:
-        since, source_session, source_turn = active[0]
-        kind = stop.kind if stop is not None else ProviderStopKind.UNKNOWN
-        provider = stop.provider if stop is not None else None
-        default = None
-        if kind is ProviderStopKind.BALANCE and provider is None:
-            default = default_provider(pid, (stop_session or session).role)
-        wait = QuotaWait(
-            since=since,
-            source_session_id=source_session.id,
-            source_turn_id=source_turn.id,
-            resume_at=stop.resume_at if kind is ProviderStopKind.QUOTA_WITH_TIME else None,
-            next_check=entry_next_check(kind, since, now),
-            notice_pending=True,
-            kind=kind,
-            provider=provider,
-            default_provider=default,
-        )
-        if wait.resume_at is not None:
-            wait.resume_source = resume_source
-            # A first hour already spent means this tick is the first touch.
-            wait.next_check = max(wait.resume_at, now)
+    kind = stop.kind if stop is not None else ProviderStopKind.UNKNOWN
+    provider = stop.provider if stop is not None else None
+    default = None
+    if kind is ProviderStopKind.BALANCE and provider is None:
+        default = default_provider(pid, (stop_session or session).role)
+    resume_at = stop.resume_at if kind is ProviderStopKind.QUOTA_WITH_TIME else None
+    wait = QuotaWait(
+        since=since,
+        source_session_id=source_session.id,
+        source_turn_id=source_turn.id,
+        resume_at=resume_at,
+        next_check=entry_next_check(kind, since, now),
+        seen_turn_ids=tuple(seen.id for _, _, seen in active),
+        notice_pending=True,
+        kind=kind,
+        provider=provider,
+        default_provider=default,
+    )
+    if resume_at is not None:
+        # A first hour already spent means this tick is the first touch.
+        wait = replace(wait, resume_source=resume_source, next_check=max(resume_at, now))
+    return wait, (_quota_wait_event("quota_wait_enter", pid, session.id, turn.id, wait),)
 
-    new_ids = [turn.id for _, _, turn in active if turn.id not in wait.seen_turn_ids]
-    wait.seen_turn_ids.extend(new_ids)
+
+def _update_wait(
+    pid: str,
+    wait: QuotaWait,
+    active: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
+    stop: ProviderStop | None,
+    stop_session: SessionSnapshot | None,
+    resume_source: tuple[datetime, str] | None,
+    now: datetime,
+    default_provider: ProviderLookup,
+) -> tuple[QuotaWait, tuple[Event, ...]]:
+    """Absorb a new failure or a new hour into the wait already on disk."""
+    _, session, turn = active[-1]
+    events: list[Event] = []
+    new_ids = tuple(seen.id for _, _, seen in active if seen.id not in wait.seen_turn_ids)
+    if new_ids:
+        wait = replace(wait, seen_turn_ids=wait.seen_turn_ids + new_ids)
     # A later failure that knows less never downgrades the wait: a retry without an
     # hour is expected, and it must not reschedule the cadence.
     kind_changed = stop is not None and supersedes(stop.kind, wait.kind)
     if kind_changed:
         # The blocker changed under the same wait. Only money wakes David again: a
         # quota hour that moved is not news he can act on.
-        wait.kind = stop.kind
-        wait.provider = stop.provider
-        wait.default_provider = None
-        if stop.kind is ProviderStopKind.BALANCE and wait.provider is None:
-            wait.default_provider = default_provider(pid, (stop_session or session).role)
-        wait.resume_at = None
-        wait.resume_source = None
-        wait.next_check = entry_next_check(stop.kind, now, now)
-        if stop.kind is ProviderStopKind.BALANCE:
-            wait.notice_pending = True
+        default = None
+        if stop.kind is ProviderStopKind.BALANCE and stop.provider is None:
+            default = default_provider(pid, (stop_session or session).role)
+        wait = replace(
+            wait,
+            kind=stop.kind,
+            provider=stop.provider,
+            default_provider=default,
+            resume_at=None,
+            resume_source=None,
+            next_check=entry_next_check(stop.kind, now, now),
+            notice_pending=wait.notice_pending or stop.kind is ProviderStopKind.BALANCE,
+        )
         events.append(
             Event(
                 "quota_wait_kind",
@@ -632,34 +672,41 @@ def _advance_wait(
         )
     )
     if adopted_hour:
-        wait.resume_source = resume_source
-        wait.resume_at = stop.resume_at
-        if stop.resume_at >= now or wait.probe_seq == 0:
-            wait.next_check = max(stop.resume_at, now)
-    if entered or new_ids or adopted_hour or kind_changed:
-        events.append(
-            Event(
-                "quota_wait_enter" if entered else "quota_wait_update",
-                {
-                    "project_id": pid,
-                    "session_id": session.id,
-                    "turn_id": turn.id,
-                    "kind": wait.kind.value,
-                    "provider": wait.provider,
-                    "default_provider": wait.default_provider,
-                    "resume_at": (
-                        format_utc_timestamp(wait.resume_at)
-                        if wait.resume_at is not None else None
-                    ),
-                    "tz": (
-                        QUOTA_TEXT_TZ_LABEL
-                        if wait.resume_at is not None
-                        else NO_HOUR_LABEL
-                    ),
-                },
-            )
+        moved = stop.resume_at >= now or wait.probe_seq == 0
+        wait = replace(
+            wait,
+            resume_source=resume_source,
+            resume_at=stop.resume_at,
+            next_check=(max(stop.resume_at, now) if moved else wait.next_check),
         )
-    return wait
+    if new_ids or adopted_hour or kind_changed:
+        events.append(_quota_wait_event("quota_wait_update", pid, session.id, turn.id, wait))
+    return wait, tuple(events)
+
+
+def _quota_wait_event(
+    name: str,
+    pid: str,
+    session_id: str,
+    turn_id: str,
+    wait: QuotaWait,
+) -> Event:
+    """The fields entry and update events share, in the order events.jsonl had."""
+    return Event(
+        name,
+        {
+            "project_id": pid,
+            "session_id": session_id,
+            "turn_id": turn_id,
+            "kind": wait.kind.value,
+            "provider": wait.provider,
+            "default_provider": wait.default_provider,
+            "resume_at": (
+                format_utc_timestamp(wait.resume_at) if wait.resume_at is not None else None
+            ),
+            "tz": QUOTA_TEXT_TZ_LABEL if wait.resume_at is not None else NO_HOUR_LABEL,
+        },
+    )
 
 
 def _blocking_stop(
@@ -704,24 +751,28 @@ def after_probes(
 
     Pure: `book` goes in untouched and the caller gets a new one.
     """
-    waits = {pid: _copy_wait(wait) for pid, wait in book.waits.items()}
+    waits = dict(book.waits)
     events: list[Event] = []
-    for pid, wait in waits.items():
+    for pid, wait in book.waits.items():
         if pid not in projects:
             continue
         key = _quota_probe_key(pid, wait)
         if not delivered(key):
             continue
-        wait.probe_seq += 1
-        wait.next_check = next_check_after_probe(wait.kind, now, wait.resume_at)
+        advanced = replace(
+            wait,
+            probe_seq=wait.probe_seq + 1,
+            next_check=next_check_after_probe(wait.kind, now, wait.resume_at),
+        )
+        waits[pid] = advanced
         events.append(
             Event(
                 "quota_wait_probe_sent",
                 {
                     "project_id": pid,
-                    "turn_id": wait.source_turn_id,
-                    "probe_seq": wait.probe_seq,
-                    "next_check": format_utc_timestamp(wait.next_check),
+                    "turn_id": advanced.source_turn_id,
+                    "probe_seq": advanced.probe_seq,
+                    "next_check": format_utc_timestamp(advanced.next_check),
                 },
             )
         )
@@ -735,17 +786,12 @@ def ack_notice(book: QuotaBook, project_id: str) -> QuotaBook:
     notice, so the acknowledgment is saved with that notice and nothing else: a tick
     that dies between two notices leaves the second one pending for the next tick.
     """
-    waits = {pid: _copy_wait(wait) for pid, wait in book.waits.items()}
+    waits = dict(book.waits)
     wait = waits.get(project_id)
     if wait is None:
         return QuotaBook(waits, book.answered)
-    wait.notice_pending = False
+    waits[project_id] = replace(wait, notice_pending=False)
     return QuotaBook(waits, book.answered)
-
-
-def _copy_wait(wait: QuotaWait) -> QuotaWait:
-    """A copy whose mutable list is its own, so the received book never changes."""
-    return replace(wait, seen_turn_ids=list(wait.seen_turn_ids))
 
 
 def _quota_timeline(
