@@ -11,16 +11,17 @@ from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
-import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, main
 from timbre.ledger import Ledger, Mark
 from timbre.lector import read_foto
 from timbre.quota import ProviderStopKind, QuotaWait
 from timbre.store import atomic_write_json
+from timbre.tick import TickEnv
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
@@ -46,24 +47,9 @@ def _turn(turn_id: str, state: str, started: datetime, completed: datetime | Non
     return turn
 
 
-_ELAPSED = re.compile(r"\b\d+s sin (actividad|avance)\b")
-
-
-def _stable(value: object) -> object:
-    """The actions as both commands can agree on them.
-
-    The two runs happen at different moments: the engine stamps each action with its
-    own clock and the F1/F6 summaries count the seconds since the worker's last entry.
-    So the timestamp goes and that one number becomes a placeholder; every key, cid,
-    reason, argv and the rest of the text stay byte for byte.
-    """
-    if isinstance(value, str):
-        return _ELAPSED.sub(lambda found: f"<s>s sin {found.group(1)}", value)
-    if isinstance(value, list):
-        return [_stable(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _stable(item) for key, item in value.items() if key != "ts"}
-    return value
+# Pinned clock for CLI ticks and previews: past the 2-hour F5 threshold from 10:48
+# and within the 7-day Marks.prune TTL of every fixture timestamp.
+NOW = _utc(13, 0)
 
 
 class _CliCase(unittest.TestCase):
@@ -74,6 +60,17 @@ class _CliCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.state_dir = Path(temp.name)
         self.world = AoWorld()
+        self.now = NOW
+        real_build = TickEnv.build
+
+        def _pinned_build(*args: object, **kwargs: object) -> TickEnv:
+            if kwargs.get("now") is None:
+                kwargs["now"] = lambda: self.now
+            return real_build(*args, **kwargs)
+
+        patcher = mock.patch.object(TickEnv, "build", side_effect=_pinned_build)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _cli(self, args: list[str], code: int = 0) -> dict:
         buf = io.StringIO()
@@ -103,7 +100,7 @@ class _CliCase(unittest.TestCase):
         """Both commands announce the same actions, keys, cids and hold reasons."""
         dry = self.dry_tick()
         detected = self.detect()
-        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
+        self.assertEqual(detected["actions"], dry["actions"])
         self.assertEqual(detected["hechos_count"], dry["hechos_count"])
         return {"dry": dry, "detect": detected}
 
@@ -197,15 +194,16 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
         self.assertEqual(sends[0]["project_id"], "proj-a")
         self.assertEqual(both["dry"]["hechos_count"], 7)
 
-        # The silenced project keeps its facts, with the reason as the event name. The
-        # F5 bucket counts two-hour windows from the clock, so only its stable part is
-        # asserted: the project and the project's last move.
+        # The silenced project keeps its facts, with the reason as the event name.
         held = self.events(both["detect"], "suppressed_silenced")
         keys = sorted(action["fact_key"] for action in held)
-        self.assertEqual(keys[0], "f1:proj-b:w-b:2026-11-29T10:48:00Z")
         self.assertEqual(
-            [key.rsplit(":", 1)[0] for key in keys[1:]],
-            ["f5:proj-b:2026-11-29T10:48:00Z", "f5o:proj-b:2026-11-29T10:48:00Z"],
+            keys,
+            [
+                "f1:proj-b:w-b:2026-11-29T10:48:00Z",
+                "f5:proj-b:2026-11-29T10:48:00Z:0",
+                "f5o:proj-b:2026-11-29T10:48:00Z:0",
+            ],
         )
         self.assertTrue(all(action["project_id"] == "proj-b" for action in held))
 
@@ -409,7 +407,7 @@ class TestDetectReproducesAContractStop(_CliCase):
             code=EXIT_CLI_CONTRACT_ERROR,
         )
         self.assertEqual(detected["status"], "cli_contract_error")
-        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
+        self.assertEqual(detected["actions"], dry["actions"])
         announced = self.events(detected, "dry_run_notify_david")
         self.assertEqual(len(announced), 1)
         self.assertTrue(announced[0]["fact_key"].startswith("cli_drift:"))
@@ -432,7 +430,7 @@ class TestDetectReproducesAContractStop(_CliCase):
         )
         self.assertEqual(self.events(detected, "dry_run_notify_david"), [])
         self.assertEqual([action["event"] for action in detected["actions"]], ["cli_contract_error"])
-        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
+        self.assertEqual(detected["actions"], dry["actions"])
 
 
 class TestDetectReproducesTheEarlyPhase(_CliCase):
@@ -449,7 +447,7 @@ class TestDetectReproducesTheEarlyPhase(_CliCase):
 
         dry = self.dry_tick()
         detected = self.detect()
-        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
+        self.assertEqual(detected["actions"], dry["actions"])
         self.assertEqual([action["event"] for action in detected["actions"]], ["remigrated_v1"])
         self.assertTrue(detected["actions"][0]["fact_key"].startswith("remigrated_v1:"))
         self.assertFalse(detected["actions"][0]["notified"])
@@ -462,7 +460,7 @@ class TestDetectReproducesTheEarlyPhase(_CliCase):
         detected = self.detect()
         self.assertEqual(detected["status"], "daemon_offline")
         self.assertEqual(detected["status"], dry["status"])
-        self.assertEqual(_stable(detected["actions"]), _stable(dry["actions"]))
+        self.assertEqual(detected["actions"], dry["actions"])
         self.assertEqual([action["event"] for action in detected["actions"]], ["daemon_offline"])
 
 
