@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -18,7 +17,14 @@ from timbre.autostart import (
     uninstall_autostart,
 )
 from timbre.detector import detect
-from timbre.tick import TickConfig, TickEnv, TickReport, run_tick, unsilence_project
+from timbre.tick import (
+    TickConfig,
+    TickEnv,
+    TickReport,
+    run_tick,
+    silence_project,
+    unsilence_project,
+)
 from timbre.guard import CommandRunner, Notifier, format_cmdline, make_ssh_telegram_notifier
 from timbre.lector import ao_client, read_foto
 from timbre.models import (
@@ -47,9 +53,9 @@ from timbre.report_text import (
     _format_tick_human,
 )
 from timbre.store import (
-    OsLock,
     SilenceStore,
     StateCorruptionError,
+    StateDir,
     default_state_dir,
 )
 
@@ -58,6 +64,12 @@ EXIT_DAEMON_OFFLINE = 2
 EXIT_CLI_CONTRACT_ERROR = 3
 EXIT_RULES_OUT_OF_SYNC = 4
 EXIT_STATE_ERROR = 5
+
+# The status a report can end in and the code its command exits with; `ok` is the default.
+_EXIT_BY_STATUS: dict[str, int] = {
+    "cli_contract_error": EXIT_CLI_CONTRACT_ERROR,
+    "state_error": EXIT_STATE_ERROR,
+}
 
 # The one place the `--idle-seconds` / `--stall-seconds` defaults come from.
 DETECTOR_DEFAULTS = DetectorConfig()
@@ -70,12 +82,47 @@ def _parent(*args: Any, **kwargs: Any) -> argparse.ArgumentParser:
     return parent
 
 
+class _Ctx(NamedTuple):
+    """Everything a command is handed: its parsed flags, its output and its capabilities."""
+
+    args: argparse.Namespace
+    out: TextIO
+    runner: CommandRunner | None = None
+    notifier: Notifier | None = None
+    ao_bin: str | None = None
+    gh_bin: str | None = None
+
+
 class _Cmd(NamedTuple):
     name: str
     help: str
     parents: tuple[str, ...] = ()
     args: Callable[[argparse.ArgumentParser], None] | None = None
-    sub: tuple[str, tuple[Any, ...]] | None = None
+    sub: tuple[str, tuple[_Cmd, ...]] | None = None
+    handler: Callable[[_Ctx], int] | None = None
+
+    def run(self, ctx: _Ctx) -> int:
+        """Run this command, or the nested one the flags named; 1 when it cannot."""
+        if self.sub is not None:
+            dest, nested = self.sub
+            return run_named(nested, getattr(ctx.args, dest), ctx)
+        return 1 if self.handler is None else self.handler(ctx)
+
+
+def run_named(specs: tuple[_Cmd, ...], name: str, ctx: _Ctx) -> int:
+    """The one row of `specs` that answers `name`, run against `ctx`."""
+    for spec in specs:
+        if spec.name == name:
+            return spec.run(ctx)
+    return 1
+
+
+def _detector_config(args: argparse.Namespace) -> DetectorConfig:
+    """The thresholds this run was given; `DetectorConfig` owns their defaults."""
+    return DetectorConfig(
+        worker_idle_seconds=args.idle_seconds,
+        worker_stall_seconds=args.stall_seconds,
+    )
 
 
 def _parents() -> dict[str, argparse.ArgumentParser]:
@@ -130,56 +177,6 @@ def _rules_sync_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--notify-live", action="store_true", default=False, help="Tell live coordinators to reread their rules even if AO was already in sync.")
 
 
-_SILENCE_COMMANDS: tuple[_Cmd, ...] = (
-    _Cmd("ls", "List silenced projects.", ("state_s", "json_s")),
-    _Cmd("add", "Silence a project.", ("state_s", "json_s"), _silence_add_args),
-    _Cmd("rm", "Unsilence a project.", ("state_s", "json_s"), _silence_rm_args),
-)
-
-_AUTOSTART_COMMANDS: tuple[_Cmd, ...] = tuple(
-    _Cmd(name, text, ("platform_s", "dry_run_s", "state_s", "repo_s", "json_s"))
-    for name, text in (
-        ("render", "Render the LaunchAgent plist or Windows schtasks command."),
-        ("install", "Install the LaunchAgent or Windows scheduled task."),
-        ("uninstall", "Remove the LaunchAgent or Windows scheduled task."),
-    )
-)
-
-_RULES_COMMANDS: tuple[_Cmd, ...] = (
-    _Cmd("show", "Show the versioned orchestrator and worker rules.", ("rules_dir_s", "json_s")),
-    _Cmd("check", "Check whether an AO project's rules match the versioned Timbre rules.", ("rules_dir_s", "replace", "json_s"), _rules_check_args),
-    _Cmd("sync", "Safely sync versioned Timbre rules into an AO project using field flags only.", ("rules_dir_s", "replace", "json_s", "state"), _rules_sync_args),
-)
-
-_ROOT_COMMANDS: tuple[_Cmd, ...] = (
-    _Cmd("read", "Capture a read-only Foto snapshot from Agent Orchestrator and GitHub.", ("json", "machine", "cache")),
-    _Cmd("detect", "Run the pure F1-F5 detector on a live Foto or saved Foto JSON file(s).", ("json", "cache", "machine", "idle", "stall"), _detect_args),
-    _Cmd("tick", "Run one guarded Timbre tick (read, detect, dispatch, persist).", ("json", "state", "machine", "idle", "stall"), _tick_args),
-    _Cmd("silence", "Manage silenced projects in silence.json.", ("state", "json"), sub=("silence_cmd", _SILENCE_COMMANDS)),
-    _Cmd("autostart", "Render, install, or uninstall zero-admin autostart definitions.", ("platform", "dry_run", "state", "repo", "json"), sub=("autostart_cmd", _AUTOSTART_COMMANDS)),
-    _Cmd("rules", "Show, check, or safely sync versioned Timbre rules with AO projects.", ("rules_dir", "json"), sub=("rules_cmd", _RULES_COMMANDS)),
-)
-
-
-def _add_commands(subparsers: Any, specs: tuple[_Cmd, ...], parents: dict[str, argparse.ArgumentParser]) -> None:
-    for spec in specs:
-        parser = subparsers.add_parser(spec.name, help=spec.help, parents=[parents[key] for key in spec.parents])
-        if spec.args is not None:
-            spec.args(parser)
-        if spec.sub is not None:
-            dest, nested = spec.sub
-            _add_commands(parser.add_subparsers(dest=dest, required=True), nested, parents)
-
-
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="timbre",
-        description="Observer, F1-F5 detector, and guarded dispatcher for Agent Orchestrator.",
-    )
-    _add_commands(parser.add_subparsers(dest="command", required=True), _ROOT_COMMANDS, _parents())
-    return parser
-
-
 def _emit_plan_report(args: argparse.Namespace, report: TickReport, out: TextIO) -> int:
     """Print the rehearsal's report: the same actions sheet a dry-run tick prints."""
     if args.as_json:
@@ -201,11 +198,7 @@ def _emit_plan_report(args: argparse.Namespace, report: TickReport, out: TextIO)
             )
         )
         out.write("\n")
-    if report.status == "cli_contract_error":
-        return EXIT_CLI_CONTRACT_ERROR
-    if report.status == "state_error":
-        return EXIT_STATE_ERROR
-    return EXIT_OK
+    return _EXIT_BY_STATUS.get(report.status, EXIT_OK)
 
 
 def _emit_plan(
@@ -233,10 +226,7 @@ def _emit_plan(
         ao_bin=ao_bin,
         gh_bin=gh_bin,
         config=TickConfig(
-            detector=DetectorConfig(
-                worker_idle_seconds=args.idle_seconds,
-                worker_stall_seconds=args.stall_seconds,
-            ),
+            detector=_detector_config(args),
             dry_run=True,
         ),
         now=None,
@@ -338,14 +328,13 @@ def _emit_state_error(exc: StateCorruptionError, *, as_json: bool, out: TextIO) 
     return EXIT_STATE_ERROR
 
 
-def _handle_silence(args: argparse.Namespace, out: TextIO) -> int:
+def _handle_silence(ctx: _Ctx) -> int:
+    args, out = ctx.args, ctx.out
     state_dir = Path(args.state_dir) if args.state_dir is not None else default_state_dir()
-    silence_path = state_dir / "silence.json"
-    lock_path = state_dir / "timbre.tick.lock"
     if args.silence_cmd == "ls":
-        return _silence_ls(args, silence_path, out)
+        return _silence_ls(args, StateDir(state_dir).silence, out)
     if args.silence_cmd == "add":
-        return _silence_add(args, state_dir, silence_path, lock_path, out)
+        return _silence_add(args, state_dir, out)
     if args.silence_cmd == "rm":
         return _silence_rm(args, state_dir, out)
     return 1
@@ -367,20 +356,14 @@ def _silence_ls(args: argparse.Namespace, silence_path: Path, out: TextIO) -> in
     return EXIT_OK
 
 
-def _silence_add(
-    args: argparse.Namespace, state_dir: Path, silence_path: Path, lock_path: Path, out: TextIO
-) -> int:
-    with OsLock(lock_path) as lock:
-        if not lock.acquired:
-            return _emit_silence_busy(args, state_dir, out)
-        try:
-            store = SilenceStore.load(silence_path)
-        except StateCorruptionError as exc:
-            return _emit_state_error(exc, as_json=args.as_json, out=out)
-        now_dt = datetime.now(timezone.utc)
-        store.add(args.project_id, args.reason, now_dt)
-        store.save(silence_path)
-        entry = store.entries[args.project_id]
+def _silence_add(args: argparse.Namespace, state_dir: Path, out: TextIO) -> int:
+    try:
+        result = silence_project(state_dir, args.project_id, args.reason)
+    except StateCorruptionError as exc:
+        return _emit_state_error(exc, as_json=args.as_json, out=out)
+    if result.status == "busy":
+        return _emit_silence_busy(args, state_dir, out)
+    entry = result.entry
     if args.as_json:
         _write_json(out, {"action": "added", "project_id": args.project_id, "entry": entry}, indent=2)
     else:
@@ -410,12 +393,8 @@ def _silence_rm(args: argparse.Namespace, state_dir: Path, out: TextIO) -> int:
     return EXIT_OK if removed else 1
 
 
-def _handle_autostart(
-    args: argparse.Namespace,
-    *,
-    runner: CommandRunner,
-    out: TextIO,
-) -> int:
+def _handle_autostart(ctx: _Ctx) -> int:
+    args, out = ctx.args, ctx.out
     host_platform = "darwin" if sys.platform == "darwin" else "win32"
     target_platform = args.platform or host_platform
     is_host = target_platform == host_platform
@@ -469,14 +448,14 @@ def _handle_autostart(
             state_dir=state_dir,
             home_dir=home_dir,
             dry_run=args.dry_run,
-            runner=runner,
+            runner=ctx.runner,
         )
     elif args.autostart_cmd == "uninstall":
         res = uninstall_autostart(
             platform=target_platform,
             home_dir=home_dir,
             dry_run=args.dry_run,
-            runner=runner,
+            runner=ctx.runner,
         )
     else:
         return 1
@@ -497,13 +476,8 @@ def _emit_rules_error(out: TextIO, exc: Exception) -> None:
     _write_json(out, {"status": "rules_error", "detail": str(exc)})
 
 
-def _handle_rules(
-    args: argparse.Namespace,
-    *,
-    runner: CommandRunner,
-    ao_bin: str | None,
-    out: TextIO,
-) -> int:
+def _handle_rules(ctx: _Ctx) -> int:
+    args, out = ctx.args, ctx.out
     rules_dir = Path(args.rules_dir) if args.rules_dir is not None else None
 
     if args.rules_cmd == "show":
@@ -532,8 +506,8 @@ def _handle_rules(
                 args.project_id,
                 rules_dir=rules_dir,
                 replace_all=args.replace,
-                runner=runner,
-                ao_bin=ao_bin,
+                runner=ctx.runner,
+                ao_bin=ctx.ao_bin,
             )
         else:
             outcome = sync_project_rules(
@@ -543,8 +517,8 @@ def _handle_rules(
                 dry_run=args.dry_run,
                 notify_live=args.notify_live,
                 state_dir=Path(args.state_dir) if args.state_dir is not None else None,
-                runner=runner,
-                ao_bin=ao_bin,
+                runner=ctx.runner,
+                ao_bin=ctx.ao_bin,
             )
     except (OSError, ValueError) as exc:
         _emit_rules_error(out, exc)
@@ -601,20 +575,15 @@ def _prepare_output_stream(stdout: TextIO | None) -> TextIO:
     return _SafeTextWriter(stdout)  # type: ignore[return-value]
 
 
-def _handle_read(
-    args: argparse.Namespace,
-    runner: CommandRunner | None,
-    ao_bin: str | None,
-    gh_bin: str | None,
-    out: TextIO,
-) -> int:
-    client = ao_client(runner, ao_bin)
+def _handle_read(ctx: _Ctx) -> int:
+    args, out = ctx.args, ctx.out
+    client = ao_client(ctx.runner, ctx.ao_bin)
     if isinstance(client, DaemonOffline):
         return _emit_read_error(client, out)
     outcome = read_foto(
         client,
         machine=args.machine,
-        gh_bin=gh_bin,
+        gh_bin=ctx.gh_bin,
         repo_cache_path=args.cache_path,
     )
     if isinstance(outcome, FotoOk):
@@ -627,15 +596,10 @@ def _handle_read(
     return _emit_read_error(outcome, out)
 
 
-def _handle_detect(
-    args: argparse.Namespace,
-    runner: CommandRunner | None,
-    ao_bin: str | None,
-    gh_bin: str | None,
-    out: TextIO,
-) -> int:
+def _handle_detect(ctx: _Ctx) -> int:
+    args, out = ctx.args, ctx.out
     if args.state_dir is not None:
-        return _emit_plan(args, runner, ao_bin, gh_bin, out)
+        return _emit_plan(args, ctx.runner, ctx.ao_bin, ctx.gh_bin, out)
     prev_foto: Foto | None = None
     if args.prev_foto is not None:
         try:
@@ -650,13 +614,13 @@ def _handle_detect(
             _write_json(out, {"status": "input_error", "path": args.foto, "detail": str(exc)})
             return 1
     else:
-        client = ao_client(runner, ao_bin)
+        client = ao_client(ctx.runner, ctx.ao_bin)
         if isinstance(client, DaemonOffline):
             return _emit_read_error(client, out)
         outcome = read_foto(
             client,
             machine=args.machine,
-            gh_bin=gh_bin,
+            gh_bin=ctx.gh_bin,
             repo_cache_path=args.cache_path,
         )
         if not isinstance(outcome, FotoOk):
@@ -665,10 +629,7 @@ def _handle_detect(
     hechos = detect(
         curr_foto,
         baseline=Baseline.from_foto(prev_foto),
-        config=DetectorConfig(
-            worker_idle_seconds=args.idle_seconds,
-            worker_stall_seconds=args.stall_seconds,
-        ),
+        config=_detector_config(args),
     ).hechos
     if args.as_json:
         payload = {
@@ -684,31 +645,24 @@ def _handle_detect(
     return EXIT_OK
 
 
-def _handle_tick(
-    args: argparse.Namespace,
-    runner: CommandRunner | None,
-    notifier: Notifier | None,
-    ao_bin: str | None,
-    gh_bin: str | None,
-    out: TextIO,
-) -> int:
+def _handle_tick(ctx: _Ctx) -> int:
+    args, out = ctx.args, ctx.out
     state_dir = Path(args.state_dir) if args.state_dir is not None else default_state_dir()
     only_projects = frozenset(args.only_projects) if args.only_projects else None
     active_notifier = (
-        notifier if notifier is not None else make_ssh_telegram_notifier(ssh_host=args.ssh_host)
+        ctx.notifier
+        if ctx.notifier is not None
+        else make_ssh_telegram_notifier(ssh_host=args.ssh_host)
     )
     report = run_tick(
         state_dir=state_dir,
         machine=args.machine,
-        runner=runner,
+        runner=ctx.runner,
         notifier=active_notifier,
-        ao_bin=ao_bin,
-        gh_bin=gh_bin,
+        ao_bin=ctx.ao_bin,
+        gh_bin=ctx.gh_bin,
         config=TickConfig(
-            detector=DetectorConfig(
-                worker_idle_seconds=args.idle_seconds,
-                worker_stall_seconds=args.stall_seconds,
-            ),
+            detector=_detector_config(args),
             only_projects=only_projects,
             dry_run=args.dry_run,
         ),
@@ -718,11 +672,57 @@ def _handle_tick(
     elif report.status != "daemon_offline":
         out.write(_format_tick_human(report))
         out.write("\n")
-    if report.status == "cli_contract_error":
-        return EXIT_CLI_CONTRACT_ERROR
-    if report.status == "state_error":
-        return EXIT_STATE_ERROR
-    return EXIT_OK
+    return _EXIT_BY_STATUS.get(report.status, EXIT_OK)
+
+
+_SILENCE_COMMANDS: tuple[_Cmd, ...] = (
+    _Cmd("ls", "List silenced projects.", ("state_s", "json_s"), handler=_handle_silence),
+    _Cmd("add", "Silence a project.", ("state_s", "json_s"), _silence_add_args, handler=_handle_silence),
+    _Cmd("rm", "Unsilence a project.", ("state_s", "json_s"), _silence_rm_args, handler=_handle_silence),
+)
+
+_AUTOSTART_COMMANDS: tuple[_Cmd, ...] = tuple(
+    _Cmd(name, text, ("platform_s", "dry_run_s", "state_s", "repo_s", "json_s"), handler=_handle_autostart)
+    for name, text in (
+        ("render", "Render the LaunchAgent plist or Windows schtasks command."),
+        ("install", "Install the LaunchAgent or Windows scheduled task."),
+        ("uninstall", "Remove the LaunchAgent or Windows scheduled task."),
+    )
+)
+
+_RULES_COMMANDS: tuple[_Cmd, ...] = (
+    _Cmd("show", "Show the versioned orchestrator and worker rules.", ("rules_dir_s", "json_s"), handler=_handle_rules),
+    _Cmd("check", "Check whether an AO project's rules match the versioned Timbre rules.", ("rules_dir_s", "replace", "json_s"), _rules_check_args, handler=_handle_rules),
+    _Cmd("sync", "Safely sync versioned Timbre rules into an AO project using field flags only.", ("rules_dir_s", "replace", "json_s", "state"), _rules_sync_args, handler=_handle_rules),
+)
+
+_ROOT_COMMANDS: tuple[_Cmd, ...] = (
+    _Cmd("read", "Capture a read-only Foto snapshot from Agent Orchestrator and GitHub.", ("json", "machine", "cache"), handler=_handle_read),
+    _Cmd("detect", "Run the pure F1-F5 detector on a live Foto or saved Foto JSON file(s).", ("json", "cache", "machine", "idle", "stall"), _detect_args, handler=_handle_detect),
+    _Cmd("tick", "Run one guarded Timbre tick (read, detect, dispatch, persist).", ("json", "state", "machine", "idle", "stall"), _tick_args, handler=_handle_tick),
+    _Cmd("silence", "Manage silenced projects in silence.json.", ("state", "json"), sub=("silence_cmd", _SILENCE_COMMANDS)),
+    _Cmd("autostart", "Render, install, or uninstall zero-admin autostart definitions.", ("platform", "dry_run", "state", "repo", "json"), sub=("autostart_cmd", _AUTOSTART_COMMANDS)),
+    _Cmd("rules", "Show, check, or safely sync versioned Timbre rules with AO projects.", ("rules_dir", "json"), sub=("rules_cmd", _RULES_COMMANDS)),
+)
+
+
+def _add_commands(subparsers: Any, specs: tuple[_Cmd, ...], parents: dict[str, argparse.ArgumentParser]) -> None:
+    for spec in specs:
+        parser = subparsers.add_parser(spec.name, help=spec.help, parents=[parents[key] for key in spec.parents])
+        if spec.args is not None:
+            spec.args(parser)
+        if spec.sub is not None:
+            dest, nested = spec.sub
+            _add_commands(parser.add_subparsers(dest=dest, required=True), nested, parents)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="timbre",
+        description="Observer, F1-F5 detector, and guarded dispatcher for Agent Orchestrator.",
+    )
+    _add_commands(parser.add_subparsers(dest="command", required=True), _ROOT_COMMANDS, _parents())
+    return parser
 
 
 def main(
@@ -734,19 +734,15 @@ def main(
     gh_bin: str | None = None,
     stdout: TextIO | None = None,
 ) -> int:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
+    """The CLI's one entry point: parse, then hand the named row its context."""
+    args = _build_parser().parse_args(argv)
     out = _prepare_output_stream(stdout)
-    if args.command == "read":
-        return _handle_read(args, runner, ao_bin, gh_bin, out)
-    if args.command == "detect":
-        return _handle_detect(args, runner, ao_bin, gh_bin, out)
-    if args.command == "tick":
-        return _handle_tick(args, runner, notifier, ao_bin, gh_bin, out)
-    if args.command == "silence":
-        return _handle_silence(args, out)
-    if args.command == "autostart":
-        return _handle_autostart(args, runner=runner, out=out)
-    if args.command == "rules":
-        return _handle_rules(args, runner=runner, ao_bin=ao_bin, out=out)
-    return 1
+    ctx = _Ctx(
+        args=args,
+        out=out,
+        runner=runner,
+        notifier=notifier,
+        ao_bin=ao_bin,
+        gh_bin=gh_bin,
+    )
+    return run_named(_ROOT_COMMANDS, args.command, ctx)

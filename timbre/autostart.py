@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ntpath
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import plistlib
 import posixpath
@@ -118,7 +119,72 @@ def resolve_windows_pyw(python_bin: str | None = None) -> str:
     return "pyw.exe"
 
 
-def install_autostart(
+@dataclass(frozen=True, slots=True)
+class AutostartPlan:
+    """An install or uninstall as data: what it reports, writes, runs and removes."""
+
+    platform: str
+    action: str
+    dry_run: bool
+    commands: tuple[tuple[str, ...], ...]
+    timeout: float
+    label: str | None = None
+    task_name: str | None = None
+    plist_path: Path | None = None
+    plist: str | None = None
+    ensure_state: Path | None = None
+    # Commands whose failure the plan ignores: `launchctl bootout` with no agent loaded.
+    optional: frozenset[int] = frozenset()
+
+    def to_dict(self) -> dict[str, Any]:
+        """The JSON the CLI prints; its keys and order are what the deploy reads."""
+        result: dict[str, Any] = {
+            "platform": self.platform,
+            "action": self.action,
+            "dry_run": self.dry_run,
+        }
+        if self.platform == "darwin":
+            result["label"] = self.label
+            result["plist_path"] = str(self.plist_path)
+        else:
+            result["task_name"] = self.task_name
+        if self.action == "install" and self.plist is not None:
+            result["plist"] = self.plist
+        result["commands"] = [list(argv) for argv in self.commands]
+        result["ok"] = True
+        return result
+
+
+def apply(plan: AutostartPlan, runner: CommandRunner | None = None) -> dict[str, Any]:
+    """Write the plan's files, run its commands, and report what the host answered."""
+    result = plan.to_dict()
+    if plan.dry_run:
+        return result
+    if plan.ensure_state is not None:
+        plan.ensure_state.mkdir(parents=True, exist_ok=True)
+    if plan.plist is not None and plan.plist_path is not None:
+        plan.plist_path.parent.mkdir(parents=True, exist_ok=True)
+        plan.plist_path.write_text(plan.plist, encoding="utf-8")
+    outcomes = [
+        run_guarded(runner, list(argv), plan.timeout, scope="autostart")
+        for argv in plan.commands
+    ]
+    if plan.action == "uninstall" and plan.plist_path is not None:
+        try:
+            plan.plist_path.unlink()
+            result["removed"] = True
+        except FileNotFoundError:
+            result["removed"] = False
+        return result
+    answered = [res for index, res in enumerate(outcomes) if index not in plan.optional]
+    if answered:
+        result["ok"] = answered[-1].returncode == 0
+        result["returncode"] = answered[-1].returncode
+        result["stderr"] = answered[-1].stderr.strip()
+    return result
+
+
+def plan_install(
     *,
     platform: str | None = None,
     repo_dir: Path | None = None,
@@ -129,9 +195,8 @@ def install_autostart(
     task_name: str = DEFAULT_WINDOWS_TASK,
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
     dry_run: bool = False,
-    runner: CommandRunner | None = None,
-) -> dict[str, Any]:
-    """Install (or dry-run render) the zero-admin autostart definition."""
+) -> AutostartPlan:
+    """Build the plan that installs the zero-admin autostart definition."""
     target_platform = _normalize_platform(platform)
     resolved_repo = _default_repo_dir() if repo_dir is None else repo_dir
     resolved_home = Path.home() if home_dir is None else home_dir
@@ -142,10 +207,9 @@ def install_autostart(
     )
 
     if target_platform == "darwin":
-        resolved_python = sys.executable if python_bin is None else python_bin
         plist_xml = render_macos_plist(
             repo_dir=resolved_repo,
-            python_bin=resolved_python,
+            python_bin=sys.executable if python_bin is None else python_bin,
             state_dir=resolved_state,
             home_dir=resolved_home,
             label=label,
@@ -154,113 +218,83 @@ def install_autostart(
         plist_path = _macos_plist_path(resolved_home, label)
         uid = os.getuid() if hasattr(os, "getuid") else 0
         domain_target = f"gui/{uid}"
-        commands = [
-            ["launchctl", "bootout", f"{domain_target}/{label}"],
-            ["launchctl", "bootstrap", domain_target, str(plist_path)],
-        ]
-        result: dict[str, Any] = {
-            "platform": "darwin",
-            "action": "install",
-            "dry_run": dry_run,
-            "label": label,
-            "plist_path": str(plist_path),
-            "plist": plist_xml,
-            "commands": commands,
-            "ok": True,
-        }
-        if dry_run:
-            return result
+        return AutostartPlan(
+            platform="darwin",
+            action="install",
+            dry_run=dry_run,
+            commands=(
+                ("launchctl", "bootout", f"{domain_target}/{label}"),
+                ("launchctl", "bootstrap", domain_target, str(plist_path)),
+            ),
+            timeout=10.0,
+            label=label,
+            plist_path=plist_path,
+            plist=plist_xml,
+            ensure_state=resolved_state,
+            optional=frozenset({0}),
+        )
 
-        resolved_state.mkdir(parents=True, exist_ok=True)
-        plist_path.parent.mkdir(parents=True, exist_ok=True)
-        plist_path.write_text(plist_xml, encoding="utf-8")
-        # Ignore bootout errors if the agent was not previously loaded
-        run_guarded(runner, commands[0], 10.0, scope="autostart")
-        boot = run_guarded(runner, commands[1], 10.0, scope="autostart")
-        result["ok"] = boot.returncode == 0
-        result["returncode"] = boot.returncode
-        result["stderr"] = boot.stderr.strip()
-        return result
-
-    resolved_pyw = resolve_windows_pyw(python_bin)
     argv = render_windows_schtasks_args(
         repo_dir=resolved_repo,
-        pyw_bin=resolved_pyw,
+        pyw_bin=resolve_windows_pyw(python_bin),
         state_dir=resolved_state,
         task_name=task_name,
     )
-    result = {
-        "platform": "win32",
-        "action": "install",
-        "dry_run": dry_run,
-        "task_name": task_name,
-        "commands": [argv],
-        "ok": True,
-    }
-    if dry_run:
-        return result
-
-    resolved_state.mkdir(parents=True, exist_ok=True)
-    cmd_res = run_guarded(runner, argv, 15.0, scope="autostart")
-    result["ok"] = cmd_res.returncode == 0
-    result["returncode"] = cmd_res.returncode
-    result["stderr"] = cmd_res.stderr.strip()
-    return result
+    return AutostartPlan(
+        platform="win32",
+        action="install",
+        dry_run=dry_run,
+        commands=(tuple(argv),),
+        timeout=15.0,
+        task_name=task_name,
+        ensure_state=resolved_state,
+    )
 
 
-def uninstall_autostart(
+def plan_uninstall(
     *,
     platform: str | None = None,
     home_dir: Path | None = None,
     label: str = DEFAULT_MACOS_LABEL,
     task_name: str = DEFAULT_WINDOWS_TASK,
     dry_run: bool = False,
-    runner: CommandRunner | None = None,
-) -> dict[str, Any]:
-    """Uninstall (or dry-run preview) the zero-admin autostart definition."""
+) -> AutostartPlan:
+    """Build the plan that removes the zero-admin autostart definition."""
     target_platform = _normalize_platform(platform)
     resolved_home = Path.home() if home_dir is None else home_dir
 
     if target_platform == "darwin":
         plist_path = _macos_plist_path(resolved_home, label)
         uid = os.getuid() if hasattr(os, "getuid") else 0
-        cmd = ["launchctl", "bootout", f"gui/{uid}/{label}"]
-        result: dict[str, Any] = {
-            "platform": "darwin",
-            "action": "uninstall",
-            "dry_run": dry_run,
-            "label": label,
-            "plist_path": str(plist_path),
-            "commands": [cmd],
-            "ok": True,
-        }
-        if dry_run:
-            return result
+        return AutostartPlan(
+            platform="darwin",
+            action="uninstall",
+            dry_run=dry_run,
+            commands=(("launchctl", "bootout", f"gui/{uid}/{label}"),),
+            timeout=10.0,
+            label=label,
+            plist_path=plist_path,
+        )
 
-        run_guarded(runner, cmd, 10.0, scope="autostart")
-        removed = False
-        try:
-            plist_path.unlink()
-            removed = True
-        except FileNotFoundError:
-            removed = False
-        result["removed"] = removed
-        return result
+    return AutostartPlan(
+        platform="win32",
+        action="uninstall",
+        dry_run=dry_run,
+        commands=(tuple(render_windows_uninstall_args(task_name=task_name)),),
+        timeout=15.0,
+        task_name=task_name,
+    )
 
-    argv = render_windows_uninstall_args(task_name=task_name)
-    result = {
-        "platform": "win32",
-        "action": "uninstall",
-        "dry_run": dry_run,
-        "task_name": task_name,
-        "commands": [argv],
-        "ok": True,
-    }
-    if dry_run:
-        return result
 
-    cmd_res = run_guarded(runner, argv, 15.0, scope="autostart")
-    result["ok"] = cmd_res.returncode == 0
-    result["returncode"] = cmd_res.returncode
-    result["stderr"] = cmd_res.stderr.strip()
-    return result
+def install_autostart(
+    *, runner: CommandRunner | None = None, **plan_kwargs: Any
+) -> dict[str, Any]:
+    """Install (or dry-run render) the zero-admin autostart definition."""
+    return apply(plan_install(**plan_kwargs), runner)
+
+
+def uninstall_autostart(
+    *, runner: CommandRunner | None = None, **plan_kwargs: Any
+) -> dict[str, Any]:
+    """Uninstall (or dry-run preview) the zero-admin autostart definition."""
+    return apply(plan_uninstall(**plan_kwargs), runner)

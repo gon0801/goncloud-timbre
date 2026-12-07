@@ -13,8 +13,8 @@ next one through the environment.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
@@ -52,9 +52,9 @@ from timbre.quota import after_probes
 from timbre.texts import stopped_contract_text, state_corruption_text
 from timbre.source import code_commit
 from timbre.store import (
-    OsLock,
     SilenceStore,
     StateCorruptionError,
+    StateDir,
     Telemetry,
     append_jsonl,
     atomic_write_json,
@@ -101,6 +101,14 @@ class UnsilenceResult:
     status: Literal["removed", "not_found", "busy"]
 
 
+@dataclass(frozen=True, slots=True)
+class SilenceResult:
+    """What `silence add` did: the silence is on disk, or the tick holds the lock."""
+
+    status: Literal["added", "busy"]
+    entry: dict[str, str] = field(default_factory=dict)
+
+
 # -- the two modes --------------------------------------------------------------------
 
 
@@ -110,34 +118,30 @@ class _RealMode:
     def __init__(
         self,
         *,
-        state_dir: Path,
+        state: StateDir,
         actions: list[dict[str, Any]],
         notifier: Notifier,
         client: AoClient,
     ) -> None:
-        self.state_dir = state_dir
-        self.state_path = state_dir / "state.json"
-        self.silence_path = state_dir / "silence.json"
-        self.marker_path = state_dir / ".state_corruption_notified.json"
+        self.state = state
         self.actions = actions
         self.notifier = notifier
         self.client = client
 
     def lock(self) -> AbstractContextManager[bool]:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        return _acquired(OsLock(self.state_dir / "timbre.tick.lock"))
+        return self.state.lock()
 
     def record(self, event: dict[str, Any]) -> None:
         """Keep the event for the report and append it to the log."""
         self.actions.append(event)
-        append_jsonl(self.state_dir / "events.jsonl", event)
+        append_jsonl(self.state.events, event)
 
     def mark_clean(self) -> None:
         """A tick that read the state whole takes the corruption marker with it."""
-        if not self.marker_path.exists():
+        if not self.state.marker.exists():
             return
         try:
-            self.marker_path.unlink()
+            self.state.marker.unlink()
         except OSError:
             pass
 
@@ -146,12 +150,12 @@ class _RealMode:
     ) -> tuple[bool, bool]:
         """One Telegram per file fingerprint, and the marker that remembers it."""
         fingerprint = file_fingerprint(exc.path, stat_fallback=True)
-        if _read_marker(self.marker_path) == fingerprint:
+        if _read_marker(self.state.marker) == fingerprint:
             return False, True
         notified = self.notifier(text).ok
         if notified:
             atomic_write_json(
-                self.marker_path,
+                self.state.marker,
                 {
                     "fingerprint": fingerprint,
                     "path": str(exc.path),
@@ -162,7 +166,7 @@ class _RealMode:
 
     @property
     def repo_cache_path(self) -> Path | None:
-        return self.state_dir / "repo_cache.json"
+        return self.state.repo_cache
 
     def outlet(
         self,
@@ -178,10 +182,10 @@ class _RealMode:
             ao_bin=self.client.ao_bin,
             tel=tel,
             ledger=ledger,
-            state_path=self.state_path,
+            state_path=self.state.state,
             notifier=self.notifier,
             silence=silence,
-            silence_path=self.silence_path,
+            silence_path=self.state.silence,
         )
 
     def contract_alert(
@@ -355,7 +359,7 @@ class TickEnv:
             _DryMode(actions=actions, ao_bin=client.ao_bin)
             if config.dry_run
             else _RealMode(
-                state_dir=state_dir,
+                state=StateDir(state_dir),
                 actions=actions,
                 notifier=telegram,
                 client=client,
@@ -380,9 +384,10 @@ class TickEnv:
 
     def load(self) -> Ledger | None:
         """Load the ledger and the silences; a corrupt file stops the tick once per fingerprint."""
+        paths = StateDir(self.state_dir)
         try:
-            ledger = Ledger.load(self.state_dir / "state.json")
-            self.silence = SilenceStore.load(self.state_dir / "silence.json")
+            ledger = Ledger.load(paths.state)
+            self.silence = SilenceStore.load(paths.silence)
         except StateCorruptionError as exc:
             self.error = exc
             self._state_error(exc)
@@ -568,11 +573,30 @@ def _read_marker(path: Path) -> str | None:
     return None
 
 
-@contextmanager
-def _acquired(lock: OsLock) -> Iterator[bool]:
-    """The lock's own context, narrowed to the one answer the tick needs."""
-    with lock as held:
-        yield held.acquired
+@dataclass(frozen=True, slots=True)
+class SilenceResult:
+    """What `silence add` did: the silence is on disk, or the tick holds the lock."""
+
+    status: Literal["added", "busy"]
+    entry: dict[str, str] = field(default_factory=dict)
+
+
+def silence_project(
+    state_dir: Path,
+    project_id: str,
+    reason: str,
+    *,
+    now: Callable[[], datetime] | None = None,
+) -> SilenceResult:
+    """Silence a project under the tick's lock, once `silence.json` holds the entry."""
+    paths = StateDir(state_dir)
+    with paths.lock() as held:
+        if not held:
+            return SilenceResult("busy")
+        store = SilenceStore.load(paths.silence)
+        store.add(project_id, reason, now() if now is not None else datetime.now(timezone.utc))
+        store.save(paths.silence)
+        return SilenceResult("added", store.entries[project_id])
 
 
 def unsilence_project(
@@ -591,14 +615,14 @@ def unsilence_project(
     converges. The `remigrated_v1` event is emitted only after the state it
     describes is on disk, so a failed write leaves no phantom event.
     """
-    with OsLock(state_dir / "timbre.tick.lock") as lock:
-        if not lock.acquired:
+    paths = StateDir(state_dir)
+    with paths.lock() as held:
+        if not held:
             return UnsilenceResult("busy")
-        silence_path = state_dir / "silence.json"
-        store = SilenceStore.load(silence_path)
+        store = SilenceStore.load(paths.silence)
         if not store.remove(project_id):
             return UnsilenceResult("not_found")
-        state_path = state_dir / "state.json"
+        state_path = paths.state
         queued_remigrated: Remigrated | None = None
         if state_path.is_file():
             ledger = Ledger.load(state_path)
@@ -633,7 +657,7 @@ def unsilence_project(
                 # Only after the state is on disk, so no event describes a write
                 # that never happened.
                 Telemetry(
-                    lambda event: append_jsonl(state_dir / "events.jsonl", event),
+                    lambda event: append_jsonl(paths.events, event),
                     now=lambda: now_dt,
                 ).emit(
                     "remigrated_v1",
@@ -646,7 +670,7 @@ def unsilence_project(
                     deduped=False,
                 )
         # Second atomic write: only now does the silence go.
-        store.save(silence_path)
+        store.save(paths.silence)
         return UnsilenceResult("removed")
 
 

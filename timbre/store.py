@@ -17,7 +17,8 @@ never disguises that as `busy` (plan §6.8, §15 note 15).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import errno
@@ -263,6 +264,47 @@ class OsLock:
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.release()
+
+
+@dataclass(frozen=True, slots=True)
+class StateDir:
+    """The state directory and the files a tick keeps in it, named once.
+
+    `lock()` is the one way a caller takes the tick's OS lock: `busy` when a live
+    holder owns it, the same contract `OsLock` has.
+    """
+
+    path: Path
+
+    @property
+    def state(self) -> Path:
+        return self.path / "state.json"
+
+    @property
+    def silence(self) -> Path:
+        return self.path / "silence.json"
+
+    @property
+    def marker(self) -> Path:
+        return self.path / ".state_corruption_notified.json"
+
+    @property
+    def events(self) -> Path:
+        return self.path / "events.jsonl"
+
+    @property
+    def repo_cache(self) -> Path:
+        return self.path / "repo_cache.json"
+
+    @property
+    def lock_file(self) -> Path:
+        return self.path / "timbre.tick.lock"
+
+    @contextmanager
+    def lock(self) -> Iterator[bool]:
+        """Hold the tick's lock for the block; yields whether it was taken."""
+        with OsLock(self.lock_file) as held:
+            yield held.acquired
 
 
 class Telemetry:

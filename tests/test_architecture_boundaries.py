@@ -416,10 +416,11 @@ class TestOnlyTickEnvRunsATick(unittest.TestCase):
 
 
 DRY_RUN_ATTR = "dry_run"
-# `timbre rules sync --dry-run` is its own rehearsal of a config write, not the tick's;
-# it never reaches the outlet or the tick config. `report_text.py` only prints the
-# result it is given, including its `dry_run` flag.
-DRY_RUN_EXCEPTIONS = frozenset({"rules.py", "report_text.py"})
+# `timbre rules sync --dry-run` and `timbre autostart --dry-run` are their own
+# rehearsals of a config write and a host change, not the tick's; they never reach the
+# outlet or the tick config. `report_text.py` only prints the result it is given,
+# including its `dry_run` flag.
+DRY_RUN_EXCEPTIONS = frozenset({"rules.py", "report_text.py", "autostart.py"})
 
 
 def _class_lines(tree: ast.Module, name: str) -> tuple[int, int] | None:
