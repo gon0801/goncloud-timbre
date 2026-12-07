@@ -19,7 +19,7 @@ hold reasons a dry-run tick would send (plan §3.2, §5 #9).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -30,7 +30,6 @@ from timbre.ledger import Baseline, F1Anchor, Ledger, resolve_anchors
 from timbre.models import (
     KINDS,
     MAX_NOTICE_LEN,
-    Deferral,
     Foto,
     GapScope,
     Hecho,
@@ -141,20 +140,6 @@ def ci_edge(hecho: Hecho) -> tuple[str, int] | None:
     return (hecho.project_id, hecho.pr_number)
 
 
-def ci_kept_by(
-    reason: HoldReason | Deferral,
-    prs: Iterable[tuple[str, int]],
-) -> frozenset[tuple[str, int]]:
-    """The CI edges a hold or deferral keeps alive, decided by the `KINDS` row.
-
-    PR-F2b added `SILENCED` and `ESCALATED` to `F2_ci_done.keeps_edge_on`; no caller
-    has a second copy of the rule.
-    """
-    if reason in KINDS["F2_ci_done"].keeps_edge_on:
-        return frozenset(prs)
-    return frozenset()
-
-
 def retain(
     hechos: Sequence[Hecho],
     *,
@@ -162,7 +147,6 @@ def retain(
     nonstandard: frozenset[str] = frozenset(),
     silenced: Callable[[str], bool],
     delivered: Callable[[str], bool],
-    held_ci: frozenset[tuple[str, int]] = frozenset(),
     quota_back: Sequence[Hecho] = (),
 ) -> Retention:
     """Apply the tick's filters, in the order they have always run.
@@ -221,19 +205,12 @@ def retain(
                 still_live.append(hecho)
         kept = still_live
 
-    # Every hold that keeps a CI edge does it through the F2b row, the one rule. The
-    # delivery extends this same set when a notice is deferred, so the tick carries one
-    # value from here to `Baseline.advance`.
-    ci_kept: set[tuple[str, int]] = set(held_ci)
-    for item in held:
-        edge = ci_edge(item.hecho)
-        if edge is not None:
-            ci_kept.update(ci_kept_by(item.reason, [edge]))
+    # Every fact that survives is delivered or held; a CI edge is kept until its fact
+    # is delivered, and `Plan.kept_ci` reads the marks to decide that (Frontera 3).
     return Retention(
         kept=tuple(kept),
         counted=counted,
         held=tuple(held),
-        ci_kept=frozenset(ci_kept),
         covered_f8={sid: tuple(keys) for sid, keys in covered_f8.items()},
     )
 
@@ -368,7 +345,14 @@ def remigrated_alert(ledger: Ledger, machine: str) -> Remigrated | None:
 
 @dataclass(frozen=True, slots=True)
 class Plan:
-    """Everything this tick decided, in the order the tick delivers it."""
+    """Everything this tick decided, in the order the tick delivers it.
+
+    `held_ci` is what the detector kept back (an edge whose worker may still push) and
+    `ci_facts` carries every CI fact of this tick with its edge. A fact's edge is kept
+    while its mark says it was not delivered, whatever held it or made it wait; a
+    delivered one releases it. So a silence, a quota, a busy coordinator, a send error
+    and an escalation all keep the same evidence, and the F2b sounds once it is gone.
+    """
 
     view: View
     quota: QuotaStep
@@ -380,12 +364,26 @@ class Plan:
     unreadable: UnreadablePlan
     notices: tuple[NoticeAction, ...]
     held: tuple[Held, ...]
-    kept_ci: frozenset[tuple[str, int]]
+    held_ci: frozenset[tuple[str, int]]
+    ci_facts: tuple[tuple[tuple[str, int], str], ...]
     baseline: Baseline
     anchors: dict[str, F1Anchor]
     hechos_count: int
     cut_events: tuple[dict[str, Any], ...] = ()
     reports_error: str | None = None
+
+    def kept_ci(self, delivered: Callable[[str], bool]) -> frozenset[tuple[str, int]]:
+        """The edges `Baseline.advance` keeps: the detector's holds and every undelivered fact."""
+        return self.held_ci | frozenset(
+            edge for edge, fact_key in self.ci_facts if not delivered(fact_key)
+        )
+
+    def held_ci_events(self) -> frozenset[tuple[str, int]]:
+        """The edges this tick reports as held, before any notice went out."""
+        held_keys = {item.hecho.fact_key for item in self.held}
+        return self.held_ci | frozenset(
+            edge for edge, fact_key in self.ci_facts if fact_key in held_keys
+        )
 
 
 def _quota_project_scope(foto: Foto, state: Ledger, view: View) -> frozenset[str]:
@@ -631,7 +629,6 @@ def _send_action(
     keys: tuple[str, ...],
     spoken_for: tuple[str, ...],
     anchors: Mapping[str, F1Anchor],
-    ci_edges: tuple[tuple[str, int], ...],
 ) -> SendNoticeAction:
     """One coordinator send with its cid, message and anchors already decided."""
     return SendNoticeAction(
@@ -642,7 +639,6 @@ def _send_action(
         keys=keys,
         spoken_for=spoken_for,
         anchors=anchors,
-        ci_edges=ci_edges,
     )
 
 
@@ -653,7 +649,6 @@ def _escalation_action(
     machine: str,
     at: datetime,
     send_if_streak_moved: SendNoticeAction,
-    ci_edges: tuple[tuple[str, int], ...],
 ) -> EscalateNoticeAction:
     """The escalation a coordinator earned, and the send that replaces it intra-tick."""
     return EscalateNoticeAction(
@@ -667,7 +662,6 @@ def _escalation_action(
             project_id=notice.project_id,
         ),
         send_if_streak_moved=send_if_streak_moved,
-        ci_edges=ci_edges,
     )
 
 
@@ -712,16 +706,12 @@ def _notices_for(
             key for hecho in notice.facts if KINDS[hecho.kind].covers_reports
             for key in retention.covered_f8.get(hecho.session_id or "", ())
         )
-        ci_edges = tuple(
-            edge for hecho in notice.facts if (edge := ci_edge(hecho)) is not None
-        )
         send = _send_action(
             notice,
             orch,
             keys,
             _spoken_for_keys(notice, sessions_by_id),
             _anchors_for(notice, sessions_by_id, orch, foto.captured_at),
-            ci_edges,
         )
         pid = notice.project_id
         streak = 0 if pid in zeroed else ledger.attention.streak(pid)
@@ -735,7 +725,6 @@ def _notices_for(
                         "deferred_active" if orch.activity == "active" else "deferred_not_idle"
                     ),
                     activity=orch.activity,
-                    ci_edges=ci_edges,
                 )
             )
         elif recovery_cid is not None:
@@ -747,18 +736,17 @@ def _notices_for(
                     keys=keys,
                     fallback=(
                         _escalation_action(
-                            notice, orch, streak, foto.machine, foto.captured_at, send, ci_edges
+                            notice, orch, streak, foto.machine, foto.captured_at, send
                         )
                         if escalates
                         else send
                     ),
-                    ci_edges=ci_edges,
                 )
             )
         elif escalates:
             actions.append(
                 _escalation_action(
-                    notice, orch, streak, foto.machine, foto.captured_at, send, ci_edges
+                    notice, orch, streak, foto.machine, foto.captured_at, send
                 )
             )
         else:
@@ -825,8 +813,12 @@ def decide(
         nonstandard=nonstandard.held_projects,
         silenced=silence.is_silenced,
         delivered=ledger.marks.delivered,
-        held_ci=detection.held_ci,
         quota_back=quota.probes,
+    )
+    ci_facts = tuple(
+        (edge, hecho.fact_key)
+        for hecho in detection.hechos
+        if (edge := ci_edge(hecho)) is not None
     )
 
     return Plan(
@@ -840,7 +832,8 @@ def decide(
         unreadable=unreadable,
         notices=_notices_for(retention, ledger, foto, config, zeroed),
         held=retention.held,
-        kept_ci=retention.ci_kept,
+        held_ci=detection.held_ci,
+        ci_facts=ci_facts,
         baseline=baseline,
         anchors=dict(surviving_anchors),
         hechos_count=len(retention.counted),

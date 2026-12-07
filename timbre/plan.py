@@ -20,7 +20,6 @@ from timbre.baseline import F1Anchor
 from timbre.models import (
     KINDS,
     ActivityState,
-    Deferral,
     FactTarget,
     Hecho,
     HoldReason,
@@ -37,7 +36,7 @@ class Held:
 
 @dataclass(frozen=True, slots=True)
 class Retention:
-    """What the filters let through, what they held, and the evidence they keep.
+    """What the filters let through and what they held.
 
     `counted` is the list as it stood after the nonstandard hold and before the
     silenced and F8 holds: it is the tick's `hechos_count`, which has never counted
@@ -47,7 +46,6 @@ class Retention:
     kept: tuple[Hecho, ...]
     counted: tuple[Hecho, ...]
     held: tuple[Held, ...]
-    ci_kept: frozenset[tuple[str, int]]
     covered_f8: dict[str, tuple[str, ...]]
 
 
@@ -203,10 +201,6 @@ class NotifyDavidAction:
     def fact_key(self) -> str:
         return self.alert.fact_key
 
-    @property
-    def ci_edges(self) -> tuple[tuple[str, int], ...]:
-        return ()
-
 
 @dataclass(frozen=True, slots=True)
 class DeferNoticeAction:
@@ -216,8 +210,6 @@ class DeferNoticeAction:
     orch_id: str
     event_name: Literal["deferred_active", "deferred_not_idle"]
     activity: ActivityState
-    reason: Deferral = Deferral.ORCH_BUSY
-    ci_edges: tuple[tuple[str, int], ...] = ()
 
     @property
     def project_id(self) -> str:
@@ -243,7 +235,6 @@ class SendNoticeAction:
     keys: tuple[str, ...]
     spoken_for: tuple[str, ...]
     anchors: Mapping[str, F1Anchor]
-    ci_edges: tuple[tuple[str, int], ...] = ()
 
     @property
     def project_id(self) -> str:
@@ -267,7 +258,6 @@ class EscalateNoticeAction:
     reason: str
     alert: DavidAlert
     send_if_streak_moved: SendNoticeAction
-    ci_edges: tuple[tuple[str, int], ...] = ()
 
     @property
     def project_id(self) -> str:
@@ -291,7 +281,6 @@ class RecoverNoticeAction:
     cid: str
     keys: tuple[str, ...]
     fallback: SendNoticeAction | EscalateNoticeAction
-    ci_edges: tuple[tuple[str, int], ...] = ()
 
     @property
     def project_id(self) -> str:

@@ -610,6 +610,24 @@ def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = 
 class TestReplayDiffSeesRegressions(unittest.TestCase):
     """End to end through `main`: the base is this checkout, the head a mutated copy."""
 
+    # `Plan.kept_ci` keeps a CI edge while its fact is undelivered. Before PR-F2b a
+    # silenced fact lost it, and that is the one edit these tests put in a copy.
+    KEPT_CI = (
+        "        return self.held_ci | frozenset(\n"
+        "            edge for edge, fact_key in self.ci_facts if not delivered(fact_key)\n"
+        "        )\n"
+    )
+    LOST_ON_SILENCE = (
+        "        silenced = {\n"
+        "            item.hecho.fact_key for item in self.held\n"
+        "            if item.reason is HoldReason.SILENCED\n"
+        "        }\n"
+        "        return self.held_ci | frozenset(\n"
+        "            edge for edge, fact_key in self.ci_facts\n"
+        "            if not delivered(fact_key) and fact_key not in silenced\n"
+        "        )\n"
+    )
+
     def _diff(self, head: Path, *extra: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -617,50 +635,28 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
         return code, out.getvalue()
 
     def test_an_f2b_the_edge_rule_loses_is_an_undeclared_difference(self) -> None:
-        """The pre-PR-F2b row loses the fact the silence ate, and the net says so.
+        """A head that drops the edge a silence ate loses the fact, and the net says so.
 
         Seed 25 leaves the edge waiting under a silence and seed 327 hears it once the
-        silence is gone; with the old row both are lost. Neither is declared.
+        silence is gone; with the edge lost both facts are lost. Neither is declared.
         """
-        row = (
-            '            kind="F2_ci_done",\n'
-            '            targets=_TO_ORCH,\n'
-            '            edge="baseline_ci",\n'
-        )
-        old_row = (
-            row
-            + '            keeps_edge_on=frozenset({HoldReason.QUOTA, HoldReason.NONSTANDARD,\n'
-              '                                     Deferral.ORCH_BUSY, Deferral.SEND_ERROR,\n'
-              '                                     Deferral.RECOVER_TRANSIENT}),'
-        )
         with tempfile.TemporaryDirectory() as tmp:
-            old = _mutated_tree(Path(tmp), row + "            keeps_edge_on=_EDGE_KEPT_ALWAYS,",
-                                old_row, module="models.py")
+            old = _mutated_tree(
+                Path(tmp), self.KEPT_CI, self.LOST_ON_SILENCE, module="decide.py"
+            )
             code, output = self._diff(old, "--seed-list", "25,327")
         self.assertEqual(code, replay_diff.EXIT_DIFF, output)
         self.assertIn("2 semillas, 2 con diferencias no declaradas", output)
         self.assertNotIn("esperada", output)
 
     def test_the_f2b_that_outlived_a_silence_is_declared_and_a_leak_is_not(self) -> None:
-        # The base is this checkout with PR-F2b's row given back: the same two seeds
-        # then differ exactly by the F2b the silence ate (seed 25 keeps it waiting,
+        # The base is this checkout with the pre-PR-F2b rule given back: the same two
+        # seeds then differ exactly by the F2b the silence ate (seed 25 keeps it waiting,
         # seed 327 hears it once the silence is gone).
-        new_row = (
-            '            kind="F2_ci_done",\n'
-            '            targets=_TO_ORCH,\n'
-            '            edge="baseline_ci",\n'
-            '            keeps_edge_on=_EDGE_KEPT_ALWAYS,\n'
-        )
-        old_row = (
-            '            kind="F2_ci_done",\n'
-            '            targets=_TO_ORCH,\n'
-            '            edge="baseline_ci",\n'
-            '            keeps_edge_on=frozenset({HoldReason.QUOTA, HoldReason.NONSTANDARD,\n'
-            '                                     Deferral.ORCH_BUSY, Deferral.SEND_ERROR,\n'
-            '                                     Deferral.RECOVER_TRANSIENT}),\n'
-        )
         with tempfile.TemporaryDirectory() as tmp:
-            base = _mutated_tree(Path(tmp), new_row, old_row, module="models.py")
+            base = _mutated_tree(
+                Path(tmp), self.KEPT_CI, self.LOST_ON_SILENCE, module="decide.py"
+            )
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = replay_diff.main(["--base-tree", str(base), "--head", str(ROOT),

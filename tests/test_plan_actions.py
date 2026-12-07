@@ -110,7 +110,7 @@ class TestTheFiveActionsAreDecided(unittest.TestCase):
         defers = [action for action in plan.notices if isinstance(action, DeferNoticeAction)]
         self.assertEqual(len(defers), 1)
         self.assertEqual(defers[0].event_name, "deferred_active")
-        self.assertEqual(defers[0].reason.value, "orch_busy")
+        self.assertEqual(defers[0].activity, "active")
 
     def test_a_pending_send_is_a_recover_action(self) -> None:
         world, _t_orch, t_worker = self._world()

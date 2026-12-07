@@ -5,61 +5,66 @@ Before the table, each policy lived in its own spot of `dispatch.py`: the streak
 notice, and the tuple `("F1_worker_idle", "F6_worker_hung", "F7_turn_cut")` for what
 covers an F8. `TestEveryRowAsMeasured` pins each row with literals; the other classes
 check that the code reading the table behaves as those spots did.
+
+The CI edge is not a row: a fact keeps its edge while its delivery mark says it was
+not delivered, whatever held it. `TestAnUndeliveredF2bSoundsAgain` measures that over
+the real tick, one hold per case (Frontera 3).
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import io
+from pathlib import Path
+import sys
+import tempfile
 import unittest
 
+from timbre import keys as timbre_keys
+from timbre import run_tick
+from timbre.cli import main
+from timbre.decide import Notice, ci_edge as _ci_edge, plan_notices as _plan_notices
 from timbre.detector import detect
-from timbre.decide import Notice, ci_edge as _ci_edge, ci_kept_by, plan_notices as _plan_notices
+from timbre.ledger import Ledger, WakeCheck
 from timbre.models import (
     KINDS,
     SCHEMA_VERSION,
     VALID_FACT_KINDS,
-    Deferral,
     Foto,
     Hecho,
-    HoldReason,
     KindSpec,
     SessionSnapshot,
-    _EDGE_KEPT_ALWAYS,
     parse_utc_timestamp,
 )
+from timbre.quota import ProviderStopKind, QuotaBook, QuotaWait
+from timbre.store import SilenceStore
+
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from support.ao_world import AoWorld, WorldPr, WorldProject, WorldSession  # noqa: E402
 
 T0 = parse_utc_timestamp("2026-11-29T10:00:00Z")
 ORCH = frozenset({"orchestrator"})
-ALWAYS = frozenset(
-    {
-        HoldReason.QUOTA,
-        HoldReason.NONSTANDARD,
-        HoldReason.SILENCED,
-        Deferral.ORCH_BUSY,
-        Deferral.SEND_ERROR,
-        Deferral.RECOVER_TRANSIENT,
-        Deferral.NO_LIVE_ORCH,
-        Deferral.ESCALATED,
-    }
-)
 NONE: frozenset = frozenset()
 
-# kind: (targets, edge, keeps_edge_on, counts_toward_streak, covers_reports, groups_with)
+# kind: (targets, edge, counts_toward_streak, covers_reports, groups_with)
 EXPECTED: dict[str, tuple] = {
-    "F1_worker_idle": (ORCH, "level", NONE, True, True, frozenset({"F2_ci_done"})),
-    "F2_pr_approved": (ORCH, "level", NONE, True, False, NONE),
-    "F2_ci_done": (ORCH, "baseline_ci", ALWAYS, True, False, frozenset({"F1_worker_idle"})),
-    "F3_review_cancelled": (ORCH, "level", NONE, True, False, NONE),
-    "F3_review_stalled": (ORCH, "level", NONE, True, False, NONE),
-    "F4_orch_terminated": (frozenset({"david"}), "level", NONE, True, False, NONE),
-    "F5_stalled_2h": (frozenset({"orchestrator", "david"}), "level", NONE, True, False, NONE),
-    "F6_worker_hung": (ORCH, "level", NONE, True, True, NONE),
-    "F7_turn_cut": (ORCH, "baseline_cut", ALWAYS, True, True, NONE),
-    "F8_worker_report": (ORCH, "level", NONE, True, False, NONE),
-    "F9_worker_new": (ORCH, "baseline_sessions", ALWAYS, True, False, NONE),
-    "F10_worker_dead": (ORCH, "level", NONE, True, False, NONE),
-    "F11_project_closed": (frozenset({"david"}), "level", NONE, True, False, NONE),
-    "Q_quota_back": (ORCH, "level", NONE, False, False, NONE),
+    "F1_worker_idle": (ORCH, "level", True, True, frozenset({"F2_ci_done"})),
+    "F2_pr_approved": (ORCH, "level", True, False, NONE),
+    "F2_ci_done": (ORCH, "baseline_ci", True, False, frozenset({"F1_worker_idle"})),
+    "F3_review_cancelled": (ORCH, "level", True, False, NONE),
+    "F3_review_stalled": (ORCH, "level", True, False, NONE),
+    "F4_orch_terminated": (frozenset({"david"}), "level", True, False, NONE),
+    "F5_stalled_2h": (frozenset({"orchestrator", "david"}), "level", True, False, NONE),
+    "F6_worker_hung": (ORCH, "level", True, True, NONE),
+    "F7_turn_cut": (ORCH, "baseline_cut", True, True, NONE),
+    "F8_worker_report": (ORCH, "level", True, False, NONE),
+    "F9_worker_new": (ORCH, "baseline_sessions", True, False, NONE),
+    "F10_worker_dead": (ORCH, "level", True, False, NONE),
+    "F11_project_closed": (frozenset({"david"}), "level", True, False, NONE),
+    "Q_quota_back": (ORCH, "level", False, False, NONE),
 }
 
 
@@ -91,18 +96,10 @@ class TestEveryRowAsMeasured(unittest.TestCase):
             spec = KINDS[kind]  # type: ignore[index]
             with self.subTest(kind=kind):
                 self.assertEqual(
-                    (spec.targets, spec.edge, spec.keeps_edge_on, spec.counts_toward_streak,
+                    (spec.targets, spec.edge, spec.counts_toward_streak,
                      spec.covers_reports, spec.groups_with),
                     expected,
                 )
-
-    def test_f2b_keeps_its_edge_like_f9_and_f7(self) -> None:
-        """PR-F2b (§11 #5): one row, the same evidence rule as F9 and F7."""
-        for kind in ("F2_ci_done", "F7_turn_cut", "F9_worker_new"):
-            with self.subTest(kind=kind):
-                self.assertEqual(KINDS[kind].keeps_edge_on, _EDGE_KEPT_ALWAYS)  # type: ignore[index]
-        self.assertIn(HoldReason.SILENCED, _EDGE_KEPT_ALWAYS)
-        self.assertIn(Deferral.ESCALATED, _EDGE_KEPT_ALWAYS)
 
     def test_the_rows_give_back_the_three_scattered_rules(self) -> None:
         self.assertEqual({k for k, s in KINDS.items() if not s.counts_toward_streak}, {"Q_quota_back"})
@@ -154,15 +151,6 @@ class TestTheCodeReadsTheTable(unittest.TestCase):
         self.assertIsNone(_ci_edge(_hecho("F3_review_stalled", "f3b:p:pr7:run", pr=7)))
         self.assertIsNone(_ci_edge(_hecho("F1_worker_idle", "f1:p:w1:t")))
 
-    def test_ci_kept_by_reads_the_f2b_row_and_nothing_else(self) -> None:
-        prs = frozenset({("p", 7)})
-        for reason in KINDS["F2_ci_done"].keeps_edge_on:
-            with self.subTest(reason=reason):
-                self.assertEqual(ci_kept_by(reason, prs), prs)
-        for reason in (set(HoldReason) | set(Deferral)) - KINDS["F2_ci_done"].keeps_edge_on:
-            with self.subTest(reason=reason):
-                self.assertEqual(ci_kept_by(reason, prs), frozenset())
-
     def test_the_detector_sends_each_fact_only_where_its_row_allows(self) -> None:
         worker_at = T0 - timedelta(hours=5)
 
@@ -178,6 +166,194 @@ class TestTheCodeReadsTheTable(unittest.TestCase):
         )
         for hecho in hechos:
             self.assertIn(hecho.target, KINDS[hecho.kind].targets)
+
+
+def _utc(hour: int, minute: int, second: int = 0) -> datetime:
+    return datetime(2026, 11, 24, hour, minute, second, tzinfo=timezone.utc)
+
+
+def _stamp(at: datetime) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
+    """Frontera 3: an F2b that was not delivered keeps its edge and sounds once.
+
+    It used to be a table of hold reasons; now the delivery marks decide it, so every
+    hold is measured the same way: a silence, a quota, a busy coordinator, a failed
+    send and an escalation all leave the fact undelivered, and its edge waits until
+    the next tick that can deliver it.
+    """
+
+    SHA = "sha-13"
+    KEY = "f2b:proj-a:pr13:sha-13:passing"
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state_dir = Path(temp.name)
+        self.world = AoWorld()
+        self.world.projects["proj-a"] = WorldProject(
+            id="proj-a", repo="https://github.com/owner/repo-1"
+        )
+        self.world.sessions["orch-a"] = WorldSession(
+            id="orch-a",
+            project_id="proj-a",
+            role="orchestrator",
+            activity="idle",
+            last_activity_at=_stamp(_utc(9, 0)),
+            updated_at=_stamp(_utc(9, 0)),
+        )
+        # Settled (idle for 180 s, older than the coordinator): F1 stays quiet and F2b
+        # does not wait for a worker that could still push.
+        self.world.sessions["w-a"] = WorldSession(
+            id="w-a",
+            project_id="proj-a",
+            role="worker",
+            activity="idle",
+            last_activity_at=_stamp(_utc(8, 57)),
+            updated_at=_stamp(_utc(8, 58)),
+            prs=[13],
+        )
+        self.world.prs.append(
+            WorldPr(
+                repo="owner/repo-1",
+                number=13,
+                head_sha=self.SHA,
+                ci="pending",
+                updated_at=_stamp(_utc(8, 57)),
+            )
+        )
+
+    def tick(self, at: datetime) -> object:
+        return run_tick(
+            state_dir=self.state_dir,
+            machine="gon-pc",
+            runner=self.world,
+            notifier=self.world.notifier,
+            ao_bin="ao",
+            gh_bin="gh",
+            now=lambda: at,
+        )
+
+    def silence(self, *argv: str) -> None:
+        code = main([*argv, "--state-dir", str(self.state_dir)], stdout=io.StringIO())
+        self.assertEqual(code, 0, f"timbre {' '.join(argv)} had to succeed")
+
+    def finish_ci(self, at: datetime) -> None:
+        pr = self.world.prs[0]
+        pr.ci, pr.updated_at = "passing", _stamp(at)
+
+    def streak(self, count: int) -> None:
+        """The coordinator already ignored `count` notices of the project."""
+        ledger = Ledger.load(self.state_dir / "state.json")
+        for _ in range(count):
+            ledger.attention.note_sent(
+                "proj-a", WakeCheck(orch_id=None, fact_key=None, sent_at=None)
+            )
+        ledger.save(self.state_dir / "state.json")
+
+    def hold_in_quota(self, at: datetime) -> None:
+        """A provider wait is on disk, the way the quota machine leaves one."""
+        ledger = Ledger.load(self.state_dir / "state.json")
+        ledger.quota = QuotaBook({
+            "proj-a": QuotaWait(
+                since=at,
+                source_session_id="w-a",
+                source_turn_id="turn-q",
+                resume_at=None,
+                next_check=at + timedelta(hours=1),
+                kind=ProviderStopKind.UNKNOWN,
+            )
+        })
+        ledger.save(self.state_dir / "state.json")
+
+    def release_quota(self) -> None:
+        ledger = Ledger.load(self.state_dir / "state.json")
+        ledger.quota = QuotaBook({})
+        ledger.save(self.state_dir / "state.json")
+
+    def assert_sounds_once(self) -> None:
+        sent = self.world.sends[-1]
+        self.assertNotIn("--recover-only", sent, f"sends: {self.world.sends}")
+        self.assertEqual(sent[sent.index("--session") + 1], "orch-a")
+        self.assertEqual(
+            sent[sent.index("--client-message-id") + 1],
+            timbre_keys.client_message_id(self.KEY),
+        )
+        self.assertIn(
+            "[TIMBRE] F2_ci_done (proj-a): PR #13 en sha-13: CI terminó con éxito",
+            sent[sent.index("--message") + 1],
+        )
+        self.assertTrue(Ledger.load(self.state_dir / "state.json").marks.delivered(self.KEY))
+
+    def test_after_a_silence(self) -> None:
+        self.tick(_utc(9, 0))  # The PR is pending: the baseline adopts it.
+        self.silence("silence", "add", "proj-a", "--reason", "manual")
+        self.finish_ci(_utc(9, 2))
+        self.tick(_utc(9, 2))
+        self.assertEqual(self.world.sends, [], "un proyecto silenciado no despierta al coordinador")
+
+        self.silence("silence", "rm", "proj-a")
+        self.tick(_utc(9, 4))
+        self.assert_sounds_once()
+        self.tick(_utc(9, 6))  # Once per episode: the same edge never sounds twice.
+        self.assertEqual(len(self.world.sends), 1)
+
+    def test_after_a_quota(self) -> None:
+        self.tick(_utc(9, 0))
+        self.hold_in_quota(_utc(9, 1))
+        self.finish_ci(_utc(9, 2))
+        report = self.tick(_utc(9, 2))
+        self.assertEqual(self.world.sends, [], "una cuota retiene el F2b")
+        self.assertIn(
+            ("held_ci_done", "proj-a", 13),
+            [(a["event"], a.get("project_id"), a.get("pr")) for a in report.actions],
+        )
+        self.assertFalse(Ledger.load(self.state_dir / "state.json").marks.delivered(self.KEY))
+
+        self.release_quota()
+        self.tick(_utc(9, 4))
+        self.assert_sounds_once()
+
+    def test_after_a_busy_coordinator(self) -> None:
+        self.tick(_utc(9, 0))
+        self.finish_ci(_utc(9, 2))
+        self.world.sessions["orch-a"].activity = "active"
+        report = self.tick(_utc(9, 2))
+        self.assertEqual(self.world.sends, [], "un coordinador ocupado no recibe el aviso")
+        self.assertIn("deferred_active", [a["event"] for a in report.actions])
+
+        self.world.sessions["orch-a"].activity = "idle"
+        self.tick(_utc(9, 4))
+        self.assert_sounds_once()
+
+    def test_after_a_send_error(self) -> None:
+        self.tick(_utc(9, 0))
+        self.finish_ci(_utc(9, 2))
+        self.world.send_outcomes = ["fail"]
+        self.tick(_utc(9, 2))
+        self.assertEqual(len(self.world.sends), 1, f"sends: {self.world.sends}")
+        self.assertFalse(Ledger.load(self.state_dir / "state.json").marks.delivered(self.KEY))
+
+        self.tick(_utc(9, 4))
+        self.assert_sounds_once()
+
+    def test_after_an_escalation(self) -> None:
+        self.tick(_utc(9, 0))
+        self.streak(2)
+        self.finish_ci(_utc(9, 2))
+        report = self.tick(_utc(9, 2))
+        self.assertEqual(self.world.sends, [], "la escalada silencia el tick, no lo entrega")
+        self.assertIn("escalated_unresponsive", [a["event"] for a in report.actions])
+        self.assertTrue(
+            SilenceStore.load(self.state_dir / "silence.json").is_silenced("proj-a"),
+            "la escalada deja el proyecto en silencio",
+        )
+
+        self.silence("silence", "rm", "proj-a")
+        self.tick(_utc(9, 4))
+        self.assert_sounds_once()
 
 
 if __name__ == "__main__":
