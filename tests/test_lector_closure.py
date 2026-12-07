@@ -18,10 +18,10 @@ from timbre.models import (
 )
 
 from support.lector_fixtures import (
-    FakeRunner,
     _ao_status_ready,
     _ok,
 )
+from support.ao_world import AoWorld
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ao_0159_session_get_60_orch_closed.json"
 PROJECT = "proj-10"
@@ -151,8 +151,8 @@ class TestClosureReading(unittest.TestCase):
     def _read_orch(
         self,
         responses: dict[tuple[str, ...], CmdResult],
-    ) -> tuple[Any, FakeRunner]:
-        runner = FakeRunner(responses)
+    ) -> tuple[Any, AoWorld]:
+        runner = AoWorld(responses)
         outcome = read_foto(ao_client(runner, "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
@@ -318,7 +318,7 @@ class TestClosureReading(unittest.TestCase):
             orch_payload=_transcript_payload([]),
             worker_payload=worker_payload,
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         worker = next(s for s in outcome.foto.sessions if s.id == WORKER)

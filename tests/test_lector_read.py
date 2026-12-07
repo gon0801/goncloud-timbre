@@ -30,18 +30,18 @@ from timbre.models import (
 
 
 from support.lector_fixtures import (
-    FakeRunner,
     _ao_status_ready,
     _ao_version_ok,
     _ok,
 )
+from support.ao_world import AoWorld
 
 
 class TestReadFoto(unittest.TestCase):
     def test_happy_path_live_orchestrator_worker_terminated_reviews_and_pr712_rollup(
         self,
     ) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -236,7 +236,7 @@ class TestReadFoto(unittest.TestCase):
         self.assertEqual(Foto.from_dict(serialized), foto)
 
     def test_windows_seven_digit_timestamps_and_crlf_output(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("ao.exe", "status", "--json"): _ok(_ao_status_ready(), crlf=True),
                 ("ao.exe", "--version"): CmdResult(
@@ -274,7 +274,7 @@ class TestReadFoto(unittest.TestCase):
         )
 
     def test_daemon_offline_on_nonzero_status_or_not_ready_state(self) -> None:
-        runner_nonzero = FakeRunner(
+        runner_nonzero = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): CmdResult(
                     returncode=1, stdout="", stderr="Error: daemon is not running\n"
@@ -286,7 +286,7 @@ class TestReadFoto(unittest.TestCase):
         assert isinstance(out1, DaemonOffline)
         self.assertIn("daemon is not running", out1.reason)
 
-        runner_starting = FakeRunner(
+        runner_starting = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok({"state": "starting"}),
             }
@@ -313,7 +313,7 @@ class TestReadFoto(unittest.TestCase):
             }
             del session_item[missing_field]
 
-            runner = FakeRunner(
+            runner = AoWorld(
                 {
                     ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                     ("/bin/ao", "--version"): _ao_version_ok(),
@@ -344,7 +344,7 @@ class TestReadFoto(unittest.TestCase):
             self.assertEqual(outcome.foto.unread_projects(), frozenset({"p-1"}))
 
     def test_gh_failure_degrades_gracefully_and_preserves_ao_data(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -403,7 +403,7 @@ class TestReadFoto(unittest.TestCase):
         self.assertEqual(Foto.from_dict(outcome.foto.to_dict()), outcome.foto)
 
     def test_local_non_github_project_skips_gh_pr_list(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -486,7 +486,7 @@ class TestReadFoto(unittest.TestCase):
             }
 
             # Run 1: populates cache
-            r1 = FakeRunner(base_responses)
+            r1 = AoWorld(base_responses)
             out1 = read_foto(
                 ao_client(r1, "/bin/ao"),
                 gh_bin="/bin/gh",
@@ -504,7 +504,7 @@ class TestReadFoto(unittest.TestCase):
             # Run 2 (within TTL): skips `ao project get`
             r2_responses = dict(base_responses)
             del r2_responses[("/bin/ao", "project", "get", "p-cached", "--json")]
-            r2 = FakeRunner(r2_responses)
+            r2 = AoWorld(r2_responses)
             out2 = read_foto(
                 ao_client(r2, "/bin/ao"),
                 gh_bin="/bin/gh",
@@ -549,7 +549,7 @@ class TestReadFoto(unittest.TestCase):
                     "number,state,headRefOid,updatedAt,statusCheckRollup",
                 )
             ] = _ok([])
-            r3 = FakeRunner(r3_responses)
+            r3 = AoWorld(r3_responses)
             out3 = read_foto(
                 ao_client(r3, "/bin/ao"),
                 gh_bin="/bin/gh",
@@ -566,7 +566,7 @@ class TestReadFoto(unittest.TestCase):
             )
 
             # Run 4 (expired TTL): refreshes p-cached
-            r4 = FakeRunner(base_responses)
+            r4 = AoWorld(base_responses)
             out4 = read_foto(
                 ao_client(r4, "/bin/ao"),
                 gh_bin="/bin/gh",
@@ -584,7 +584,7 @@ class TestReadFoto(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             cache_path = Path(tmpdir) / "repo_cache.json"
             t0 = datetime(2026, 11, 22, 20, 0, 0, tzinfo=timezone.utc)
-            runner = FakeRunner(
+            runner = AoWorld(
                 {
                     ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                     ("/bin/ao", "--version"): _ao_version_ok(),
@@ -651,7 +651,7 @@ class TestReadFoto(unittest.TestCase):
             self.assertEqual(cache_path.read_bytes(), expected.encode("utf-8"))
 
     def test_terminated_orchestrator_project_still_fetches_open_prs_for_f4(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -717,7 +717,7 @@ class TestReadFoto(unittest.TestCase):
         self.assertEqual(outcome.foto.open_prs[0].project_id, "orbit-temporada-01")
 
     def test_status_contract_drift_returns_cli_contract_error(self) -> None:
-        drift_runner = FakeRunner(
+        drift_runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): CmdResult(
                     returncode=1, stdout="", stderr="Error: unknown flag: --json\n"
@@ -735,7 +735,7 @@ class TestReadFoto(unittest.TestCase):
         self.assertIn("unknown flag", out_drift.detail)
 
         for msg in ("connection refused", "daemon not running"):
-            offline_runner = FakeRunner(
+            offline_runner = AoWorld(
                 {
                     ("/bin/ao", "status", "--json"): CmdResult(
                         returncode=1, stdout="", stderr=msg
@@ -745,7 +745,7 @@ class TestReadFoto(unittest.TestCase):
             out_off = read_foto(ao_client(offline_runner, "/bin/ao"))
             self.assertIsInstance(out_off, DaemonOffline)
 
-        timeout_runner = FakeRunner(
+        timeout_runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): CmdResult(
                     returncode=124,
@@ -759,7 +759,7 @@ class TestReadFoto(unittest.TestCase):
 
     def test_leading_dash_project_or_session_id_and_bad_repo_cache(self) -> None:
         # 1. Malformed project ID starting with '-' -> CliContractError (never LockViolationError)
-        bad_proj_runner = FakeRunner(
+        bad_proj_runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -773,7 +773,7 @@ class TestReadFoto(unittest.TestCase):
 
         # 2. Malformed worker session ID starting with '-' -> a PROJECT gap on its project,
         #    never LockViolationError and never an argv carrying it (PR2: no longer an abort)
-        bad_sess_runner = FakeRunner(
+        bad_sess_runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -825,7 +825,7 @@ class TestReadFoto(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            cache_runner = FakeRunner(
+            cache_runner = AoWorld(
                 {
                     ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                     ("/bin/ao", "--version"): _ao_version_ok(),

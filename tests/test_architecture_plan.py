@@ -28,19 +28,18 @@ from timbre.tick import (
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "timbre"
 
 
-def _idle_world() -> tuple[FakeAoWorld, datetime]:
+def _idle_world() -> tuple[AoWorld, datetime]:
     t_orch = _utc(2026, 11, 22, 10, 0)
     t_tick = _utc(2026, 11, 22, 10, 5)
-    world = FakeAoWorld(
+    world = AoWorld(
         sessions=[
             _make_ao_session_json(
                 session_id="orch-a",
@@ -280,7 +279,7 @@ class TestTheTickBuildsTypedPlanActions(unittest.TestCase):
                     state_dir=Path(td),
                     machine="mac-test",
                     runner=world,
-                    notifier=FakeNotifier(),
+                    notifier=FakeTelegram(),
                     ao_bin="ao",
                     now=lambda: t_tick,
                 )
@@ -303,7 +302,7 @@ class TestTheTickBuildsTypedPlanActions(unittest.TestCase):
                     lambda: main(
                         [*argv, "--state-dir", str(state_dir), "--json"],
                         runner=world,
-                        notifier=FakeNotifier(),
+                        notifier=FakeTelegram(),
                         ao_bin="ao",
                         gh_bin="gh",
                         stdout=io.StringIO(),

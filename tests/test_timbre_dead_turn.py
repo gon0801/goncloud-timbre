@@ -31,11 +31,10 @@ from timbre.tick import (
 )
 
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _write_reports_db,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ao_0158_session_get_60_dead_turn.json"
 PROJECT = "proj-9"
@@ -65,8 +64,8 @@ class TestTheDeadWorkerOf20261205(unittest.TestCase):
         worker_last_at: datetime = _ts("2026-12-05T11:16:21Z"),
         orch_last_at: datetime = _ts("2026-12-05T11:17:00Z"),
         orch_turns: list[dict[str, Any]] | None = None,
-    ) -> FakeAoWorld:
-        return FakeAoWorld(
+    ) -> AoWorld:
+        return AoWorld(
             ao_version="0.15.8",
             projects=[{"id": PROJECT, "repo": None}],
             sessions=[
@@ -139,23 +138,23 @@ class TestTheDeadWorkerOf20261205(unittest.TestCase):
     def _tick(
         self,
         state_dir: Path,
-        world: FakeAoWorld,
+        world: AoWorld,
         at: datetime,
         *,
-        notifier: FakeNotifier | None = None,
+        notifier: FakeTelegram | None = None,
         config: TickConfig = TickConfig(),
     ):
         return run_tick(
             state_dir=state_dir,
             machine="Gon-PC",
             runner=world,
-            notifier=notifier or FakeNotifier(),
+            notifier=notifier or FakeTelegram(),
             ao_bin="ao",
             config=config,
             now=lambda: at,
         )
 
-    def _sent_kinds(self, world: FakeAoWorld) -> list[str]:
+    def _sent_kinds(self, world: AoWorld) -> list[str]:
         return [
             call[call.index("--message") + 1].split(" ", 2)[1]
             for call in world.send_calls
@@ -167,7 +166,7 @@ class TestTheDeadWorkerOf20261205(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             world = self._world()
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             self.assertEqual(
                 self._tick(state_dir, world, _ts("2026-12-05T11:19:26Z"), notifier=notifier).status,
                 "ok",
@@ -258,7 +257,7 @@ class TestTheDeadWorkerOf20261205(unittest.TestCase):
                 data_dir=ao_dir,
                 orch_turns=self._orch_turn(_ts("2026-12-05T11:16:30Z")),
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             self.assertEqual(
                 self._tick(state_dir, world, _ts("2026-12-05T11:19:26Z"), notifier=notifier).status,
                 "ok",

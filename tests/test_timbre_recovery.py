@@ -24,12 +24,11 @@ from timbre.store import SilenceStore
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _pr_payload,
     _seed_state,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestDispatchFlows(unittest.TestCase):
@@ -38,12 +37,12 @@ class TestDispatchFlows(unittest.TestCase):
         head = "abcdef1234567890"
         repo = "gon0801/repo-a"
 
-        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+        def tick(world: AoWorld, state_dir: Path, at: datetime):
             return run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: at,
@@ -59,7 +58,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     _make_ao_session_json(
@@ -124,7 +123,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     _make_ao_session_json(
@@ -153,7 +152,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0,
@@ -182,7 +181,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0 + timedelta(seconds=150),
@@ -203,7 +202,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0 + timedelta(seconds=210),
@@ -224,12 +223,12 @@ class TestDispatchFlows(unittest.TestCase):
                 return CmdResult(0, "ok", "")
             return CmdResult(1, "", "daemon dropped the acknowledgement")
 
-        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+        def tick(world: AoWorld, state_dir: Path, at: datetime):
             return run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: at,
@@ -237,7 +236,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     _make_ao_session_json(
@@ -328,7 +327,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     _make_ao_session_json(
@@ -358,7 +357,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0,
@@ -381,7 +380,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0 + timedelta(seconds=150),
@@ -408,12 +407,12 @@ class TestDispatchFlows(unittest.TestCase):
         second_head = "2222222222222222"
         repo = "gon0801/repo-a"
 
-        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+        def tick(world: AoWorld, state_dir: Path, at: datetime):
             return run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: at,
@@ -421,7 +420,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     _make_ao_session_json(
@@ -508,7 +507,7 @@ class TestDispatchFlows(unittest.TestCase):
                     corrupt_path = state_dir / filename
                     corrupt_path.write_text(raw_corrupt, encoding="utf-8")
 
-                    world = FakeAoWorld(
+                    world = AoWorld(
                         sessions=[
                             _make_ao_session_json(
                                 session_id="orch-a",
@@ -526,7 +525,7 @@ class TestDispatchFlows(unittest.TestCase):
                             ),
                         ]
                     )
-                    notifier = FakeNotifier()
+                    notifier = FakeTelegram()
 
                     rep = run_tick(
                         state_dir=state_dir,
@@ -546,7 +545,7 @@ class TestDispatchFlows(unittest.TestCase):
                     rc = main(
                         ["tick", "--state-dir", td, "--machine", "mac-test"],
                         runner=world,
-                        notifier=FakeNotifier(),
+                        notifier=FakeTelegram(),
                         ao_bin="ao",
                         stdout=buf,
                     )
@@ -563,8 +562,8 @@ class TestDispatchFlows(unittest.TestCase):
             state_path = state_dir / "state.json"
             state_path.write_text("{truncated", encoding="utf-8")
 
-            world = FakeAoWorld()
-            notifier = FakeNotifier()
+            world = AoWorld(sessions=[])
+            notifier = FakeTelegram()
 
             # Dry-run must neither notify nor create a dedupe marker
             r_dry = run_tick(

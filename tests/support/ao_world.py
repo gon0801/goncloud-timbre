@@ -6,12 +6,18 @@ plain JSON data, so a world can be written to disk after a tick and picked up by
 another process running another tree (that is how `tools/replay_diff.py` cuts a
 scenario between the base and the head).
 
-It also covers what the three older doubles do, so the next PRs can migrate to it:
+The same class also takes the descriptions the older doubles used, so no test keeps a
+second AO double:
 
-- `responses`: exact argv -> answer, checked first (what `FakeRunner` does).
-- project rules kept across `ao project get` / `ao project set-config` (what
-  `FakeProjectRunner` does).
-- the session world of `FakeAoWorld`, plus `ao.db` as a real temporary sqlite file.
+- `responses`: exact argv -> answer, checked first (the old `FakeRunner`).
+- `projects` / `sessions` / `turns_by_session` / `transcripts_by_session` /
+  `prs_by_repo` / `gh_errors_by_repo` / `on_send` / `send_returncode`: the in-memory
+  session world (the old `FakeAoWorld`).
+- `project_id` with `orchestrator_rules` / `agent_rules` / `status_result` /
+  `get_result` / `set_result` / `session_ls_result` / `send_result`: the stateful
+  rules runner (the old `FakeProjectRunner`).
+- `faults` as a prefix -> answer map, `transcripts` and `transcript_default`: the
+  fault-injecting world of `test_tick_isolation` (the old `World`).
 
 Nothing here imports Timbre at module load. `CmdResult` and `NotifyResult` come from
 the `timbre` package that is importable when the double answers, so the same double
@@ -27,6 +33,7 @@ import sqlite3
 from typing import Any
 
 AO_VERSION = "0.15.3"
+LEGACY_AO_VERSION = "0.14.0"
 
 REPORTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS reports (
@@ -65,6 +72,11 @@ SEND_LOST = "lost"  # AO got it, the reply was lost: a recover finds it
 
 FORBIDDEN_SUBCOMMANDS = frozenset({"spawn", "kill", "merge", "automation", "restore", "delete"})
 
+FAKE_PROJECT_ID = "prueba-sandbox"
+FAKE_RULES_STATUS = {"state": "ready", "pid": 1234, "port": 3001, "health": "ok"}
+FAKE_RULES_VERSION = "ao version 0.15.3 commit dec37bc9941e built 2026-11-16T15:58:11Z\n"
+LEGACY_SESSION_LS = ["session", "ls", "-a", "--include-terminated", "--json"]
+
 
 def _timbre() -> Any:
     import timbre
@@ -88,6 +100,22 @@ def ao_report_timestamp(iso_utc: str) -> str:
     return f"{day} {clock} +0000 UTC"
 
 
+class Call(tuple):
+    """One argv Timbre sent. Compares equal to the same argv as a list or a tuple."""
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, list):
+            return tuple(self) == tuple(other)
+        return tuple.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+    __hash__ = tuple.__hash__
+
+
 @dataclass
 class WorldProject:
     id: str
@@ -96,6 +124,7 @@ class WorldProject:
     orchestrator_model: str | None = None
     orchestrator_rules: str | None = None
     agent_rules: str | None = None
+    config: dict[str, Any] | None = None
 
 
 @dataclass
@@ -141,14 +170,23 @@ class WorldFault:
 class FakeTelegram:
     """The notifier: records every attempt and answers ok unless told to fail."""
 
-    def __init__(self, world: AoWorld) -> None:
-        self._world = world
+    def __init__(self, world: AoWorld | None = None, *, ok: bool = True, detail: str = "sent") -> None:
+        self.world = world
+        self.ok = ok
+        self.detail = detail
+        self.messages: list[str] = world.telegrams if world is not None else []
+
+    @property
+    def texts(self) -> list[str]:
+        return self.messages
 
     def __call__(self, text: str) -> Any:
-        self._world.telegrams.append(text)
-        if self._world.telegram_failing:
-            return _timbre().NotifyResult(ok=False, detail="telegram no responde")
-        return _timbre().NotifyResult(ok=True, detail="sent")
+        self.messages.append(text)
+        if self.world is not None:
+            if self.world.telegram_failing:
+                return _timbre().NotifyResult(ok=False, detail="telegram no responde")
+            return _timbre().NotifyResult(ok=True, detail="sent")
+        return _timbre().NotifyResult(ok=self.ok, detail=self.detail)
 
 
 class AoWorld:
@@ -156,31 +194,148 @@ class AoWorld:
 
     def __init__(
         self,
+        responses: dict[tuple[str, ...], Any] | None = None,
         *,
         data_dir: Path | str | None = None,
-        ao_version: str = AO_VERSION,
-        responses: dict[tuple[str, ...], Any] | None = None,
+        ao_version: str | None = None,
+        daemon_offline: bool = False,
+        projects: list[Any] | tuple[Any, ...] | dict[str, WorldProject] | None = None,
+        sessions: list[Any] | dict[str, WorldSession] | None = None,
+        reviews_by_session: dict[str, list[dict[str, Any]]] | None = None,
+        prs_by_repo: dict[str, list[dict[str, Any]]] | None = None,
+        gh_errors_by_repo: dict[str, Any] | None = None,
+        send_returncode: int = 0,
+        send_stderr: str = "",
+        on_send: Any = None,
+        turns_by_session: dict[str, list[dict[str, Any]]] | None = None,
+        transcripts_by_session: dict[str, Any] | None = None,
+        transcripts: dict[str, Any] | None = None,
+        transcript_default: Any = None,
+        faults: list[WorldFault] | dict[tuple[str, ...], Any] | None = None,
+        contract_error_on: str | None = None,
+        project_id: str | None = None,
+        orchestrator_rules: str | None = None,
+        agent_rules: str | None = None,
+        status_result: Any = None,
+        get_result: Any = None,
+        set_result: Any = None,
+        session_ls_result: Any = None,
+        send_result: Any = None,
     ) -> None:
         self.ao_version = ao_version
         self.data_dir = str(data_dir) if data_dir is not None else None
         self.responses: dict[tuple[str, ...], Any] = dict(responses or {})
-        self.daemon_offline = False
+        self.daemon_offline = daemon_offline
         self.projects: dict[str, WorldProject] = {}
         self.sessions: dict[str, WorldSession] = {}
         self.reviews: dict[str, list[dict[str, Any]]] = {}
         self.prs: list[WorldPr] = []
         self.gh_failing: list[str] = []
-        self.faults: list[WorldFault] = []
+        self.faults: list[WorldFault] | dict[tuple[str, ...], Any] = faults if faults is not None else []
         self.send_outcomes: list[str] = []
         self.delivered_cids: list[str] = []
         self.telegram_failing = False
         # What Timbre did, for the trace. Nothing below changes how the world answers.
-        self.calls: list[list[str]] = []
+        self.calls: list[Call] = []
         self.sends: list[list[str]] = []
         self.telegrams: list[str] = []
         self.violations: list[str] = []
+        # The descriptions the older doubles took, kept as a profile.
+        self.contract_error_on = contract_error_on
+        self.on_send = on_send
+        self.send_returncode = send_returncode
+        self.send_stderr = send_stderr
+        self.reviews_by_session = reviews_by_session or {}
+        self.prs_by_repo = prs_by_repo or {}
+        self.gh_errors_by_repo = gh_errors_by_repo or {}
+        self.turns_by_session = turns_by_session or {}
+        self.transcripts_by_session = transcripts_by_session or {}
+        self.transcripts = transcripts
+        self.transcript_default = transcript_default
+        self.project_id = project_id or FAKE_PROJECT_ID
+        self.orchestrator_rules = orchestrator_rules
+        self.agent_rules = agent_rules
+        self.status_result = status_result
+        self.get_result = get_result
+        self.set_result = set_result
+        self.session_ls_result = session_ls_result
+        self.send_result = send_result
+        self._profile = self._pick_profile(sessions, projects, responses)
+        if self.ao_version is None:
+            self.ao_version = LEGACY_AO_VERSION if self._profile == "legacy" else AO_VERSION
+        if self._profile == "rules":
+            self.sessions = sessions if isinstance(sessions, list) else []
+        elif self._profile == "legacy":
+            self.projects = self._legacy_projects(projects)
+            self.sessions = sessions if isinstance(sessions, list) else []
+        elif self._profile == "canonical":
+            self._load_canonical(projects, sessions)
         if self.data_dir is not None:
             self._ensure_reports_db()
+
+    def _pick_profile(self, sessions: Any, projects: Any, responses: Any) -> str:
+        if isinstance(sessions, dict) or isinstance(projects, dict):
+            return "canonical"
+        rules = (
+            self.project_id != FAKE_PROJECT_ID
+            or self.orchestrator_rules is not None
+            or self.agent_rules is not None
+            or self.status_result is not None
+            or self.get_result is not None
+            or self.set_result is not None
+            or self.session_ls_result is not None
+            or self.send_result is not None
+        )
+        if rules:
+            return "rules"
+        legacy = (
+            sessions is not None
+            or projects is not None
+            or self.daemon_offline
+            or self.contract_error_on is not None
+            or self.on_send is not None
+            or bool(self.reviews_by_session)
+            or bool(self.prs_by_repo)
+            or bool(self.gh_errors_by_repo)
+            or bool(self.turns_by_session)
+            or bool(self.transcripts_by_session)
+            or self.transcripts is not None
+            or self.transcript_default is not None
+            or isinstance(self.faults, dict)
+            or self.send_returncode != 0
+            or self.send_stderr != ""
+        )
+        if legacy:
+            return "legacy"
+        if responses is not None:
+            return "runner"
+        return "canonical"
+
+    def _load_canonical(self, projects: Any, sessions: Any) -> None:
+        self.projects = dict(projects or {})
+        self.sessions = dict(sessions or {})
+
+    @staticmethod
+    def _legacy_projects(projects: Any) -> list[dict[str, Any]]:
+        if projects is None:
+            return [{"id": "proj-a", "repo": None}]
+        out: list[dict[str, Any]] = []
+        for project in projects:
+            if isinstance(project, str):
+                out.append({"id": project, "repo": None})
+            elif isinstance(project, WorldProject):
+                out.append({"id": project.id, "repo": project.repo, "config": project.config})
+            else:
+                out.append(dict(project))
+        return out
+
+    @property
+    def _rules(self) -> bool:
+        return self._profile == "rules"
+
+    @property
+    def _legacy(self) -> bool:
+        return self._profile == "legacy"
 
     # -- the runner Timbre calls -------------------------------------------------
 
@@ -188,25 +343,82 @@ class AoWorld:
     def notifier(self) -> FakeTelegram:
         return FakeTelegram(self)
 
+    @property
+    def send_calls(self) -> list[list[str]]:
+        return self.sends
+
+    @property
+    def all_calls(self) -> list[list[str]]:
+        return [list(call) for call in self.calls]
+
+    def fail(self, *prefix: str, rc: int = 1, stderr: str = "") -> None:
+        """Answer `rc/stderr` to every call whose argv starts with `prefix`."""
+        if not isinstance(self.faults, dict):
+            self.faults = {}
+        self.faults[tuple(prefix)] = cmd_result(rc, "", stderr)
+
     def __call__(self, cmd: list[str], timeout: float) -> Any:
-        self.calls.append(list(cmd))
+        self.calls.append(Call(cmd))
         key = tuple(cmd)
         if key in self.responses:
             return self.responses[key]
-        exe, args = cmd[0], list(cmd[1:])
+        args = list(cmd[1:])
+        if self._profile == "runner":
+            synthesized = self._synthesized_session_get(cmd)
+            if synthesized is not None:
+                return synthesized
+            raise AssertionError(f"Unexpected command invoked: {cmd!r}")
         fault = self._take_fault(args)
         if fault is not None:
             return fault
+        if self._rules:
+            return self._rules_ao(args)
+        exe = cmd[0]
         if Path(exe).name.startswith("gh"):
             return self._gh(args)
-        return self._ao(args)
+        return self._legacy_ao(args) if self._legacy else self._ao(args)
 
     def _take_fault(self, args: list[str]) -> Any:
+        if isinstance(self.faults, dict):
+            for prefix, result in self.faults.items():
+                if tuple(args[: len(prefix)]) == tuple(prefix):
+                    return result
+            return None
         for fault in self.faults:
             if fault.count > 0 and args[: len(fault.prefix)] == fault.prefix:
                 fault.count -= 1
                 return cmd_result(fault.returncode, fault.stdout, fault.stderr)
         return None
+
+    def _synthesized_session_get(self, cmd: list[str]) -> Any:
+        """The old `FakeRunner`: a `session get` built from a `session ls` answer."""
+        if not (len(cmd) == 9 and cmd[1] == "session" and cmd[2] == "get" and cmd[4] == "--transcript"):
+            return None
+        session_id = cmd[3]
+        for key, response in self.responses.items():
+            if not (len(key) == 6 and key[1:5] == ("session", "ls", "-a", "--include-terminated")):
+                continue
+            try:
+                payload = json.loads(response.stdout.lstrip("\ufeff"))
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            for session in payload.get("data") or []:
+                if session.get("id") != session_id:
+                    continue
+                last_at = session.get("lastActivityAt")
+                activity = session.get("activity")
+                state = "running" if activity == "active" else "completed"
+                turn: dict[str, object] = {
+                    "id": f"turn-{session_id}-{last_at}",
+                    "state": state,
+                    "requestedAt": last_at,
+                }
+                if state == "completed":
+                    turn["completedAt"] = last_at
+                return _ok({"transcript": {"turns": [turn]}})
+        return None
+
+    # -- canonical AO ------------------------------------------------------------
 
     def _ao(self, args: list[str]) -> Any:
         if args and args[0] in FORBIDDEN_SUBCOMMANDS:
@@ -227,7 +439,7 @@ class AoWorld:
             return self._project_get(args[2])
         if len(args) >= 3 and args[:2] == ["project", "set-config"]:
             return self._project_set_config(args[2], args[3:])
-        if args == ["session", "ls", "-a", "--include-terminated", "--json"]:
+        if args == LEGACY_SESSION_LS:
             return _ok({"data": [self._session_item(s) for s in self.sessions.values()]})
         if len(args) == 8 and args[:2] == ["session", "get"] and args[3] == "--transcript":
             return self._session_get(args[2], int(args[4]))
@@ -238,17 +450,133 @@ class AoWorld:
         self.violations.append(f"unexpected command: {' '.join(args[:3])}")
         return cmd_result(1, "", f"unexpected command: {args!r}")
 
-    def _gh(self, args: list[str]) -> Any:
-        if args[:2] != ["pr", "list"] or "--repo" not in args:
-            self.violations.append(f"unexpected gh command: {' '.join(args[:3])}")
-            return cmd_result(1, "", "unexpected gh command")
-        repo = args[args.index("--repo") + 1]
-        if repo.lower() in (r.lower() for r in self.gh_failing):
-            return cmd_result(1, "", "HTTP 502: Bad Gateway (https://api.github.com/graphql)")
-        # gh lists newest first and stops at --limit, 30 when the flag is absent.
-        limit = int(_flag(args, "--limit") or GH_DEFAULT_LIMIT)
-        open_prs = [pr for pr in self.prs if pr.repo.lower() == repo.lower()]
-        return _ok([self._pr_item(pr) for pr in reversed(open_prs)][:limit])
+    # -- legacy AO world ---------------------------------------------------------
+
+    def _legacy_ao(self, args: list[str]) -> Any:
+        if args == ["--version"]:
+            return cmd_result(0, f"ao version {self.ao_version}\n")
+        if args == ["status", "--json"]:
+            if self.daemon_offline:
+                return cmd_result(1, "", "connection refused: daemon is not running")
+            if self.contract_error_on == "status":
+                return cmd_result(0, "{not valid json")
+            status: dict[str, Any] = {"state": "ready"}
+            if self.data_dir is not None:
+                status["dataDir"] = self.data_dir
+            return _ok(status)
+        if args == ["project", "ls", "--json"]:
+            if self.contract_error_on == "project_ls":
+                return _ok({"unexpected": []})
+            return _ok({"projects": [{"id": p["id"]} for p in self.projects]})
+        if len(args) >= 3 and args[0] == "project" and args[1] == "get":
+            return self._legacy_project_get(args[2])
+        if args == LEGACY_SESSION_LS:
+            if self.contract_error_on == "session_ls":
+                return _ok({"wrong_key": []})
+            return _ok({"data": self.sessions})
+        if len(args) == 8 and args[0] == "session" and args[1] == "get":
+            return self._legacy_session_get(args[2])
+        if len(args) >= 3 and args[0] == "review" and args[1] == "ls":
+            return _ok({"reviews": self.reviews_by_session.get(args[2], [])})
+        if args and args[0] == "send":
+            return self._legacy_send(args)
+        return cmd_result(1, "", f"unexpected command: {args}")
+
+    def _legacy_project_get(self, project_id: str) -> Any:
+        for project in self.projects:
+            if project["id"] != project_id:
+                continue
+            payload: dict[str, Any] = {"id": project_id, "repo": project.get("repo")}
+            if "config" in project and project["config"] is not None:
+                payload["config"] = project["config"]
+            return _ok({"project": payload})
+        return cmd_result(1, "", f"project not found: {project_id}")
+
+    def _legacy_session_get(self, session_id: str) -> Any:
+        if self.transcripts is not None:
+            raw = self.transcripts.get(session_id, self.transcript_default)
+            if isinstance(raw, str):
+                return cmd_result(0, raw)
+            if raw is not None:
+                return _ok(raw)
+        if session_id in self.transcripts_by_session:
+            return _ok(self.transcripts_by_session[session_id])
+        if session_id in self.turns_by_session:
+            return _ok({"transcript": {"turns": self.turns_by_session[session_id]}})
+        for session in self.sessions:
+            if session.get("id") != session_id:
+                continue
+            last_at = session.get("lastActivityAt")
+            state = "running" if session.get("activity") == "active" else "completed"
+            turn: dict[str, Any] = {
+                "id": f"turn-{session_id}-{last_at}",
+                "state": state,
+                "requestedAt": last_at,
+            }
+            if state == "completed":
+                turn["completedAt"] = last_at
+            return _ok({"transcript": {"turns": [turn]}})
+        return cmd_result(1, "", "this session has no durable transcript")
+
+    def _legacy_send(self, args: list[str]) -> Any:
+        self.sends.append(["ao", *args])
+        if self.on_send is not None:
+            override = self.on_send(["ao", *args])
+            if override is not None:
+                return override
+        if self.send_returncode != 0:
+            return cmd_result(self.send_returncode, "", self.send_stderr)
+        return cmd_result(0, "ok\n")
+
+    # -- the stateful rules runner ----------------------------------------------
+
+    def _rules_ao(self, args: list[str]) -> Any:
+        if args == ["status", "--json"]:
+            return self.status_result if self.status_result is not None else _ok(FAKE_RULES_STATUS)
+        if args == ["--version"]:
+            return cmd_result(0, FAKE_RULES_VERSION)
+        if args == ["project", "get", self.project_id, "--json"]:
+            if self.get_result is not None:
+                return self.get_result
+            config: dict[str, Any] = {
+                "worker": {"agent": "opencode-v2"},
+                "orchestrator": {"agentConfig": {}},
+            }
+            if self.orchestrator_rules is not None:
+                config["orchestratorRules"] = self.orchestrator_rules
+            if self.agent_rules is not None:
+                config["agentRules"] = self.agent_rules
+            return _ok({"status": "ok", "project": {"id": self.project_id, "name": "Sandbox", "config": config}})
+        if len(args) >= 4 and args[:3] == ["project", "set-config", self.project_id]:
+            if self.set_result is not None:
+                return self.set_result
+            self._rules_set_config(args[3:])
+            return _ok({"status": "ok", "project": {"id": self.project_id}})
+        if args == LEGACY_SESSION_LS:
+            if self.session_ls_result is not None:
+                return self.session_ls_result
+            return _ok({"data": self.sessions})
+        if args and args[0] == "send":
+            self.sends.append(["ao", *args])
+            if self.send_result is not None:
+                return self.send_result
+            return cmd_result(0, "ok\n")
+        raise AssertionError(f"Unexpected command invoked: {' '.join(args)!r}")
+
+    def _rules_set_config(self, flags: list[str]) -> None:
+        idx = 0
+        while idx < len(flags):
+            flag = flags[idx]
+            if flag == "--orchestrator-rules":
+                self.orchestrator_rules = flags[idx + 1]
+                idx += 2
+            elif flag == "--agent-rules":
+                self.agent_rules = flags[idx + 1]
+                idx += 2
+            elif flag == "--json":
+                idx += 1
+            else:
+                raise AssertionError(f"Unexpected set-config flag: {flag!r}")
 
     # -- AO payloads -------------------------------------------------------------
 
@@ -256,7 +584,7 @@ class AoWorld:
         project = self.projects.get(project_id)
         if project is None:
             return cmd_result(1, "", f"project not found: {project_id}")
-        config: dict[str, Any] = {
+        config: dict[str, Any] = project.config or {
             "worker": {"agentConfig": {"model": project.worker_model} if project.worker_model else {}},
             "orchestrator": {
                 "agentConfig": (
@@ -348,6 +676,24 @@ class AoWorld:
             "statusCheckRollup": rollup,
         }
 
+    # -- gh ----------------------------------------------------------------------
+
+    def _gh(self, args: list[str]) -> Any:
+        if args[:2] != ["pr", "list"] or "--repo" not in args:
+            self.violations.append(f"unexpected gh command: {' '.join(args[:3])}")
+            return cmd_result(1, "", "unexpected gh command")
+        repo = args[args.index("--repo") + 1]
+        if self._legacy:
+            if repo in self.gh_errors_by_repo:
+                return self.gh_errors_by_repo[repo]
+            return cmd_result(0, json.dumps(self.prs_by_repo.get(repo, [])))
+        if repo.lower() in (r.lower() for r in self.gh_failing):
+            return cmd_result(1, "", "HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+        # gh lists newest first and stops at --limit, 30 when the flag is absent.
+        limit = int(_flag(args, "--limit") or GH_DEFAULT_LIMIT)
+        open_prs = [pr for pr in self.prs if pr.repo.lower() == repo.lower()]
+        return _ok([self._pr_item(pr) for pr in reversed(open_prs)][:limit])
+
     # -- ao send -----------------------------------------------------------------
 
     def _send(self, args: list[str]) -> Any:
@@ -379,6 +725,10 @@ class AoWorld:
         try:
             conn.execute(REPORTS_SCHEMA)
             conn.commit()
+        except sqlite3.DatabaseError:
+            # A deliberately broken file (the unreadable-reports cases) is left as is:
+            # Timbre reads it later and reports the gap.
+            pass
         finally:
             conn.close()
 

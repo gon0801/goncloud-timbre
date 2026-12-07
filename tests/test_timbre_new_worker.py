@@ -17,11 +17,10 @@ from timbre.tick import (
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _turn,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
@@ -48,12 +47,12 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
             ),
         ]
 
-    def _tick(self, state_dir: Path, world: FakeAoWorld, minutes: int) -> TickReport:
+    def _tick(self, state_dir: Path, world: AoWorld, minutes: int) -> TickReport:
         return run_tick(
             state_dir=state_dir,
             machine="mac-test",
             runner=world,
-            notifier=FakeNotifier(),
+            notifier=FakeTelegram(),
             ao_bin="ao",
             now=lambda: self.t0 + timedelta(minutes=minutes),
         )
@@ -61,7 +60,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
     def test_new_worker_is_announced_once_and_never_at_startup(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(sessions=self._sessions(orch_activity="idle", workers=("w-1",)))
+            world = AoWorld(sessions=self._sessions(orch_activity="idle", workers=("w-1",)))
 
             self._tick(state_dir, world, 1)
             self.assertEqual(world.send_calls, [])
@@ -87,7 +86,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
     def test_a_busy_coordinator_hears_about_the_new_worker_when_it_is_free(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(sessions=self._sessions(orch_activity="active", workers=()))
+            world = AoWorld(sessions=self._sessions(orch_activity="active", workers=()))
             self._tick(state_dir, world, 1)
 
             world.sessions = self._sessions(orch_activity="active", workers=("w-2",))
@@ -107,7 +106,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
     def test_a_tick_limited_to_another_project_does_not_swallow_the_new_worker(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(sessions=self._sessions(orch_activity="idle", workers=("w-1",)))
+            world = AoWorld(sessions=self._sessions(orch_activity="idle", workers=("w-1",)))
             self._tick(state_dir, world, 1)
 
             world.sessions = self._sessions(orch_activity="idle", workers=("w-1", "w-2"))
@@ -115,7 +114,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: self.t0 + timedelta(minutes=2),
                 config=TickConfig(only_projects=frozenset({"proj-b"})),
@@ -153,7 +152,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             idle_worker = self._session("w-2", activity="idle", seconds=100)
-            world = FakeAoWorld(sessions=[self._session("orch-a", role="orchestrator", activity="idle")])
+            world = AoWorld(sessions=[self._session("orch-a", role="orchestrator", activity="idle")])
             self._tick(state_dir, world, 1)
 
             world.sessions = [
@@ -179,7 +178,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(sessions=[self._session("orch-a", role="orchestrator")])
+            world = AoWorld(sessions=[self._session("orch-a", role="orchestrator")])
             self._tick(state_dir, world, 1)
 
             world.sessions = [self._session("orch-a", role="orchestrator"), self._session("w-2")]
@@ -207,7 +206,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
     def test_a_worker_born_without_a_coordinator_is_announced_when_one_arrives(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(sessions=[self._session("w-1")])
+            world = AoWorld(sessions=[self._session("w-1")])
             self._tick(state_dir, world, 1)
 
             world.sessions = [self._session("w-1"), self._session("w-2"), self._session("w-3")]
@@ -238,7 +237,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
             orch = self._session(
                 "orch-a", role="orchestrator", activity="idle", project_id=project_id
             )
-            world = FakeAoWorld(projects=[{"id": project_id, "repo": None}], sessions=[orch])
+            world = AoWorld(projects=[{"id": project_id, "repo": None}], sessions=[orch])
             self._tick(state_dir, world, 1)
 
             world.sessions = [orch, self._session(session_id, project_id=project_id)]
@@ -250,7 +249,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
             self.assertIn("Compuerta de plan", message)
             self.assertTrue(message.endswith("antes de que siga programando."), message)
 
-    def _announce_idle_worker(self, state_dir: Path, world: FakeAoWorld) -> dict[str, Any]:
+    def _announce_idle_worker(self, state_dir: Path, world: AoWorld) -> dict[str, Any]:
         idle_worker = self._session("w-2", activity="idle", seconds=100)
         world.sessions = [self._session("orch-a", role="orchestrator", activity="idle")]
         self._tick(state_dir, world, 1)
@@ -264,7 +263,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
     def test_a_later_coordinator_turn_ends_the_idle_baseline_of_the_wake(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld()
+            world = AoWorld(sessions=[])
             idle_worker = self._announce_idle_worker(state_dir, world)
 
             world.sessions = [
@@ -284,7 +283,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
     def test_an_ended_idle_baseline_stays_ended_when_turns_go_unread(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld()
+            world = AoWorld(sessions=[])
             idle_worker = self._announce_idle_worker(state_dir, world)
 
             for minute, seconds in ((3, 150), (4, 200)):
@@ -301,7 +300,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
     def test_a_wake_and_a_later_turn_seen_in_one_tick_end_the_idle_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld()
+            world = AoWorld(sessions=[])
             idle_worker = self._announce_idle_worker(state_dir, world)
 
             world.sessions = [
@@ -329,7 +328,7 @@ class TestTheWorkerNobodyAnnouncedDispatch(unittest.TestCase):
     def test_a_replacement_coordinator_does_not_inherit_the_idle_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld()
+            world = AoWorld(sessions=[])
             idle_worker = self._announce_idle_worker(state_dir, world)
 
             world.sessions = [

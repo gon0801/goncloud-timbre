@@ -13,12 +13,11 @@ from timbre.tick import run_tick
 from support.timbre_fixtures import (
     BALANCE_ERROR_1745,
     QUOTA_ERROR_2411,
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _turn,
     _utc,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestTheBalanceWinsInsideOneTick(unittest.TestCase):
@@ -27,7 +26,7 @@ class TestTheBalanceWinsInsideOneTick(unittest.TestCase):
             state_dir = Path(td)
             balance_at = _utc(2026, 11, 24, 9, 50, 0)
             quota_at = _utc(2026, 11, 24, 9, 55, 0)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-saldo", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -73,7 +72,7 @@ class TestTheBalanceWinsInsideOneTick(unittest.TestCase):
                     ],
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",

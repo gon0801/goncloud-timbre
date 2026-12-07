@@ -21,11 +21,11 @@ from timbre.models import (
 from timbre.quota import classify_provider_stop
 
 from support.lector_fixtures import (
-    FakeRunner,
     _ao_status_ready,
     _ao_version_ok,
     _ok,
 )
+from support.ao_world import AoWorld
 
 
 class TestTurnReading(unittest.TestCase):
@@ -70,7 +70,7 @@ class TestTurnReading(unittest.TestCase):
 
     def test_idle_live_session_carries_its_last_finished_turn(self) -> None:
         outcome = read_foto(
-            ao_client(FakeRunner(self._base_responses(self._session())), "/bin/ao"),
+            ao_client(AoWorld(self._base_responses(self._session())), "/bin/ao"),
         )
         self.assertIsInstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -100,7 +100,7 @@ class TestTurnReading(unittest.TestCase):
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(returncode=0, stdout='{"transcript": {"turns": "nope"}}', stderr="")
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self._assert_one_project_gap(
             outcome,
             command="ao session get <session> --transcript 60 --cap 400 --json",
@@ -152,7 +152,7 @@ class TestTurnReading(unittest.TestCase):
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "0", "--json")
         ] = _ok(payload(full))
-        runner = FakeRunner(responses)
+        runner = AoWorld(responses)
         outcome = read_foto(ao_client(runner, "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
@@ -178,7 +178,7 @@ class TestTurnReading(unittest.TestCase):
         )
         for activity, expected, detail in cases:
             with self.subTest(activity=activity):
-                runner = FakeRunner(
+                runner = AoWorld(
                     self._base_responses({**self._session(), "activity": activity})
                 )
                 outcome = read_foto(ao_client(runner, "/bin/ao"))
@@ -214,7 +214,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
         self.assertIsNotNone(session.last_turn)
@@ -242,7 +242,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
@@ -274,7 +274,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
@@ -284,7 +284,7 @@ class TestTurnReading(unittest.TestCase):
         # and session in its gap instead of in an abort.
         odd_activity = {**self._session(), "activity": 123}
         outcome = read_foto(
-            ao_client(FakeRunner(self._base_responses(odd_activity)), "/bin/ao"),
+            ao_client(AoWorld(self._base_responses(odd_activity)), "/bin/ao"),
         )
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
@@ -295,7 +295,7 @@ class TestTurnReading(unittest.TestCase):
         )
 
         bad_date = {**self._session(), "updatedAt": "yesterday"}
-        outcome = read_foto(ao_client(FakeRunner(self._base_responses(bad_date)), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(self._base_responses(bad_date)), "/bin/ao"))
         self._assert_one_project_gap(
             outcome,
             command="ao session ls -a --include-terminated --json",
@@ -328,7 +328,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
@@ -337,7 +337,7 @@ class TestTurnReading(unittest.TestCase):
         responses[("/bin/ao", "project", "get", "proj-t", "--json")] = CmdResult(
             returncode=1, stdout="", stderr="project lookup failed"
         )
-        runner = FakeRunner(responses)
+        runner = AoWorld(responses)
         outcome = read_foto(ao_client(runner, "/bin/ao"))
         self._assert_one_project_gap(
             outcome,
@@ -357,7 +357,7 @@ class TestTurnReading(unittest.TestCase):
         responses[("/bin/ao", "project", "get", "proj-t", "--json")] = _ok(
             {"project": {"id": "proj-t", "repo": 123}}
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self._assert_one_project_gap(
             outcome,
             command="ao project get <project> --json",
@@ -371,7 +371,7 @@ class TestTurnReading(unittest.TestCase):
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(returncode=1, stdout="", stderr="this session has no durable transcript")
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         self.assertIsNone(outcome.foto.sessions[0].last_turn)
 
@@ -380,7 +380,7 @@ class TestTurnReading(unittest.TestCase):
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = CmdResult(returncode=2, stdout="", stderr="unknown option '--cap'")
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self._assert_one_project_gap(
             outcome,
             command="ao session get <session> --transcript 60 --cap 400 --json",
@@ -398,7 +398,7 @@ class TestTurnReading(unittest.TestCase):
             stdout=self._fixture("ao_0153_session_get_20_hung_turn.json"),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -424,7 +424,7 @@ class TestTurnReading(unittest.TestCase):
             responses[
                 ("/bin/ao", "session", "get", "s-1", "--transcript", window, "--cap", "400", "--json")
             ] = response
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -467,7 +467,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         open_turn = outcome.foto.sessions[0].open_turn
@@ -505,7 +505,7 @@ class TestTurnReading(unittest.TestCase):
                         "--json",
                     )
                 ] = CmdResult(returncode=0, stdout=json.dumps({"transcript": transcript}), stderr="")
-                outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+                outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
                 self.assertIsInstance(outcome, FotoOk)
                 assert isinstance(outcome, FotoOk)
                 self.assertEqual(
@@ -537,7 +537,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -573,7 +573,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -605,7 +605,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -641,7 +641,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -670,7 +670,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -694,7 +694,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         self.assertIsNone(outcome.foto.sessions[0].open_turn)
@@ -709,7 +709,7 @@ class TestTurnReading(unittest.TestCase):
             stdout=self._fixture("ao_0153_session_get_20_hung_turn.json"),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         progress = outcome.foto.sessions[0].progress
@@ -735,7 +735,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -767,7 +767,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         self.assertIsNone(outcome.foto.sessions[0].progress)
@@ -788,7 +788,7 @@ class TestTurnReading(unittest.TestCase):
             stdout=self._fixture("ao_0153_session_get_60_with_turns.json"),
             stderr="",
         )
-        runner = FakeRunner(responses)
+        runner = AoWorld(responses)
         outcome = read_foto(ao_client(runner, "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         turn = outcome.foto.sessions[0].last_turn
@@ -815,7 +815,7 @@ class TestTurnReading(unittest.TestCase):
                 stdout=self._fixture("ao_0153_session_get_20_no_turns.json"),
                 stderr="",
             )
-        runner = FakeRunner(responses)
+        runner = AoWorld(responses)
         outcome = read_foto(ao_client(runner, "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         self.assertIsNone(outcome.foto.sessions[0].last_turn)
@@ -831,7 +831,7 @@ class TestTurnReading(unittest.TestCase):
             stdout=json.dumps({"transcript": {"turns": "nope", "entries": []}}),
             stderr="",
         )
-        runner = FakeRunner(responses)
+        runner = AoWorld(responses)
         outcome = read_foto(ao_client(runner, "/bin/ao"))
         self._assert_one_project_gap(
             outcome,
@@ -857,7 +857,7 @@ class TestTurnReading(unittest.TestCase):
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "120", "--cap", "400", "--json")
         ] = CmdResult(returncode=2, stdout="", stderr="unknown option '--cap'")
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self._assert_one_project_gap(
             outcome,
             command="ao session get <session> --transcript 120 --cap 400 --json",
@@ -890,7 +890,7 @@ class TestTurnReading(unittest.TestCase):
             ),
             stderr="",
         )
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         turn = outcome.foto.sessions[0].last_turn
         self.assertIsNotNone(turn)
