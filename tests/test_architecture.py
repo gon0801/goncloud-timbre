@@ -212,10 +212,11 @@ class TestOneSourcePerNoticeFact(unittest.TestCase):
             if type(node.value) is int and node.value == models.MAX_NOTICE_LEN
         ]
         self.assertEqual(offenders, [], "use models.MAX_NOTICE_LEN")
-        self.assertIs(guard.MESSAGE_PREFIX, models.NOTICE_PREFIX)
-        self.assertIs(guard.ActionGuard.MESSAGE_PREFIX, models.NOTICE_PREFIX)
-        self.assertEqual(guard.MAX_MESSAGE_LEN, models.MAX_NOTICE_LEN)
-        self.assertEqual(guard.ActionGuard.MAX_MESSAGE_LEN, models.MAX_NOTICE_LEN)
+        # The cap and the prefix are read from `models`, never copied beside them.
+        self.assertFalse(hasattr(guard, "MESSAGE_PREFIX"))
+        self.assertFalse(hasattr(guard, "MAX_MESSAGE_LEN"))
+        self.assertFalse(hasattr(guard.ActionGuard, "MESSAGE_PREFIX"))
+        self.assertFalse(hasattr(guard.ActionGuard, "MAX_MESSAGE_LEN"))
 
     def test_the_prefix_lint_catches_a_copy(self) -> None:
         import tempfile

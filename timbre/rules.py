@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -172,13 +173,71 @@ def _short_hash(text: str) -> str:
     return hashlib.sha256(_normalize_newlines(text).strip().encode("utf-8")).hexdigest()[:12]
 
 
+@dataclass(frozen=True, slots=True)
+class _RuleSpec:
+    """One of the two rules AO stores for a project: its config key, flag and bundle text."""
+
+    name: str
+    config_key: str
+    flag: str
+    bundle_text: Callable[[RulesBundle], str]
+
+
+_RULES: tuple[_RuleSpec, ...] = (
+    _RuleSpec(
+        "orchestrator",
+        "orchestratorRules",
+        "--orchestrator-rules",
+        lambda bundle: bundle.orchestrator_rules,
+    ),
+    _RuleSpec("agent", "agentRules", "--agent-rules", lambda bundle: bundle.agent_rules),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _RulePlan:
+    """What one rule holds now and what the versioned bundle would make of it."""
+
+    spec: _RuleSpec
+    current: str
+    expected: str
+
+    @property
+    def in_sync(self) -> bool:
+        return _normalize_newlines(self.current).strip() == self.expected.strip()
+
+
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    """Both rules of one project: the single thing `check` and `sync` read."""
+
+    project_id: str
+    client: AoClient
+    rules: tuple[_RulePlan, ...]
+
+    def rule(self, name: str) -> _RulePlan:
+        return next(rule for rule in self.rules if rule.spec.name == name)
+
+    @property
+    def in_sync(self) -> bool:
+        return all(rule.in_sync for rule in self.rules)
+
+    def set_config_argv(self) -> list[str]:
+        """The exact argv that writes only the rules that are out of sync."""
+        argv = [self.client.ao_bin, "project", "set-config", self.project_id]
+        for rule in self.rules:
+            if not rule.in_sync:
+                argv.extend([rule.spec.flag, rule.expected])
+        return [*argv, "--json"]
+
+
 def _fetch_project_rules(
     project_id: str,
     *,
     runner: CommandRunner | None,
     ao_bin: str | None,
-) -> tuple[AoClient, str, str] | DaemonOffline | CliContractError:
-    """Read the project's live rules: the client used, coordinator rules, worker rules."""
+) -> tuple[AoClient, dict[str, str]] | DaemonOffline | CliContractError:
+    """Read the project's live rules: the client used and the text of each rule."""
     client = ao_client(runner, ao_bin)
     if isinstance(client, DaemonOffline):
         return client
@@ -200,15 +259,40 @@ def _fetch_project_rules(
     elif not isinstance(config_obj, dict):
         return contract("project object 'config' must be an object or null")
 
-    raw_orch = config_obj.get("orchestratorRules")
-    if raw_orch is not None and not isinstance(raw_orch, str):
-        return contract("project config 'orchestratorRules' must be a string or null")
+    current: dict[str, str] = {}
+    for spec in _RULES:
+        raw = config_obj.get(spec.config_key)
+        if raw is not None and not isinstance(raw, str):
+            return contract(f"project config '{spec.config_key}' must be a string or null")
+        current[spec.config_key] = raw or ""
+    return client, current
 
-    raw_agent = config_obj.get("agentRules")
-    if raw_agent is not None and not isinstance(raw_agent, str):
-        return contract("project config 'agentRules' must be a string or null")
 
-    return client, raw_orch or "", raw_agent or ""
+def _plan(
+    project_id: str,
+    *,
+    bundle: RulesBundle,
+    fetched: tuple[AoClient, dict[str, str]],
+    replace_all: bool,
+) -> _Plan:
+    """Merge the bundle into what AO holds, once, for both `check` and `sync`."""
+    client, current = fetched
+    return _Plan(
+        project_id=project_id,
+        client=client,
+        rules=tuple(
+            _RulePlan(
+                spec,
+                current[spec.config_key],
+                merge_managed_block(
+                    current[spec.config_key],
+                    spec.bundle_text(bundle),
+                    replace_all=replace_all,
+                ),
+            )
+            for spec in _RULES
+        ),
+    )
 
 
 def check_project_rules(
@@ -229,22 +313,18 @@ def check_project_rules(
     if isinstance(fetched, (DaemonOffline, CliContractError)):
         return fetched
 
-    _client, current_orch, current_agent = fetched
-    expected_orch = merge_managed_block(current_orch, bundle.orchestrator_rules, replace_all=replace_all)
-    expected_agent = merge_managed_block(current_agent, bundle.agent_rules, replace_all=replace_all)
-
-    orch_in_sync = _normalize_newlines(current_orch).strip() == expected_orch.strip()
-    agent_in_sync = _normalize_newlines(current_agent).strip() == expected_agent.strip()
-
+    plan = _plan(project_id, bundle=bundle, fetched=fetched, replace_all=replace_all)
+    orchestrator = plan.rule("orchestrator")
+    agent = plan.rule("agent")
     return RulesCheckResult(
         project_id=project_id,
-        in_sync=orch_in_sync and agent_in_sync,
-        orchestrator_in_sync=orch_in_sync,
-        agent_in_sync=agent_in_sync,
-        orchestrator_hash=_short_hash(current_orch),
-        expected_orchestrator_hash=_short_hash(expected_orch),
-        agent_hash=_short_hash(current_agent),
-        expected_agent_hash=_short_hash(expected_agent),
+        in_sync=plan.in_sync,
+        orchestrator_in_sync=orchestrator.in_sync,
+        agent_in_sync=agent.in_sync,
+        orchestrator_hash=_short_hash(orchestrator.current),
+        expected_orchestrator_hash=_short_hash(orchestrator.expected),
+        agent_hash=_short_hash(agent.current),
+        expected_agent_hash=_short_hash(agent.expected),
     )
 
 
@@ -366,12 +446,12 @@ def sync_project_rules(
     if isinstance(fetched, (DaemonOffline, CliContractError)):
         return fetched
 
-    client, current_orch, current_agent = fetched
-    expected_orch = merge_managed_block(current_orch, bundle.orchestrator_rules, replace_all=replace_all)
-    expected_agent = merge_managed_block(current_agent, bundle.agent_rules, replace_all=replace_all)
-
-    orch_needed = _normalize_newlines(current_orch).strip() != expected_orch.strip()
-    agent_needed = _normalize_newlines(current_agent).strip() != expected_agent.strip()
+    plan = _plan(project_id, bundle=bundle, fetched=fetched, replace_all=replace_all)
+    client = plan.client
+    orchestrator = plan.rule("orchestrator")
+    agent = plan.rule("agent")
+    orch_needed = not orchestrator.in_sync
+    agent_needed = not agent.in_sync
 
     def notify(result: RulesSyncResult) -> RulesSyncResult:
         if result.dry_run or not (result.orchestrator_updated or notify_live):
@@ -401,12 +481,7 @@ def sync_project_rules(
             )
         )
 
-    argv: list[str] = [client.ao_bin, "project", "set-config", project_id]
-    if orch_needed:
-        argv.extend(["--orchestrator-rules", expected_orch])
-    if agent_needed:
-        argv.extend(["--agent-rules", expected_agent])
-    argv.append("--json")
+    argv = plan.set_config_argv()
 
     validate_command(argv, scope="rules_sync")
 

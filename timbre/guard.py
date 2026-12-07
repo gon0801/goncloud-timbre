@@ -16,18 +16,13 @@ import os
 import re
 import subprocess
 import sys
-from typing import Literal
+from typing import Literal, get_args
 
 from timbre.models import MAX_NOTICE_LEN, NOTICE_PREFIX, SessionSnapshot
 
 CommandScope = Literal["read", "send", "notify", "rules_sync", "autostart"]
 
-VALID_COMMAND_SCOPES: frozenset[str] = frozenset(
-    {"read", "send", "notify", "rules_sync", "autostart"}
-)
-
-MESSAGE_PREFIX = NOTICE_PREFIX
-MAX_MESSAGE_LEN = MAX_NOTICE_LEN
+VALID_COMMAND_SCOPES: frozenset[str] = frozenset(get_args(CommandScope))
 
 _GH_PR_JSON_FIELDS = "number,state,headRefOid,updatedAt,statusCheckRollup"
 # `gh pr list` stops at 30 PRs unless told otherwise. A response that reaches this limit may
@@ -364,8 +359,8 @@ def _validate_send(bin_name: str, args: list[str]) -> None:
         and args[4] == "--client-message-id"
         and _is_non_empty_not_flag(args[5])
         and args[6] == "--message"
-        and args[7].startswith(MESSAGE_PREFIX)
-        and len(args[7]) <= MAX_MESSAGE_LEN
+        and args[7].startswith(NOTICE_PREFIX)
+        and len(args[7]) <= MAX_NOTICE_LEN
     ):
         return
 
@@ -474,6 +469,16 @@ def _validate_autostart(bin_name: str, args: list[str]) -> None:
     raise LockViolationError(f"binary {bin_name!r} is forbidden in 'autostart' scope")
 
 
+# One validator per scope; the Literal's own values are the only scope names.
+_VALIDATORS: dict[CommandScope, Callable[[str, list[str]], None]] = {
+    "read": _validate_read,
+    "send": _validate_send,
+    "rules_sync": _validate_rules_sync,
+    "notify": _validate_notify,
+    "autostart": _validate_autostart,
+}
+
+
 def validate_command(
     cmd: Sequence[str],
     *,
@@ -500,16 +505,7 @@ def validate_command(
     bin_name = _normalize_binary(cmd[0])
     args = list(cmd[1:])
 
-    if scope == "read":
-        _validate_read(bin_name, args)
-    elif scope == "send":
-        _validate_send(bin_name, args)
-    elif scope == "rules_sync":
-        _validate_rules_sync(bin_name, args)
-    elif scope == "notify":
-        _validate_notify(bin_name, args)
-    elif scope == "autostart":
-        _validate_autostart(bin_name, args)
+    _VALIDATORS[scope](bin_name, args)
 
 
 def execute_guarded(
@@ -522,6 +518,11 @@ def execute_guarded(
 ) -> CmdResult:
     """Validate `cmd` against `scope` and execute it directly with `shell=False`."""
     validate_command(cmd, scope=scope, shell=shell)
+    return _run(cmd, timeout, stdin_text=stdin_text)
+
+
+def _run(cmd: list[str], timeout: float, *, stdin_text: str | None = None) -> CmdResult:
+    """Run a command the guard already validated; the one place `subprocess.run` is called."""
     platform_kwargs: dict[str, int] = (
         {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
         if sys.platform == "win32"
@@ -572,10 +573,10 @@ def run_guarded(
     *,
     scope: CommandScope,
 ) -> CmdResult:
-    """Validate `cmd` for `scope` BEFORE dispatching to `runner` (or `execute_guarded`)."""
+    """Validate `cmd` for `scope` once, then dispatch to `runner` (or the executor)."""
     validate_command(cmd, scope=scope, shell=False)
     if runner is None:
-        return execute_guarded(cmd, timeout, scope=scope)
+        return _run(cmd, timeout)
     return runner(cmd, timeout)
 
 
@@ -588,8 +589,6 @@ class ActionGuard:
     """
 
     ALLOWED_AO_SUBCOMMANDS: frozenset[str] = frozenset({"send"})
-    MESSAGE_PREFIX: str = NOTICE_PREFIX
-    MAX_MESSAGE_LEN: int = MAX_NOTICE_LEN
 
     def __init__(self, sessions: Sequence[SessionSnapshot]) -> None:
         self._sessions: dict[str, SessionSnapshot] = {s.id: s for s in sessions}
@@ -640,13 +639,13 @@ class ActionGuard:
                 "--recover-only",
             ]
         else:
-            if not isinstance(message, str) or not message.startswith(self.MESSAGE_PREFIX):
+            if not isinstance(message, str) or not message.startswith(NOTICE_PREFIX):
                 raise LockViolationError(
-                    f"message must start with {self.MESSAGE_PREFIX!r}"
+                    f"message must start with {NOTICE_PREFIX!r}"
                 )
-            if len(message) > self.MAX_MESSAGE_LEN:
+            if len(message) > MAX_NOTICE_LEN:
                 raise LockViolationError(
-                    f"message length {len(message)} exceeds max {self.MAX_MESSAGE_LEN}"
+                    f"message length {len(message)} exceeds max {MAX_NOTICE_LEN}"
                 )
             argv = [
                 ao_bin,
