@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from timbre import keys
-from timbre.models import CiState, Foto, format_utc_timestamp, parse_utc_timestamp
+from timbre.models import KINDS, CiState, Foto, format_utc_timestamp, parse_utc_timestamp
 
 if TYPE_CHECKING:  # `marks.py` imports this module for `F1Anchor`
     from timbre.marks import Marks
@@ -159,7 +159,7 @@ class Baseline:
         cuts = dict(self.cuts)
         events: list[dict[str, Any]] = []
         for hecho in hechos:
-            if hecho.kind != "F7_turn_cut":
+            if KINDS[hecho.kind].edge != "baseline_cut":
                 continue
             if hecho.fact_key in cuts:
                 continue

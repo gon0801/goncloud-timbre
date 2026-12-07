@@ -31,6 +31,7 @@ from timbre.baseline import (
 from timbre.marks import Mark, Marks
 from timbre.models import (
     KINDS,
+    AlertPhase,
     format_utc_timestamp,
 )
 from timbre.plan import View
@@ -91,20 +92,12 @@ class QueuedAlert:
         )
 
 
-class AlertPhase(Enum):
-    """When in the tick a queued alert may be tried again."""
-
-    EARLY = 1  # before reading AO: nothing it needs depends on the current state
-    AFTER_FOTO = 2  # quota_wait: only once a live coordinator of the project is known
-    AFTER_QUOTA = 3  # F5: dropped if the project is waiting for a provider
-
-
-# The phase each kind belongs to, and EARLY for everything else. This is what the
-# three calls with `skip_kinds`/`only_kinds` used to spell out at each site.
-PHASE_BY_KIND: dict[str, AlertPhase] = {
-    "quota_wait": AlertPhase.AFTER_FOTO,
-    "F5_stalled_2h": AlertPhase.AFTER_QUOTA,
-}
+def _phase_of(kind: str | None) -> AlertPhase:
+    """The phase a queued alert waits for: its `KINDS` row, or the quota pseudo-kind."""
+    if kind == "quota_wait":
+        return AlertPhase.AFTER_FOTO
+    spec = KINDS.get(kind) if isinstance(kind, str) else None
+    return spec.alert_phase if spec is not None else AlertPhase.EARLY
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +177,7 @@ class AlertQueue:
         """
         decisions: list[RetryDecision] = []
         for alert in self._alerts:
-            if PHASE_BY_KIND.get(alert.kind or "", AlertPhase.EARLY) is not phase:
+            if _phase_of(alert.kind) is not phase:
                 decisions.append(RetryDecision(alert, RetryAction.WAIT))
                 continue
             pid = alert.project_id

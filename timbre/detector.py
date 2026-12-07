@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any
@@ -137,7 +137,7 @@ def _cut_turn(
     if not candidates:
         return None
     newest = max(candidates, key=lambda turn: (turn.started_at, turn.id))
-    finished_at = newest.completed_at or newest.started_at
+    finished_at = newest.ended_at
     age = (captured_at - finished_at).total_seconds()
     if age < 0 or age > config.cut_turn_fresh_seconds:
         return None
@@ -219,6 +219,7 @@ class _Project:
     has_pending_work: bool
     captured_at: datetime
     reports_by_session: Mapping[str, tuple[PendingReport, ...]]
+    closure: ClosureSignal | None = None
 
 
 @dataclass(slots=True)
@@ -231,7 +232,6 @@ class _Tick:
     f1_baselines: Mapping[str, datetime]
     pr_unreadable: frozenset[str]
     held: set[tuple[str, int]] = field(default_factory=set)
-    closures: dict[str, ClosureSignal] = field(default_factory=dict)
 
 
 # A rule reads its project and the tick, and may mark the sessions it spoke for:
@@ -274,7 +274,7 @@ def _reports_by_project(foto: Foto) -> dict[str, dict[str, list[PendingReport]]]
     return index
 
 
-def _projects(foto: Foto, projects: frozenset[str] | None = None) -> list[_Project]:
+def _projects(foto: Foto, tick: _Tick, projects: frozenset[str] | None = None) -> list[_Project]:
     """Every project with a coordinator, sorted by id, with what its rules share."""
     project_ids = sorted(
         {project.id for project in foto.projects} | {session.project_id for session in foto.sessions}
@@ -295,18 +295,17 @@ def _projects(foto: Foto, projects: frozenset[str] | None = None) -> list[_Proje
         by_session = MappingProxyType(
             {session_id: tuple(items) for session_id, items in reports.get(pid, {}).items()}
         )
-        found.append(
-            _Project(
-                id=pid,
-                orch=orch,
-                sessions=sessions,
-                owned_prs=owned,
-                open_prs=open_prs,
-                has_pending_work=_has_pending_work(sessions, open_prs, owned),
-                captured_at=foto.captured_at,
-                reports_by_session=by_session,
-            )
+        project = _Project(
+            id=pid,
+            orch=orch,
+            sessions=sessions,
+            owned_prs=owned,
+            open_prs=open_prs,
+            has_pending_work=_has_pending_work(sessions, open_prs, owned),
+            captured_at=foto.captured_at,
+            reports_by_session=by_session,
         )
+        found.append(replace(project, closure=_project_closure(project, tick)))
     return found
 
 
@@ -390,7 +389,7 @@ def _f6_f7(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
         cut = _cut_turn(session, p.captured_at, t.config)
         cut_at: datetime | None = None
         if cut is not None:
-            cut_at = cut.completed_at or cut.started_at
+            cut_at = cut.ended_at
             emitted.append(_f7(p, session, cut, cut_at))
             flagged.add(session.id)
         hung = _f6(p, t, session, cut_at)
@@ -509,7 +508,7 @@ def _dead_turn(
         return None
     if turn.state == "failed" and (is_cut_turn_error(turn.error) or is_quota_error(turn.error)):
         return None
-    ended_at = turn.completed_at or turn.started_at
+    ended_at = turn.ended_at
     if (captured_at - ended_at).total_seconds() < config.worker_idle_seconds:
         return None
     if reports_error is not None:
@@ -547,7 +546,7 @@ def _f10(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
                 keys.f10(p.id, session.id, dead.id),
                 f10_summary(p.id, session.id, dead),
                 session_id=session.id,
-                event_at=dead.completed_at or dead.started_at,
+                event_at=dead.ended_at,
             )
         )
         flagged.add(session.id)
@@ -689,7 +688,7 @@ def _worker_moved_after(
     if session.progress is not None and session.progress.last_entry_at > declared_at:
         return True
     if session.last_turn is not None:
-        ended_at = session.last_turn.completed_at or session.last_turn.started_at
+        ended_at = session.last_turn.ended_at
         if session.last_turn.started_at > declared_at or ended_at > declared_at:
             return True
     return False
@@ -729,7 +728,8 @@ def _project_closure(p: _Project, t: _Tick) -> ClosureSignal | None:
 
 def _f11(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
     """F11: the project's live coordinator declared explicit closure with no later work."""
-    closure = t.closures[p.id]
+    closure = p.closure
+    assert closure is not None
     return [
         _fact(
             "F11_project_closed",
@@ -751,41 +751,34 @@ def _remembered_cuts(
     t: _Tick,
     project_index: Mapping[str, _Project],
     projects: frozenset[str] | None,
-    fresh_keys: frozenset[str],
-) -> list[Hecho]:
+) -> tuple[list[Hecho], dict[str, frozenset[str]]]:
     """The F7 cuts seen on an earlier tick and not delivered yet, keyed as before.
 
     AO's transcript window scrolls past a cut; the memo keeps it alive until it is
     sent or it stops being recent. A cut whose coordinator is gone waits for the
-    next tick, exactly as `_remember_cuts` did.
+    next tick, exactly as `_remember_cuts` did. A replayed cut also marks its
+    session so F1 does not add a second send for the same stop; `detect` drops the
+    replay a fresh cut already explains.
     """
     replayed: list[Hecho] = []
+    sessions: dict[str, set[str]] = {}
     for key, memo in t.baseline.cut_items():
-        if key in fresh_keys:
-            continue
         if projects is not None and memo.project_id not in projects:
             continue
         project = project_index.get(memo.project_id)
         if project is None or project.orch.is_terminated:
             continue
-        closure = t.closures.get(memo.project_id)
+        closure = project.closure
         if closure is not None and memo.cut_at <= closure.declared_at:
             continue
         if (t.foto.captured_at - memo.cut_at).total_seconds() > t.config.cut_turn_fresh_seconds:
             continue
         replayed.append(
-            Hecho(
-                kind="F7_turn_cut",
-                project_id=memo.project_id,
-                target="orchestrator",
-                orchestrator_id=project.orch.id,
-                fact_key=key,
-                detected_at=t.foto.captured_at,
-                summary=memo.summary,
-                session_id=memo.session_id,
-            )
+            _fact("F7_turn_cut", project, key, memo.summary, session_id=memo.session_id)
         )
-    return replayed
+        if memo.session_id is not None:
+            sessions.setdefault(memo.project_id, set()).add(memo.session_id)
+    return replayed, {pid: frozenset(ids) for pid, ids in sessions.items()}
 
 
 def detect(
@@ -812,14 +805,14 @@ def detect(
         f1_baselines=f1_anchors or {},
         pr_unreadable=foto.pr_unreadable_projects(),
     )
-    project_index = {project.id: project for project in _projects(foto, projects)}
+    project_index = {project.id: project for project in _projects(foto, tick, projects)}
+    replayed, replayed_sessions = _remembered_cuts(tick, project_index, projects)
     emitted: list[Hecho] = []
     for project in project_index.values():
-        flagged: set[str] = set()
+        flagged: set[str] = set(replayed_sessions.get(project.id, ()))
         if project.orch.is_terminated:
             rules: Sequence[_Rule] = (_f4,)
-        elif (closure := _project_closure(project, tick)) is not None:
-            tick.closures[project.id] = closure
+        elif project.closure is not None:
             rules = (_f11,)
         else:
             rules = _RULES
@@ -831,16 +824,7 @@ def detect(
         deduped.setdefault(hecho.fact_key, hecho)
     fresh = sorted(deduped.values(), key=lambda h: (h.project_id, h.kind, h.fact_key))
     fresh_keys = frozenset(hecho.fact_key for hecho in fresh)
-    replayed = _remembered_cuts(tick, project_index, projects, fresh_keys)
-    if replayed:
-        # A replayed cut already explains the session, so its F1 would be a second
-        # send for the same stop.
-        cut_sessions = {hecho.session_id for hecho in replayed if hecho.session_id}
-        fresh = [
-            hecho
-            for hecho in fresh
-            if not (hecho.kind == "F1_worker_idle" and hecho.session_id in cut_sessions)
-        ]
+    replayed = [hecho for hecho in replayed if hecho.fact_key not in fresh_keys]
     return Detection(
         hechos=tuple(fresh) + tuple(replayed),
         held_ci=frozenset(tick.held),

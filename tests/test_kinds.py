@@ -117,6 +117,26 @@ class TestEveryRowAsMeasured(unittest.TestCase):
         """A closed project can sit quiet for weeks; only F11 marks itself sticky in KINDS."""
         self.assertEqual({k for k, s in KINDS.items() if s.sticky}, {"F11_project_closed"})
 
+    def test_only_f4_bypasses_a_quota_hold(self) -> None:
+        """A terminated coordinator is David's to act on, not the waiting coordinator's."""
+        self.assertEqual(
+            {k for k, s in KINDS.items() if s.bypasses_quota}, {"F4_orch_terminated"}
+        )
+
+    def test_only_f8_is_absorbed_by_a_covering_notice(self) -> None:
+        self.assertEqual(
+            {k for k, s in KINDS.items() if s.absorbed_by_cover}, {"F8_worker_report"}
+        )
+
+    def test_the_queued_alert_phase_lives_in_the_row(self) -> None:
+        from timbre.models import AlertPhase
+
+        self.assertEqual(
+            {k for k, s in KINDS.items() if s.alert_phase is not AlertPhase.EARLY},
+            {"F5_stalled_2h"},
+        )
+        self.assertIs(KINDS["F5_stalled_2h"].alert_phase, AlertPhase.AFTER_QUOTA)
+
     def test_the_table_cannot_be_changed_at_run_time(self) -> None:
         with self.assertRaises(TypeError):
             KINDS["F1_worker_idle"] = KINDS["F2_pr_approved"]  # type: ignore[index]

@@ -17,6 +17,8 @@ PACKAGE = ROOT / "timbre"
 NOTICE_PREFIX_LITERAL = "[TIMBRE]"
 # The modules that build or check a coordinator notice: none may spell the cap.
 NOTICE_MODULES = ("guard.py", "decide.py", "delivery.py", "detector.py", "rules.py", "texts.py")
+# `texts.py` picks the wording of a kind; it reads the row, it does not decide it.
+KIND_POLICY_EXEMPT = frozenset({"texts.py"})
 
 
 # The modules that build fact keys: each key comes from its function in `keys.py`.
@@ -71,14 +73,15 @@ def kind_policy_copies(root: Path = PACKAGE) -> list[str]:
     """Per-kind policy written outside `KINDS`, as `file:line`.
 
     Two shapes count: a literal collection naming two or more fact kinds (what
-    `_CI_NOTICE_KINDS` and the F8-covering tuple were), and a comparison against
-    `"Q_quota_back"` (the streak rule copied three times).
+    `_CI_NOTICE_KINDS` and the F8-covering tuple were), and a comparison against any
+    fact kind (the streak, quota, F8 and F9 rules copied in place). `texts.py` is
+    exempt: it renders a kind, it does not decide it.
     """
     from timbre.models import VALID_FACT_KINDS
 
     found: list[str] = []
     for path in sorted(root.glob("*.py")):
-        if path.name == "models.py":
+        if path.name == "models.py" or path.name in KIND_POLICY_EXEMPT:
             continue
         where = path.relative_to(root.parent).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -93,7 +96,10 @@ def kind_policy_copies(root: Path = PACKAGE) -> list[str]:
                     found.append(f"{where}:{node.lineno}")
             elif isinstance(node, ast.Compare):
                 operands = [node.left, *node.comparators]
-                if any(isinstance(o, ast.Constant) and o.value == "Q_quota_back" for o in operands):
+                if any(
+                    isinstance(o, ast.Constant) and o.value in VALID_FACT_KINDS
+                    for o in operands
+                ):
                     found.append(f"{where}:{node.lineno}")
     return sorted(found, key=lambda item: (item.rsplit(":", 1)[0], int(item.rsplit(":", 1)[1])))
 
@@ -161,6 +167,29 @@ class TestOneSourcePerKind(unittest.TestCase):
             self.assertEqual(
                 kind_policy_copies(pkg),
                 ["timbre/delivery.py:1", "timbre/delivery.py:2", "timbre/delivery.py:3"],
+            )
+
+    def test_the_kind_lint_catches_a_kind_comparison_and_spares_texts(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "timbre"
+            pkg.mkdir()
+            (pkg / "decide.py").write_text(
+                'if hecho.kind == "F8_worker_report":\n'
+                '    pass\n'
+                'if "F9_worker_new" != hecho.kind:\n'
+                '    pass\n',
+                encoding="utf-8",
+            )
+            (pkg / "texts.py").write_text(
+                'if hecho.kind == "F4_orch_terminated":\n'
+                '    pass\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                kind_policy_copies(pkg),
+                ["timbre/decide.py:1", "timbre/decide.py:3"],
             )
 
 

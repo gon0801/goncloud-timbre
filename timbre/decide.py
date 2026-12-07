@@ -110,7 +110,7 @@ def retain(
     # A project waiting for a provider holds every fact but the one announcing a
     # terminated coordinator: that one is David's to act on, not the coordinator's.
     for hecho in hechos:
-        if blocked and hecho.project_id in blocked and hecho.kind != "F4_orch_terminated":
+        if blocked and hecho.project_id in blocked and not KINDS[hecho.kind].bypasses_quota:
             held.append(Held(hecho, HoldReason.QUOTA))
         else:
             kept.append(hecho)
@@ -148,7 +148,7 @@ def retain(
     if covered_sessions:
         still_live = []
         for hecho in kept:
-            if hecho.kind == "F8_worker_report" and hecho.session_id in covered_sessions:
+            if KINDS[hecho.kind].absorbed_by_cover and hecho.session_id in covered_sessions:
                 covered_f8.setdefault(hecho.session_id, []).append(hecho.fact_key)
                 held.append(Held(hecho, HoldReason.F8_COVERED))
             else:
@@ -389,7 +389,7 @@ def _anchors_for(
     """The F1 anchor of each F9 in this notice: the idle spell it found and the coordinator."""
     anchors: dict[str, F1Anchor] = {}
     for hecho in notice.facts:
-        if hecho.kind != "F9_worker_new" or not hecho.session_id:
+        if KINDS[hecho.kind].edge != "baseline_sessions" or not hecho.session_id:
             continue
         worker = sessions_by_id.get(hecho.session_id)
         if worker is not None and worker.activity == "idle":
@@ -674,6 +674,11 @@ def _notices_for(
         pid = notice.project_id
         streak = 0 if pid in zeroed else ledger.attention.streak(pid)
         escalates = notice.counts_toward_streak and streak >= config.max_unanswered_alerts
+        primary: NoticeAction = (
+            _escalation_action(notice, orch, streak, foto.machine, foto.captured_at, send)
+            if escalates
+            else send
+        )
         if orch.activity != "idle":
             actions.append(
                 DeferNoticeAction(
@@ -692,23 +697,11 @@ def _notices_for(
                     orch_id=orch.id,
                     cid=recovery_cid,
                     keys=keys,
-                    fallback=(
-                        _escalation_action(
-                            notice, orch, streak, foto.machine, foto.captured_at, send
-                        )
-                        if escalates
-                        else send
-                    ),
-                )
-            )
-        elif escalates:
-            actions.append(
-                _escalation_action(
-                    notice, orch, streak, foto.machine, foto.captured_at, send
+                    fallback=primary,
                 )
             )
         else:
-            actions.append(send)
+            actions.append(primary)
     return tuple(actions)
 
 
