@@ -6,13 +6,13 @@ we cannot date must never be read as silence (plan §6.2). `_read_transcript` is
 single entry point `read_foto` calls.
 
 `_parse_window` is the one AO -> Timbre frontier: it walks `transcript.entries` once
-into typed `TranscriptEntry` values, and every consumer below reads that window
-instead of the raw payload.
+into typed `TranscriptEntry` values and reads `transcript.turns` into `ParsedTurns`,
+and every consumer below reads that window instead of the raw payload.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 import re
@@ -98,10 +98,10 @@ class TranscriptWindow:
     entries_readable: bool
     oldest_first: bool
     has_more_before: bool | None
-    has_turns: bool
-    turns: tuple[Any, ...] = ()
-    turns_shape_error: str | None = None
-    payload_error: str | None = None
+    # `None` when AO left the turns out of this window; `turns_error` when they came
+    # in a shape Timbre cannot read.
+    turns: ParsedTurns | None
+    turns_error: str | None = None
 
 
 def _text_field(item: Mapping[str, Any], key: str) -> str | None:
@@ -128,43 +128,22 @@ def _transcript_entry(item: Mapping[str, Any]) -> TranscriptEntry:
     )
 
 
-def _parse_window(payload: Any) -> TranscriptWindow:
+def _parse_window(payload: Any) -> TranscriptWindow | str:
     """Parse one `ao session get` payload into the typed window every reader uses.
 
-    A missing payload or transcript is a `payload_error` that `_read_transcript`
-    turns into a shape error; an unreadable `entries` degrades to
+    The turns are read here, once, at the frontier: a window AO left without them
+    keeps `turns=None`, and a `turns` Timbre cannot read comes back as the reason the
+    caller turns into a shape error. An unreadable `entries` degrades to
     `entries_readable=False` instead of raising.
     """
     if not isinstance(payload, Mapping):
-        return TranscriptWindow(
-            entries=(),
-            entries_readable=False,
-            oldest_first=False,
-            has_more_before=None,
-            has_turns=False,
-            payload_error="session get payload is not a JSON object",
-        )
+        return "session get payload is not a JSON object"
     transcript = payload.get("transcript")
     if not isinstance(transcript, Mapping):
-        return TranscriptWindow(
-            entries=(),
-            entries_readable=False,
-            oldest_first=False,
-            has_more_before=None,
-            has_turns=False,
-            payload_error="session get payload is missing the 'transcript' object",
-        )
+        return "session get payload is missing the 'transcript' object"
     raw_more = transcript.get("hasMoreBefore")
     has_more_before = raw_more if isinstance(raw_more, bool) else None
-    has_turns = "turns" in transcript and transcript.get("turns") is not None
-    turns: tuple[Any, ...] = ()
-    turns_shape_error: str | None = None
-    if has_turns:
-        raw_turns = transcript.get("turns")
-        if not isinstance(raw_turns, list):
-            turns_shape_error = "field 'turns' must be a list"
-        else:
-            turns = tuple(raw_turns)
+    turns, turns_error = _parse_turn_list(transcript.get("turns"))
     raw_entries = transcript.get("entries")
     if not isinstance(raw_entries, list):
         return TranscriptWindow(
@@ -172,9 +151,8 @@ def _parse_window(payload: Any) -> TranscriptWindow:
             entries_readable=False,
             oldest_first=False,
             has_more_before=has_more_before,
-            has_turns=has_turns,
             turns=turns,
-            turns_shape_error=turns_shape_error,
+            turns_error=turns_error,
         )
     entries = tuple(
         _transcript_entry(item) for item in raw_entries if isinstance(item, Mapping)
@@ -184,10 +162,21 @@ def _parse_window(payload: Any) -> TranscriptWindow:
         entries_readable=True,
         oldest_first=transcript.get("order", "oldest_first") == "oldest_first",
         has_more_before=has_more_before,
-        has_turns=has_turns,
         turns=turns,
-        turns_shape_error=turns_shape_error,
+        turns_error=turns_error,
     )
+
+
+def _parse_turn_list(raw: Any) -> tuple[ParsedTurns | None, str | None]:
+    """AO's `transcript.turns`, typed, or why they cannot be read; `None` when absent."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, list):
+        return None, "field 'turns' must be a list"
+    parsed = _parse_turns(raw)
+    if isinstance(parsed, str):
+        return None, parsed
+    return parsed, None
 
 
 def _parse_progress(window: TranscriptWindow) -> tuple[ProgressSnapshot | None, bool]:
@@ -460,20 +449,13 @@ def _newest_orderable(
     return newest
 
 
-def _parse_turns(window: TranscriptWindow) -> ParsedTurns | str:
+def _parse_turns(turns: Sequence[Any]) -> ParsedTurns | str:
     """Pick the newest finished and running turns, and retain all failures and completions."""
-    if window.payload_error is not None:
-        return window.payload_error
-    if not window.has_turns:
-        return ParsedTurns(last_finished=None, running=None, failed=())
-    if window.turns_shape_error is not None:
-        return window.turns_shape_error
-
     finished: list[TurnSnapshot] = []
     running: list[TurnSnapshot] = []
     unknown_positions: list[datetime] = []
     unorderable_unknown = False
-    for item in window.turns:
+    for item in turns:
         if not isinstance(item, dict):
             return "turn item is not an object"
         turn_id = item.get("id")
@@ -550,8 +532,8 @@ def _reread_uncapped(
     session: SessionSnapshot,
     window_size: int,
     *,
-    expect_turns: bool,
-) -> tuple[TranscriptWindow, ParsedTurns | None] | None:
+    require_turns: bool,
+) -> TranscriptWindow | None:
     """Re-read the same window with no cap, when the cap hid a quota hour or closure line.
 
     Returns `None` when the re-read fails or, for a turn read, when its turns cannot
@@ -571,12 +553,66 @@ def _reread_uncapped(
     if isinstance(payload, AoError):
         return None
     window = _parse_window(payload)
-    if not expect_turns:
-        return window, None
-    parsed = _parse_turns(window)
-    if isinstance(parsed, str):
+    if isinstance(window, str) or window.turns_error is not None:
         return None
-    return window, parsed
+    if require_turns and window.turns is None:
+        return None
+    return window
+
+
+def _read_one_window(
+    client: AoClient,
+    session: SessionSnapshot,
+    window_size: int,
+) -> TranscriptWindow | AoError | None:
+    """One capped window of a session; `None` when AO says there is no transcript to read."""
+    template = (
+        f"ao session get <session> --transcript {window_size} "
+        f"--cap {TURN_TRANSCRIPT_CAP} --json"
+    )
+    payload = client.read(template, [session.id], item_scoped=True, want_object=True)
+    if isinstance(payload, AoError):
+        if payload.fault not in _STOP_FAULTS and payload.mentions(_NO_TRANSCRIPT_MARKERS):
+            return None
+        return payload
+    window = _parse_window(payload)
+    if isinstance(window, str):
+        return client.shape_error(template, [session.id], window)
+    if window.turns_error is not None:
+        return client.shape_error(template, [session.id], window.turns_error)
+    return window
+
+
+def _read_window(
+    client: AoClient,
+    session: SessionSnapshot,
+) -> tuple[TranscriptWindow, int] | AoError | None:
+    """The widest window this session offers, with the size asked for.
+
+    AO 0.15.3 omits `turns` when the requested entry window does not cross a turn
+    boundary, so the second read is the one that carries them; `None` means AO says
+    the session has no durable transcript and it is returned as it was read.
+    """
+    narrow = _read_one_window(client, session, TURN_TRANSCRIPT_ENTRIES)
+    if narrow is None or isinstance(narrow, AoError):
+        return narrow
+    if narrow.turns is not None:
+        return narrow, TURN_TRANSCRIPT_ENTRIES
+    wide = _read_one_window(client, session, TURN_TRANSCRIPT_RETRY_ENTRIES)
+    if wide is None or isinstance(wide, AoError):
+        return wide
+    return wide, TURN_TRANSCRIPT_RETRY_ENTRIES
+
+
+def _closure_of(
+    session: SessionSnapshot,
+    window: TranscriptWindow,
+    turns: ParsedTurns | None,
+) -> tuple[ClosureSignal | None, bool]:
+    """The newest closure declaration of an orchestrator's window; a worker has none."""
+    if session.role != "orchestrator":
+        return None, False
+    return _parse_closure(window, turns.running if turns is not None else None)
 
 
 def _read_transcript(
@@ -589,99 +625,54 @@ def _read_transcript(
     boundary. That is not a contract error: retry once with a wider window, then
     keep the turns unknown while still using the entries of the widest window.
     """
-    windows = (TURN_TRANSCRIPT_ENTRIES, TURN_TRANSCRIPT_RETRY_ENTRIES)
-    progress: ProgressSnapshot | None = None
-    progress_readable = True
-    last_window: TranscriptWindow | None = None
-    last_size = TURN_TRANSCRIPT_ENTRIES
-
-    for window_size in windows:
-        template = (
-            f"ao session get <session> --transcript {window_size} "
-            f"--cap {TURN_TRANSCRIPT_CAP} --json"
-        )
-        turn_payload = client.read(template, [session.id], item_scoped=True, want_object=True)
-        if isinstance(turn_payload, AoError):
-            if turn_payload.fault not in _STOP_FAULTS and turn_payload.mentions(
-                _NO_TRANSCRIPT_MARKERS
-            ):
-                return session
-            return turn_payload
-        window = _parse_window(turn_payload)
-        if window.payload_error is not None:
-            return client.shape_error(template, [session.id], window.payload_error)
-        last_window = window
-        last_size = window_size
-        parsed_progress, entries_readable = _parse_progress(window)
-        if not entries_readable:
-            progress_readable = False
-        elif parsed_progress is not None:
-            progress = parsed_progress
-        if not window.has_turns:
-            continue
-        parsed_turns = _parse_turns(window)
-        if isinstance(parsed_turns, str):
-            return client.shape_error(template, [session.id], parsed_turns)
-        closure: ClosureSignal | None = None
-        closure_truncated = False
-        if session.role == "orchestrator":
-            closure, closure_truncated = _parse_closure(window, parsed_turns.running)
-        if _quota_error_lost_its_middle(parsed_turns) or closure_truncated:
-            # The cap elided a quota error or the newest closure line. Re-read the
-            # same window with no cap: only the number changes, the read stays the same.
-            reread = _reread_uncapped(
-                client, session, window_size, expect_turns=True
-            )
-            if reread is not None:
-                full_window, full_turns = reread
-                if full_turns is not None:
-                    parsed_turns = full_turns
-                    window = full_window
-                    full_progress, full_readable = _parse_progress(full_window)
-                    if full_readable and full_progress is not None:
-                        progress = full_progress
-                        progress_readable = True
-                    if session.role == "orchestrator":
-                        closure, _ = _parse_closure(full_window, parsed_turns.running)
-        reply, asked_at = _turn_reply(window, parsed_turns.last_finished)
+    read = _read_window(client, session)
+    if read is None:
+        return session
+    if isinstance(read, AoError):
+        return read
+    window, size = read
+    progress, progress_readable = _parse_progress(window)
+    turns = window.turns
+    closure, closure_truncated = _closure_of(session, window, turns)
+    if (turns is not None and _quota_error_lost_its_middle(turns)) or closure_truncated:
+        # The cap elided a quota error or the newest closure line. Re-read the
+        # same window with no cap: only the number changes, the read stays the same.
+        full = _reread_uncapped(client, session, size, require_turns=turns is not None)
+        if full is not None:
+            window = full
+            if turns is not None:
+                # A window that never carried turns keeps them unknown.
+                turns = full.turns
+            full_progress, full_readable = _parse_progress(window)
+            if full_readable and full_progress is not None:
+                progress = full_progress
+                progress_readable = True
+            closure, _ = _closure_of(session, window, turns)
+    if turns is None:
         return replace(
             session,
-            last_turn=parsed_turns.last_finished,
-            open_turn=parsed_turns.running,
+            last_turn=None,
+            open_turn=None,
             progress=progress,
-            failed_turns=parsed_turns.failed,
-            completed_turns=parsed_turns.completed,
+            failed_turns=(),
+            completed_turns=(),
             progress_readable=progress_readable,
-            progress_covers_turn=_window_covers_turn(window, parsed_turns.running),
-            last_turn_reply=reply,
-            last_turn_asked_at=asked_at,
+            progress_covers_turn=True,
+            last_turn_reply="unknown",
+            last_turn_asked_at=None,
             closure=closure,
         )
-
-    fallback_closure: ClosureSignal | None = None
-    if session.role == "orchestrator" and last_window is not None:
-        fallback_closure, fallback_truncated = _parse_closure(last_window, None)
-        if fallback_truncated:
-            reread = _reread_uncapped(
-                client, session, last_size, expect_turns=False
-            )
-            if reread is not None:
-                full_window, _ = reread
-                fallback_closure, _ = _parse_closure(full_window, None)
-                full_progress, full_readable = _parse_progress(full_window)
-                if full_readable and full_progress is not None:
-                    progress = full_progress
-                    progress_readable = True
+    reply, asked_at = _turn_reply(window, turns.last_finished)
     return replace(
         session,
-        last_turn=None,
-        open_turn=None,
+        last_turn=turns.last_finished,
+        open_turn=turns.running,
         progress=progress,
-        failed_turns=(),
-        completed_turns=(),
+        failed_turns=turns.failed,
+        completed_turns=turns.completed,
         progress_readable=progress_readable,
-        progress_covers_turn=True,
-        last_turn_reply="unknown",
-        last_turn_asked_at=None,
-        closure=fallback_closure,
+        progress_covers_turn=_window_covers_turn(window, turns.running),
+        last_turn_reply=reply,
+        last_turn_asked_at=asked_at,
+        closure=closure,
     )

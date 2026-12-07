@@ -13,7 +13,7 @@ from unittest import mock
 
 from timbre import TickConfig, run_tick
 from timbre.ledger import Baseline, CutMemo
-from timbre.models import GapScope, ProjectInfo, PrSnapshot, ReadGap
+from timbre.models import ProjectInfo, PrSnapshot
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
@@ -254,7 +254,6 @@ def _ci_foto(
     ci: str = "passing",
     repo: str | None = "owner/repo-1",
     failed: tuple[str, ...] = (),
-    gap_project: str | None = None,
 ):
     """A Foto with one open PR and, optionally, an unreadable-PR signal for proj-1."""
     pr = PrSnapshot("proj-1", 10, "OPEN", "sha10", ci, T0)  # type: ignore[arg-type]
@@ -263,20 +262,7 @@ def _ci_foto(
         projects=(ProjectInfo(id="proj-1", github_repo=repo),),
         open_prs=(pr,),
     )
-    gaps = (
-        (
-            ReadGap(
-                scope=GapScope.PRS,
-                command="gh pr list",
-                fault="transient",
-                detail="timeout",
-                project_ids=(gap_project,),
-            ),
-        )
-        if gap_project is not None
-        else ()
-    )
-    return replace(foto, failed_gh_repos=failed, gaps=gaps)
+    return replace(foto, failed_gh_repos=failed)
 
 
 def _advanced(foto) -> Baseline:
@@ -297,12 +283,6 @@ def _advanced(foto) -> Baseline:
 class TestTheUnreadablePrPolicyHasOneSource(unittest.TestCase):
     """`Foto.pr_unreadable_projects()` decides, also where a caller passes nothing."""
 
-    def test_a_prs_gap_freezes_the_ci_edge_of_its_project(self) -> None:
-        foto = _ci_foto(gap_project="proj-1")
-
-        self.assertEqual(foto.pr_unreadable_projects(), frozenset({"proj-1"}))
-        self.assertEqual(_advanced(foto).pr_ci, {("proj-1", 10): "pending"})
-
     def test_a_failed_gh_repo_freezes_its_project_whatever_the_case(self) -> None:
         foto = _ci_foto(failed=("Owner/Repo-1",))
 
@@ -318,12 +298,9 @@ class TestTheUnreadablePrPolicyHasOneSource(unittest.TestCase):
     def test_from_foto_never_invents_a_ci_edge_from_unreadable_prs(self) -> None:
         # Only `timbre detect --prev-foto` reads from_foto; the exclusion keeps one
         # interpretation of an unreadable repo (deliberate change, PR4 note P2 #5).
-        for label, foto in (
-            ("prs gap", _ci_foto(gap_project="proj-1")),
-            ("failed repo", _ci_foto(failed=("owner/repo-1",))),
-        ):
-            with self.subTest(case=label):
-                self.assertEqual(Baseline.from_foto(foto).pr_ci, {})
+        foto = _ci_foto(failed=("owner/repo-1",))
+
+        self.assertEqual(Baseline.from_foto(foto).pr_ci, {})
 
         self.assertEqual(
             Baseline.from_foto(_ci_foto()).pr_ci, {("proj-1", 10): "passing"}

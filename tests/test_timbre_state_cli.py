@@ -280,8 +280,8 @@ class TestStateAndCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             offline_driver = (
                 "import runpy, sys\n"
-                "import timbre.lector as lector\n"
-                "lector.resolve_ao_binary = lambda **kw: None\n"
+                "import timbre.tick as tick\n"
+                "tick.resolve_ao_binary = lambda **kw: None\n"
                 f"sys.argv = [{str(run_tick_path)!r}, '--state-dir', {td!r}]\n"
                 "sys.stdout = None\n"
                 "sys.stderr = None\n"

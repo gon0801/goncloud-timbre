@@ -11,7 +11,6 @@ import unittest
 from timbre.detector import detect
 from timbre.ledger import Baseline, CutMemo
 from timbre.models import (
-    GapScope,
     Hecho,
     PendingReport,
     ProgressSnapshot,
@@ -283,17 +282,6 @@ class TestProjectClosure(unittest.TestCase):
         self.assertNotIn("F11_project_closed", [h.kind for h in hechos_gh])
         self.assertIn("F5_stalled_2h", [h.kind for h in hechos_gh])
 
-        prs_gap = ReadGap(
-            scope=GapScope.PRS,
-            command="gh pr list",
-            fault="transient",
-            detail="timeout",
-            project_ids=(PROJECT,),
-        )
-        hechos_gap = _run_detect(gaps=(prs_gap,))
-        self.assertNotIn("F11_project_closed", [h.kind for h in hechos_gap])
-        self.assertIn("F5_stalled_2h", [h.kind for h in hechos_gap])
-
     def test_unowned_pr_in_shared_repo_does_not_block_closure(self) -> None:
         other_pr = PrSnapshot(PROJECT, 99, "OPEN", _sha(99), "passing", _ts("2026-12-06T10:05:00Z"))
         hechos = _run_detect(open_prs=(other_pr,))
@@ -364,34 +352,23 @@ class TestProjectClosure(unittest.TestCase):
 class TestClosureAndViewAgreeOnUnreadablePrs(unittest.TestCase):
     """F11 and `View.of` read the same `Foto.pr_unreadable_projects()` policy."""
 
-    def test_a_prs_gap_or_failed_repo_blocks_f11_exactly_like_view(self) -> None:
+    def test_a_failed_repo_blocks_f11_exactly_like_view(self) -> None:
         from timbre import TickConfig
         from timbre.decide import View
 
         cases = {
-            "readable": ((), ()),
-            "failed repo": ((REPO,), ()),
-            "failed repo, other case": ((REPO.upper(),), ()),
-            "prs gap": ((), (PROJECT,)),
+            "readable": (),
+            "failed repo": (REPO,),
+            "failed repo, other case": (REPO.upper(),),
         }
-        for label, (failed, gap_projects) in cases.items():
+        for label, failed in cases.items():
             with self.subTest(case=label):
-                gaps = tuple(
-                    ReadGap(
-                        scope=GapScope.PRS,
-                        command="gh pr list",
-                        fault="transient",
-                        detail="timeout",
-                        project_ids=(pid,),
-                    )
-                    for pid in gap_projects
-                )
                 foto = _make_foto(
                     _ts("2026-12-06T12:04:00Z"),
                     projects=(ProjectInfo(id=PROJECT, github_repo=REPO),),
                     sessions=(_orch(closure=_closure()), _worker()),
                 )
-                foto = replace(foto, failed_gh_repos=failed, gaps=gaps)
+                foto = replace(foto, failed_gh_repos=failed)
 
                 view = View.of(foto, TickConfig())
                 kinds = [h.kind for h in detect(foto).hechos]

@@ -298,19 +298,17 @@ class AoClient:
         the tick's TRANSIENT budget and never stops the tick.
         """
         try:
-            res = run_guarded(
-                self.runner,
-                [self.ao_bin, "project", "get", project_id, "--json"],
-                self.timeout,
-                scope="read",
+            payload = self.read(
+                PROJECT_GET_CMD,
+                [project_id],
+                item_scoped=True,
+                want_object=True,
+                counted=False,
             )
         except LockViolationError:
             # A name is worth nothing next to a tick that stops: drop the label instead.
             return None
-        if res.returncode != 0:
-            return None
-        payload, json_err = parse_json(res.stdout)
-        if json_err is not None or not isinstance(payload, dict):
+        if isinstance(payload, AoError):
             return None
         project = payload.get("project")
         config = project.get("config") if isinstance(project, dict) else None
@@ -334,24 +332,6 @@ class AoClient:
     def shape_error(self, template: str, args: Sequence[str], detail: str) -> AoError:
         """A read that succeeded but answered in a shape Timbre does not know."""
         return AoError(AoFault.CONTRACT, template, detail, " ".join(render(template, args)))
-
-    def contract(
-        self,
-        template: str,
-        args: Sequence[str],
-        detail: str,
-        *,
-        project_id: str | None = None,
-        session_id: str | None = None,
-    ) -> CliContractError:
-        """A command that succeeded but answered in a shape Timbre does not know."""
-        return CliContractError(
-            ao_version=self.version,
-            command=" ".join(render(template, args)),
-            detail=detail,
-            project_id=project_id,
-            session_id=session_id,
-        )
 
     def stop(
         self,
@@ -381,6 +361,24 @@ class AoClient:
             detail = f"{_subcommand(template)} payload is not a JSON object"
             return AoError(AoFault.CONTRACT, template, detail, rendered)
         return payload
+
+
+def read_ready_status(client: AoClient) -> dict[str, Any] | DaemonOffline | CliContractError:
+    """`ao status --json` once the daemon answers ready, or what stops the caller.
+
+    The tick's read and `rules check`/`rules sync` ask this one place.
+    """
+    payload = client.read(STATUS_CMD, want_object=True)
+    if isinstance(payload, AoError):
+        return client.stop(payload)
+    state = payload.get("state")
+    if not isinstance(state, str) or not state:
+        return client.stop(
+            client.shape_error(STATUS_CMD, (), "missing or invalid required field 'state'")
+        )
+    if state != "ready":
+        return DaemonOffline(reason=f"daemon state is {state!r}")
+    return payload
 
 
 class GhClient:

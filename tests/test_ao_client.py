@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from timbre import CmdResult, read_foto
+from timbre.lector import ao_client
 from timbre.ao import TRANSIENT_ITEM_LIMIT, AoClient, AoError, AoFault, as_stop, classify
 from timbre.models import CliContractError, DaemonOffline, FotoOk, GapScope, ReadGap
 from timbre.rules import check_project_rules, sync_project_rules
@@ -38,8 +39,15 @@ def _world() -> AoWorld:
 
 def _callers() -> list[tuple[str, object]]:
     return [
-        ("read_foto", lambda world: read_foto(machine="machine-test", runner=world, ao_bin="ao",
-                                              gh_bin="gh", now=lambda: AT)),
+        (
+            "read_foto",
+            lambda world: read_foto(
+                ao_client(world, "ao"),
+                machine="machine-test",
+                gh_bin="gh",
+                now=lambda: AT,
+            ),
+        ),
         ("check_project_rules", lambda world: check_project_rules("proj-1", runner=world, ao_bin="ao")),
         ("sync_project_rules", lambda world: sync_project_rules("proj-1", runner=world, ao_bin="ao")),
     ]
@@ -74,7 +82,7 @@ class TestOneClassification(unittest.TestCase):
         world = _world()
         world.faults.append(WorldFault(prefix=["review", "ls"], returncode=126, stderr=stderr))
         self.assertEqual(
-            read_foto(machine="machine-test", runner=world, ao_bin="ao", gh_bin="gh", now=lambda: AT),
+            read_foto(ao_client(world, "ao"), machine="machine-test", gh_bin="gh", now=lambda: AT),
             DaemonOffline(reason=stderr),
         )
         for name, call in _callers()[1:]:
@@ -160,8 +168,9 @@ class TestAoClient(unittest.TestCase):
         world = _world()
         world.faults.append(WorldFault(prefix=["review", "ls"], returncode=1,
                                        stderr="Error: unknown flag: --json\n"))
-        outcome = read_foto(machine="machine-test", runner=world, ao_bin="ao", gh_bin="gh",
-                            now=lambda: AT)
+        outcome = read_foto(
+            ao_client(world, "ao"), machine="machine-test", gh_bin="gh", now=lambda: AT
+        )
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         self.assertEqual(
@@ -206,8 +215,12 @@ class TestAoClient(unittest.TestCase):
             with self.subTest(command=" ".join(command)):
                 world = _world()
                 world.responses[command] = CmdResult(0, "[]", "")
-                outcome = read_foto(machine="machine-test", runner=world, ao_bin="ao",
-                                    gh_bin="gh", now=lambda: AT)
+                outcome = read_foto(
+                    ao_client(world, "ao"),
+                    machine="machine-test",
+                    gh_bin="gh",
+                    now=lambda: AT,
+                )
                 if command[1:3] in (("project", "get"), ("review", "ls")):
                     # A per-project read (PR2): a contract gap on that project.
                     self.assertIsInstance(outcome, FotoOk)

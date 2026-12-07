@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from timbre import CmdResult, FotoOk, TickConfig, read_foto, run_tick
+from timbre.lector import ao_client
 from timbre.rules import check_project_rules
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -47,7 +48,7 @@ class TestAoWorld(unittest.TestCase):
             world = _world(Path(tmp) / "ao")
             world.add_report(report_id="rpt-1", session_id="sess-2", project_id="proj-1", state="done",
                              created_at="2026-11-29T11:55:00Z")
-            outcome = read_foto(machine="machine-test", runner=world, ao_bin="ao", gh_bin="gh", now=lambda: AT)
+            outcome = read_foto(ao_client(world, "ao"), machine="machine-test", gh_bin="gh", now=lambda: AT)
         self.assertIsInstance(outcome, FotoOk)
         foto = outcome.foto
         worker = next(s for s in foto.sessions if s.id == "sess-2")

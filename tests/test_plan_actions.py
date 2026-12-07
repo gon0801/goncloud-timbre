@@ -21,7 +21,7 @@ from timbre.cli import main
 from timbre.decide import decide
 from timbre.guard import CmdResult
 from timbre.ledger import Ledger, WakeCheck
-from timbre.lector import read_foto
+from timbre.lector import ao_client, read_foto
 from timbre.models import FotoOk, format_utc_timestamp
 from timbre.plan import (
     DeferNoticeAction,
@@ -48,7 +48,10 @@ from support.timbre_fixtures import (  # noqa: E402
 
 def _foto(world: FakeAoWorld, at):
     outcome = read_foto(
-        machine="mac-test", runner=world, ao_bin="ao", gh_bin="gh", now=lambda: at
+        ao_client(world, "ao"),
+        machine="mac-test",
+        gh_bin="gh",
+        now=lambda: at,
     )
     if not isinstance(outcome, FotoOk):
         raise AssertionError(f"the world did not read: {outcome!r}")

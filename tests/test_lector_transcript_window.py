@@ -12,7 +12,7 @@ import sys
 import unittest
 
 from timbre.guard import CmdResult
-from timbre.lector import read_foto
+from timbre.lector import ao_client, read_foto
 from timbre.models import FotoOk, parse_utc_timestamp
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -129,7 +129,8 @@ class TestTranscriptWindow(unittest.TestCase):
         with mock.patch.object(transcripts, "parse_utc_timestamp", counting):
             window = transcripts._parse_window(payload)
         self.assertEqual(len(window.entries), 59)
-        self.assertEqual(len(calls), 59)
+        # 59 entry dates and the window's one turn, each dated once at the frontier.
+        self.assertEqual(len(calls), 60)
         self.assertTrue(window.entries_readable)
         self.assertTrue(window.oldest_first)
         self.assertIs(window.has_more_before, False)
@@ -138,7 +139,7 @@ class TestTranscriptWindow(unittest.TestCase):
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = _ok(payload)
-        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -177,7 +178,7 @@ class TestTranscriptWindow(unittest.TestCase):
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "0", "--json")
         ] = CmdResult(124, "", "command timed out after 10.0s")
-        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]

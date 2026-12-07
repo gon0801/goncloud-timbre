@@ -8,7 +8,15 @@ import json
 from pathlib import Path
 from typing import Any
 
-from timbre.ao import AO_SEND_TIMEOUT_SECONDS, PROJECT_GET_CMD, SESSION_LS_CMD, STATUS_CMD, AoClient, AoError, cmd_detail
+from timbre.ao import (
+    AO_SEND_TIMEOUT_SECONDS,
+    PROJECT_GET_CMD,
+    SESSION_LS_CMD,
+    AoClient,
+    AoError,
+    cmd_detail,
+    read_ready_status,
+)
 from timbre.guard import (
     ActionGuard,
     CommandRunner,
@@ -16,12 +24,7 @@ from timbre.guard import (
     validate_command,
 )
 from timbre.keys import client_message_id as fact_client_message_id
-from timbre.lector import (
-    DEFAULT_AO_TIMEOUT,
-    parse_session_item,
-    read_project,
-    resolve_ao_binary,
-)
+from timbre.lector import ao_client, parse_session_item, read_project
 from timbre.models import CliContractError, DaemonOffline, SessionSnapshot
 from timbre.store import atomic_write_json, atomic_write_text, default_state_dir
 from timbre.texts import rules_synced_notice
@@ -174,29 +177,22 @@ def _fetch_project_rules(
     *,
     runner: CommandRunner | None,
     ao_bin: str | None,
-    ao_timeout: float,
 ) -> tuple[AoClient, str, str] | DaemonOffline | CliContractError:
     """Read the project's live rules: the client used, coordinator rules, worker rules."""
-    resolved_ao = ao_bin if ao_bin is not None else resolve_ao_binary()
-    if not resolved_ao:
-        return DaemonOffline(reason="ao binary not found")
-    client = AoClient(runner, resolved_ao, ao_timeout)
+    client = ao_client(runner, ao_bin)
+    if isinstance(client, DaemonOffline):
+        return client
 
-    status_payload = client.read(STATUS_CMD, want_object=True)
-    if isinstance(status_payload, AoError):
-        return client.stop(status_payload)
-    daemon_state = status_payload.get("state")
-    if not isinstance(daemon_state, str) or not daemon_state:
-        return client.contract(STATUS_CMD, (), "missing or invalid required field 'state'")
-    if daemon_state != "ready":
-        return DaemonOffline(reason=f"daemon state is {daemon_state!r}")
+    status_payload = read_ready_status(client)
+    if isinstance(status_payload, (DaemonOffline, CliContractError)):
+        return status_payload
 
     project_obj = read_project(client, project_id, attribute=False)
     if not isinstance(project_obj, dict):
         return project_obj
 
-    def contract(detail: str) -> CliContractError:
-        return client.contract(PROJECT_GET_CMD, [project_id], detail)
+    def contract(detail: str) -> DaemonOffline | CliContractError:
+        return client.stop(client.shape_error(PROJECT_GET_CMD, [project_id], detail))
 
     config_obj = project_obj.get("config")
     if config_obj is None:
@@ -222,7 +218,6 @@ def check_project_rules(
     replace_all: bool = False,
     runner: CommandRunner | None = None,
     ao_bin: str | None = None,
-    ao_timeout: float = DEFAULT_AO_TIMEOUT,
 ) -> RulesCheckResult | DaemonOffline | CliContractError:
     """Compare an AO project's live rules against the versioned Timbre rules bundle."""
     bundle = load_rules_bundle(rules_dir)
@@ -230,7 +225,6 @@ def check_project_rules(
         project_id,
         runner=runner,
         ao_bin=ao_bin,
-        ao_timeout=ao_timeout,
     )
     if isinstance(fetched, (DaemonOffline, CliContractError)):
         return fetched
@@ -357,7 +351,6 @@ def sync_project_rules(
     state_dir: Path | None = None,
     runner: CommandRunner | None = None,
     ao_bin: str | None = None,
-    ao_timeout: float = DEFAULT_AO_TIMEOUT,
 ) -> RulesSyncResult | DaemonOffline | CliContractError:
     """Safely sync versioned Timbre rules into an AO project using field flags only.
 
@@ -369,7 +362,6 @@ def sync_project_rules(
         project_id,
         runner=runner,
         ao_bin=ao_bin,
-        ao_timeout=ao_timeout,
     )
     if isinstance(fetched, (DaemonOffline, CliContractError)):
         return fetched

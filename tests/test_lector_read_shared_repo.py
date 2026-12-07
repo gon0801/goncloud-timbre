@@ -18,6 +18,7 @@ from timbre.detector import detect
 from timbre.ledger import Baseline
 from timbre.lector import (
     MACOS_AO_FALLBACK,
+    ao_client,
     parse_github_repo,
     parse_utc_timestamp,
     read_foto,
@@ -146,7 +147,7 @@ class TestReadFoto(unittest.TestCase):
                 ),
             }
         )
-        outcome = read_foto(runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        outcome = read_foto(ao_client(runner, "/bin/ao"), gh_bin="/bin/gh")
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         gh_calls = [c for c in runner.calls if c[0] == "/bin/gh"]
@@ -244,7 +245,9 @@ class TestReadFoto(unittest.TestCase):
             }
         )
         outcome = read_foto(
-            runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: captured
+            ao_client(runner, "/bin/ao"),
+            gh_bin="/bin/gh",
+            now=lambda: captured,
         )
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
@@ -359,7 +362,9 @@ class TestReadFoto(unittest.TestCase):
             }
         )
         out_active = read_foto(
-            runner=runner_active, ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: captured
+            ao_client(runner_active, "/bin/ao"),
+            gh_bin="/bin/gh",
+            now=lambda: captured,
         )
         self.assertIsInstance(out_active, FotoOk)
         assert isinstance(out_active, FotoOk)
@@ -454,7 +459,9 @@ class TestReadFoto(unittest.TestCase):
             }
         )
         out_idle = read_foto(
-            runner=runner_idle, ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: captured
+            ao_client(runner_idle, "/bin/ao"),
+            gh_bin="/bin/gh",
+            now=lambda: captured,
         )
         self.assertIsInstance(out_idle, FotoOk)
         assert isinstance(out_idle, FotoOk)
@@ -562,7 +569,9 @@ class TestReadFoto(unittest.TestCase):
             }
         )
         outcome = read_foto(
-            runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: captured
+            ao_client(runner, "/bin/ao"),
+            gh_bin="/bin/gh",
+            now=lambda: captured,
         )
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
@@ -663,8 +672,7 @@ class TestReadFoto(unittest.TestCase):
         for label, captured in (("before_24h", t_monday), ("after_24h", t_tuesday_after_24h)):
             with self.subTest(when=label):
                 out = read_foto(
-                    runner=FakeRunner(responses),
-                    ao_bin="/bin/ao",
+                    ao_client(FakeRunner(responses), "/bin/ao"),
                     gh_bin="/bin/gh",
                     now=lambda t=captured: t,
                 )
@@ -783,7 +791,7 @@ class TestReadFoto(unittest.TestCase):
             }
         )
 
-        outcome = read_foto(machine="gon-pc", runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        outcome = read_foto(ao_client(runner, "/bin/ao"), machine="gon-pc", gh_bin="/bin/gh")
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         foto = outcome.foto
@@ -855,7 +863,7 @@ class TestReadFoto(unittest.TestCase):
                         ),
                     }
                 )
-                outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+                outcome = read_foto(ao_client(runner, "/bin/ao"))
                 self.assertIsInstance(outcome, FotoOk)
                 assert isinstance(outcome, FotoOk)
                 self.assertEqual(outcome.foto.sessions, ())

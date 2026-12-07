@@ -16,15 +16,16 @@ import sys
 from typing import Any
 
 from timbre.ao import (
+    AO_READ_TIMEOUT_SECONDS,
     PROJECT_GET_CMD,
     PROJECT_LS_CMD,
     REVIEW_LS_CMD,
     SESSION_LS_CMD,
-    STATUS_CMD,
     AoClient,
     AoError,
     AoFault,
     GhClient,
+    read_ready_status,
 )
 from timbre.guard import CommandRunner, is_valid_github_repo
 from timbre.models import (
@@ -45,7 +46,7 @@ from timbre.models import (
     format_utc_timestamp,
     parse_utc_timestamp,
 )
-from timbre.prs import PrOwnership, parse_gh_prs
+from timbre.prs import PrOwnership, PrSnapshot, parse_gh_prs
 from timbre.reports import _read_pending_reports
 from timbre.store import atomic_write_json
 from timbre.transcripts import _read_transcript
@@ -54,8 +55,9 @@ MACOS_AO_FALLBACK = "/Applications/Agent Orchestrator.app/Contents/Resources/dae
 WINDOWS_GH_FALLBACK = r"C:\Program Files\GitHub CLI\gh.exe"
 REPO_CACHE_VERSION = 1
 DEFAULT_CACHE_TTL_SECONDS = 900.0
-DEFAULT_AO_TIMEOUT = 10.0
 DEFAULT_GH_TIMEOUT = 15.0
+# What a read says when this machine has no `ao` at all: the tick stops, nothing is marked.
+AO_BINARY_MISSING_REASON = "ao binary not found"
 # Measured 2026-11-24: one message or activity expands to several entries, and a
 # 20-message window ended exactly on two injected prompts, hiding the worker's last
 # command 17 s earlier. 60 covered the whole 119 minute turn. The window is only one
@@ -114,6 +116,32 @@ def resolve_ao_binary(
                 )
             )
     return _first_binary("TIMBRE_AO_BIN", "ao", candidates, env=env, which=which, exists=exists)
+
+
+def resolve_ao(ao_bin: str | None) -> str | None:
+    """The binary the caller named, else the one this machine has, else None."""
+    return ao_bin if ao_bin is not None else resolve_ao_binary()
+
+
+def missing_ao_binary(ao_bin: str | None) -> DaemonOffline | None:
+    """The one answer for a machine without `ao`: the read stops and nothing is marked."""
+    return None if ao_bin else DaemonOffline(reason=AO_BINARY_MISSING_REASON)
+
+
+def ao_client(
+    runner: CommandRunner | None,
+    ao_bin: str | None,
+) -> AoClient | DaemonOffline:
+    """The one AO client of a read, or why it cannot start.
+
+    The missing binary is found here, at read time, never in `TickEnv.build`: a
+    rehearsal over a stored Foto runs with no `ao` installed, and a tick's early phase
+    still needs a client (plan §4, PR6).
+    """
+    resolved = resolve_ao(ao_bin)
+    if resolved is None:
+        return DaemonOffline(reason=AO_BINARY_MISSING_REASON)
+    return AoClient(runner, resolved, AO_READ_TIMEOUT_SECONDS)
 
 
 def resolve_gh_binary(
@@ -432,26 +460,22 @@ class _FotoReader:
     step goes on, except for OFFLINE, which stops the read.
     """
 
+    client: AoClient
     machine: str | None
-    runner: CommandRunner | None
-    ao_bin: str | None
     gh_bin: str | None
     repo_cache_path: Path | str | None
     cache_ttl_seconds: float
-    ao_timeout: float
     gh_timeout: float
     now: Callable[[], datetime] | None
 
     def __post_init__(self) -> None:
-        resolved_ao = self.ao_bin if self.ao_bin is not None else resolve_ao_binary()
-        if not resolved_ao:
-            raise _ReadStop(DaemonOffline(reason="ao binary not found"))
         self.captured_at = (
             self.now() if self.now is not None else datetime.now(timezone.utc)
         ).astimezone(timezone.utc)
         self.machine_name = self.machine if self.machine is not None else socket.gethostname()
-        self.client = AoClient(self.runner, resolved_ao, self.ao_timeout)
         self.gaps: list[ReadGap] = []
+        # The projects a gap froze: their sessions and reviews are not read again.
+        self.unread: set[str] = set()
         self.cache_path: Path | None = None
         self.cache_entries: dict[str, tuple[str | None, datetime]] = {}
         self.cache_dirty = False
@@ -486,17 +510,10 @@ class _FotoReader:
         )
 
     def _daemon_status(self) -> dict[str, Any]:
-        payload = self.client.read(STATUS_CMD, want_object=True)
-        if isinstance(payload, AoError):
-            raise _ReadStop(self.client.stop(payload))
-        state = payload.get("state")
-        if not isinstance(state, str) or not state:
-            raise _ReadStop(
-                self.client.contract(STATUS_CMD, (), "missing or invalid required field 'state'")
-            )
-        if state != "ready":
-            raise _ReadStop(DaemonOffline(reason=f"daemon state is {state!r}"))
-        return payload
+        status = read_ready_status(self.client)
+        if isinstance(status, (DaemonOffline, CliContractError)):
+            raise _ReadStop(status)
+        return status
 
     def _projects(self) -> list[ProjectInfo]:
         payload = self.client.read(PROJECT_LS_CMD, want_object=True)
@@ -598,7 +615,7 @@ class _FotoReader:
         # A session whose read fails stays in the Foto, with its gap.
         enriched: list[SessionSnapshot] = []
         for session in sessions:
-            if session.is_terminated or session.project_id in _gap_projects(self.gaps):
+            if session.is_terminated or session.project_id in self.unread:
                 enriched.append(session)
                 continue
             transcript_read = _read_transcript(self.client, session)
@@ -614,7 +631,7 @@ class _FotoReader:
         for session in sessions:
             if session.role != "worker" or session.is_terminated:
                 continue
-            if session.project_id in _gap_projects(self.gaps):
+            if session.project_id in self.unread:
                 continue
             payload = self.client.read(REVIEW_LS_CMD, [session.id], item_scoped=True)
             if not isinstance(payload, AoError):
@@ -646,7 +663,7 @@ class _FotoReader:
             failed_gh_repos.update(repo_groups)
             return open_prs, gh_errors, failed_gh_repos
 
-        client = GhClient(self.runner, resolved_gh, self.gh_timeout)
+        client = GhClient(self.client.runner, resolved_gh, self.gh_timeout)
         for repo_key, (repo, project_ids) in repo_groups.items():
             payload, error = client.open_prs(repo)
             if error is not None:
@@ -691,6 +708,8 @@ class _FotoReader:
                 session_id=session_id,
             )
         )
+        if scope is GapScope.PROJECT:
+            self.unread.update(project_ids)
 
     def _leave_gap(
         self,
@@ -716,38 +735,36 @@ class _FotoReader:
         args: Sequence[str],
         detail: str,
     ) -> _ReadStop:
-        return _ReadStop(self.client.contract(template, args, detail))
+        return _ReadStop(self.client.stop(self.client.shape_error(template, args, detail)))
 
 
 def read_foto(
+    client: AoClient,
     *,
     machine: str | None = None,
-    runner: CommandRunner | None = None,
-    ao_bin: str | None = None,
     gh_bin: str | None = None,
     repo_cache_path: Path | str | None = None,
     cache_ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS,
-    ao_timeout: float = DEFAULT_AO_TIMEOUT,
     gh_timeout: float = DEFAULT_GH_TIMEOUT,
     now: Callable[[], datetime] | None = None,
 ) -> ReadOutcome:
     """Take a read-only Foto snapshot from Agent Orchestrator and GitHub.
 
-    A global read (`ao status`, `ao project ls`, the `ao session ls` envelope) that
-    fails stops the tick. A per-project read (`ao project get`, `ao session get`,
-    `ao review ls`, one `session ls` item) that fails leaves a `PROJECT` gap on
-    that project instead, and the read goes on with the others; only OFFLINE, or the
-    `TRANSIENT_ITEM_LIMIT`-th transient item read, stops it (plan §3.4).
+    The client is the tick's own, built by `ao_client`, so one read costs one
+    `AoClient` and its TRANSIENT budget. A global read (`ao status`, `ao project ls`,
+    the `ao session ls` envelope) that fails stops the tick. A per-project read
+    (`ao project get`, `ao session get`, `ao review ls`, one `session ls` item) that
+    fails leaves a `PROJECT` gap on that project instead, and the read goes on with
+    the others; only OFFLINE, or the `TRANSIENT_ITEM_LIMIT`-th transient item read,
+    stops it (plan §3.4).
     """
     try:
         return _FotoReader(
+            client=client,
             machine=machine,
-            runner=runner,
-            ao_bin=ao_bin,
             gh_bin=gh_bin,
             repo_cache_path=repo_cache_path,
             cache_ttl_seconds=cache_ttl_seconds,
-            ao_timeout=ao_timeout,
             gh_timeout=gh_timeout,
             now=now,
         ).read()
@@ -772,7 +789,3 @@ def _repo_groups(projects: list[ProjectInfo]) -> dict[str, tuple[str, list[str]]
         else:
             groups[repo_key][1].append(project.id)
     return groups
-
-
-def _gap_projects(gaps: list[ReadGap]) -> frozenset[str]:
-    return frozenset(pid for gap in gaps if gap.scope is GapScope.PROJECT for pid in gap.project_ids)

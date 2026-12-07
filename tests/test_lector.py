@@ -18,6 +18,7 @@ from timbre.detector import detect
 from timbre.ledger import Baseline
 from timbre.lector import (
     MACOS_AO_FALLBACK,
+    ao_client,
     parse_github_repo,
     parse_utc_timestamp,
     read_foto,
@@ -298,7 +299,7 @@ class TestCliExitCodes(unittest.TestCase):
                 ),
             }
         )
-        outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+        outcome = read_foto(ao_client(runner, "/bin/ao"))
         self.assertIsInstance(outcome, DaemonOffline)
 
 
@@ -461,8 +462,7 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
 
         now = datetime(2026, 11, 29, 10, 4, 0, tzinfo=timezone.utc)
         outcome = read_foto(
-            runner=FakeRunner(self._responses(review_status="completed", verdict="approved")),
-            ao_bin="/bin/ao",
+            ao_client(FakeRunner(self._responses(review_status="completed", verdict="approved")), "/bin/ao"),
             gh_bin="/bin/gh",
             now=lambda: now,
         )
@@ -480,15 +480,15 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
         from datetime import datetime, timezone
 
         now = datetime(2026, 11, 29, 10, 4, 0, tzinfo=timezone.utc)
+        runner = FakeRunner(
+            self._responses(
+                review_status="timed_out_v2",
+                activity="thinking_v2",
+                turn_state="paused_v2",
+            )
+        )
         outcome = read_foto(
-            runner=FakeRunner(
-                self._responses(
-                    review_status="timed_out_v2",
-                    activity="thinking_v2",
-                    turn_state="paused_v2",
-                )
-            ),
-            ao_bin="/bin/ao",
+            ao_client(runner, "/bin/ao"),
             gh_bin="/bin/gh",
             now=lambda: now,
         )
@@ -505,8 +505,7 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
         for bad in ("", None, 123):
             with self.subTest(bad=bad):
                 outcome = read_foto(
-                    runner=FakeRunner(self._responses(review_status=bad)),
-                    ao_bin="/bin/ao",
+                    ao_client(FakeRunner(self._responses(review_status=bad)), "/bin/ao"),
                     gh_bin="/bin/gh",
                 )
                 self.assertIsInstance(outcome, FotoOk)
@@ -575,7 +574,9 @@ class TestTheGhPrListLimit(unittest.TestCase):
         responses[self._GH_ARGS] = _ok([self._pr(n) for n in range(1, pr_count + 1)])
         now = datetime(2026, 11, 29, 10, 4, 0, tzinfo=timezone.utc)
         outcome = read_foto(
-            runner=FakeRunner(responses), ao_bin="/bin/ao", gh_bin="/bin/gh", now=lambda: now
+            ao_client(FakeRunner(responses), "/bin/ao"),
+            gh_bin="/bin/gh",
+            now=lambda: now,
         )
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
