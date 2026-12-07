@@ -186,11 +186,6 @@ def format_notice_message(notice: Notice) -> str:
     return raw[: MAX_NOTICE_LEN - 3] + "..."
 
 
-def format_timbre_message(hecho: Hecho) -> str:
-    """Format a single fact as a coordinator nudge."""
-    return format_notice_message(Notice(facts=(hecho,)))
-
-
 def _coalesce_hechos(hechos: Sequence[Hecho]) -> tuple[Notice, ...]:
     """Send one notice per quiet occasion: a worker's F1 and its PRs' F2_ci_done share it."""
     grouped: dict[tuple[str, str, str | None, str], list[Hecho]] = {}

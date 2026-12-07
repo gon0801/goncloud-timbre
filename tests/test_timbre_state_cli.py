@@ -27,7 +27,7 @@ from timbre.autostart import (
     uninstall_autostart,
 )
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_OK, main
-from timbre.decide import fact_client_message_id, format_timbre_message
+from timbre.decide import fact_client_message_id
 from timbre.guard import (
     ActionGuard,
     CmdResult,
@@ -116,7 +116,13 @@ class TestStateAndCli(unittest.TestCase):
             self.assertNotIn("old", ledger.marks)
             self.assertIn("fresh", ledger.marks)
             self.assertIn("undated", ledger.marks)
-            self.assertIsNone(ledger.covered_spell("sess-old"))
+            self.assertFalse(
+                any(
+                    "sess-old" in fact
+                    for key, mark in ledger.marks.items()
+                    for fact in (key, *mark.spoken_for)
+                )
+            )
 
         mac_dir = default_state_dir(platform="darwin", home=Path("/Users/demo"))
         self.assertEqual(mac_dir, Path("/Users/demo/.local/state/timbre"))

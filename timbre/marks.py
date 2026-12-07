@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from timbre import keys
 from timbre.baseline import F1Anchor, _int_or_zero, _parse_optional
 from timbre.models import format_utc_timestamp
 
@@ -175,18 +174,6 @@ class Marks:
     def covered(self, key: str, fallback: tuple[str, ...]) -> tuple[str, ...]:
         mark = self._marks.get(key)
         return mark.covered if mark is not None and mark.covered else fallback
-
-    def covered_spell(self, key: str) -> dict[str, str]:
-        mark = self._marks.get(key)
-        if mark is None:
-            return {}
-        spell: dict[str, str] = {}
-        for fact_key in mark.spoken_for:
-            parsed = keys.parse_f1(fact_key)
-            if parsed is not None:
-                _, session_id, idle_at = parsed
-                spell[session_id] = idle_at
-        return spell
 
     def sticky(self, key: str) -> bool:
         mark = self._marks.get(key)

@@ -424,11 +424,16 @@ class _Delivery:
     ) -> None:
         """Record a delivered notice: its marks, its anchors, the streak and the check."""
         pid = notice.project_id
+        sessions = {
+            hecho.fact_key: hecho.session_id
+            for hecho in notice.facts
+            if hecho.session_id is not None
+        }
         for group in (covered, keys):
             if not group:
                 continue
             self.ledger.marks.confirm(group, cid=cid, orch_id=orch_id, at=self.at)
-            self.ledger.absorb_anchors(group, at=self.at)
+            self.ledger.absorb_anchors(group, sessions, at=self.at)
         counts = notice.counts_toward_streak and pid not in self.streak_incremented
         self.ledger.attention.note_sent(
             pid,

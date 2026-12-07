@@ -101,14 +101,6 @@ class UnsilenceResult:
     status: Literal["removed", "not_found", "busy"]
 
 
-@dataclass(frozen=True, slots=True)
-class SilenceResult:
-    """What `silence add` did: the silence is on disk, or the tick holds the lock."""
-
-    status: Literal["added", "busy"]
-    entry: dict[str, str] = field(default_factory=dict)
-
-
 # -- the two modes --------------------------------------------------------------------
 
 
