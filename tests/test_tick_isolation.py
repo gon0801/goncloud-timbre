@@ -16,6 +16,7 @@ import tempfile
 import unittest
 
 from timbre import CmdResult, NotifyResult, TickConfig, read_foto, run_tick
+from timbre.lector import ao_client
 from timbre.models import DaemonOffline, FotoOk
 from timbre.store import SilenceStore
 
@@ -137,7 +138,7 @@ class TestTickIsolation(unittest.TestCase):
     def test_unknown_role_is_ignored_and_both_projects_are_read(self) -> None:
         # Case B: a `reviewer` in beta used to stop the read of every project.
         world = World(base_sessions("alpha", "beta") + [sess("beta-r", "beta", "reviewer")])
-        outcome = read_foto(runner=world, ao_bin="ao", gh_bin="gh", now=lambda: NOW)
+        outcome = read_foto(ao_client(world, "ao"), gh_bin="gh", now=lambda: NOW)
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         self.assertEqual([s.id for s in outcome.foto.sessions],
@@ -155,8 +156,11 @@ class TestTickIsolation(unittest.TestCase):
         # Case C: an item without `activity` reads as "unknown" (AGENTS invariant).
         no_activity = sess("beta-2", "beta", "worker")
         del no_activity["activity"]
-        outcome = read_foto(runner=World(base_sessions("alpha", "beta") + [no_activity]),
-                            ao_bin="ao", gh_bin="gh", now=lambda: NOW)
+        outcome = read_foto(
+            ao_client(World(base_sessions("alpha", "beta") + [no_activity]), "ao"),
+            gh_bin="gh",
+            now=lambda: NOW,
+        )
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         beta_2 = next(s for s in outcome.foto.sessions if s.id == "beta-2")
@@ -266,7 +270,7 @@ class TestTickIsolation(unittest.TestCase):
             world.fail("review", "ls", "alpha-1", rc=124, stderr=timeout)
             report = tick(Path(td), world, Telegram(), NOW + timedelta(minutes=1))
             self.assertEqual(report.status, "daemon_offline")
-        outcome = read_foto(runner=world, ao_bin="ao", gh_bin="gh", now=lambda: NOW)
+        outcome = read_foto(ao_client(world, "ao"), gh_bin="gh", now=lambda: NOW)
         self.assertEqual(outcome, DaemonOffline(reason=f"{timeout} (3 transient item reads this tick)"))
 
     def test_a_project_blind_for_10_minutes_sounds_once_per_episode(self) -> None:

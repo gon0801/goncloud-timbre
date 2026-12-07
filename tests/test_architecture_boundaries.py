@@ -664,18 +664,8 @@ class TestStateWritesHaveOneHome(unittest.TestCase):
 PR_POLICY_MODULES = frozenset({"models.py", "lector.py"})
 
 
-def _is_gap_scope_prs(node: ast.AST) -> bool:
-    """`GapScope.PRS`, the literal that marks a project's PRs as unknown."""
-    return (
-        isinstance(node, ast.Attribute)
-        and node.attr == "PRS"
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "GapScope"
-    )
-
-
 def pr_unreadable_offenders(root: Path = PACKAGE) -> list[str]:
-    """Reads of `failed_gh_repos` or `GapScope.PRS` outside the one policy.
+    """Reads of `failed_gh_repos` outside the one policy.
 
     `Foto.pr_unreadable_projects()` builds the set; `lector.py` is the only place
     that fills the field. Everyone else asks the Foto (plan §2 PR4).
@@ -688,8 +678,6 @@ def pr_unreadable_offenders(root: Path = PACKAGE) -> list[str]:
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and node.attr == "failed_gh_repos":
                 found.append(f"timbre/{path.name}:{node.lineno}:failed_gh_repos")
-            elif _is_gap_scope_prs(node):
-                found.append(f"timbre/{path.name}:{node.lineno}:GapScope.PRS")
     return sorted(
         found, key=lambda item: (item.rsplit(":", 2)[0], int(item.rsplit(":", 2)[1]))
     )
@@ -717,27 +705,22 @@ class TestPrUnreadabilityHasOneSource(unittest.TestCase):
                 encoding="utf-8",
             )
             (pkg / "lector.py").write_text(
-                "failed_gh_repos = set()\n"
-                "gap = GapScope.PRS\n",
+                "failed_gh_repos = set()\n",
                 encoding="utf-8",
             )
             (pkg / "decide.py").write_text(
-                "a = foto.failed_gh_repos\n"
-                "b = gap.scope is GapScope.PRS\n",
+                "a = foto.failed_gh_repos\n",
                 encoding="utf-8",
             )
             (pkg / "detector.py").write_text(
-                "c = foto.failed_gh_repos\n"
-                "d = gap.scope is GapScope.PRS\n",
+                "c = foto.failed_gh_repos\n",
                 encoding="utf-8",
             )
             self.assertEqual(
                 pr_unreadable_offenders(pkg),
                 [
                     "timbre/decide.py:1:failed_gh_repos",
-                    "timbre/decide.py:2:GapScope.PRS",
                     "timbre/detector.py:1:failed_gh_repos",
-                    "timbre/detector.py:2:GapScope.PRS",
                 ],
             )
 
@@ -799,7 +782,6 @@ TRANSCRIPT_WINDOW_CONSUMERS = (
     "_parse_closure",
     "_turn_reply",
     "_window_covers_turn",
-    "_parse_turns",
 )
 TRANSCRIPT_COPY_FIELDS = frozenset({
     "last_turn", "open_turn", "progress", "failed_turns", "completed_turns",

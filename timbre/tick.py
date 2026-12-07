@@ -36,7 +36,7 @@ from timbre.decide import (
 from timbre.delivery import deliver_remigrated, execute
 from timbre.guard import ActionGuard, CommandRunner, Notifier, make_ssh_telegram_notifier
 from timbre.outlets import DryOutlet, NotifyOutcome, Outlet, RealOutlet
-from timbre.lector import read_foto, resolve_ao_binary
+from timbre.lector import missing_ao_binary, read_foto, resolve_ao_binary
 from timbre.ledger import AlertPhase, Ledger, QueuedAlert, RetryContext
 from timbre.models import (
     CliContractError,
@@ -308,6 +308,7 @@ class TickEnv:
     state_dir: Path
     machine: str
     runner: CommandRunner | None
+    # The `ao` this tick found, resolved at build; `None` when the machine has none.
     ao_bin: str | None
     gh_bin: str | None
     config: TickConfig
@@ -341,9 +342,11 @@ class TickEnv:
         now_dt = (now() if now is not None else datetime.now(timezone.utc)).astimezone(
             timezone.utc
         )
+        resolved_ao = resolve_ao_binary() if ao_bin is None else ao_bin
         client = AoClient(
             runner,
-            ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao"),
+            # `early()` and the outlet need a name even with no binary; the read names it.
+            resolved_ao or "ao",
             AO_READ_TIMEOUT_SECONDS,
         )
         telegram = notifier if notifier is not None else make_ssh_telegram_notifier()
@@ -362,7 +365,7 @@ class TickEnv:
             state_dir=state_dir,
             machine=resolved,
             runner=runner,
-            ao_bin=ao_bin,
+            ao_bin=resolved_ao,
             gh_bin=gh_bin,
             config=config,
             now=now,
@@ -421,11 +424,17 @@ class TickEnv:
             deliver_remigrated(alert, outlet, self.tel, self.now_dt)
 
     def read(self) -> ReadOutcome:
-        """Read the current Foto; a rehearsal never writes the repo cache."""
+        """Read the current Foto with the tick's own client; a rehearsal writes no cache.
+
+        A machine with no `ao` is answered here, not in `build`, so a stored Foto
+        still previews (plan PR6).
+        """
+        stop = missing_ao_binary(self.ao_bin)
+        if stop is not None:
+            return stop
         return read_foto(
+            self.ao,
             machine=self.machine,
-            runner=self.runner,
-            ao_bin=self.ao_bin,
             gh_bin=self.gh_bin,
             repo_cache_path=self.mode.repo_cache_path,
             now=self.now,

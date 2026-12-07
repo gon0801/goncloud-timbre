@@ -10,7 +10,7 @@ import unittest
 from typing import Any
 
 from timbre.guard import CmdResult
-from timbre.lector import read_foto
+from timbre.lector import ao_client, read_foto
 from timbre.models import FotoOk, parse_utc_timestamp
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -149,7 +149,7 @@ class TestClosureReading(unittest.TestCase):
         responses: dict[tuple[str, ...], CmdResult],
     ) -> tuple[Any, FakeRunner]:
         runner = FakeRunner(responses)
-        outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+        outcome = read_foto(ao_client(runner, "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         orch = next(s for s in outcome.foto.sessions if s.id == ORCH)
@@ -314,7 +314,7 @@ class TestClosureReading(unittest.TestCase):
             orch_payload=_transcript_payload([]),
             worker_payload=worker_payload,
         )
-        outcome = read_foto(runner=FakeRunner(responses), ao_bin="/bin/ao")
+        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         worker = next(s for s in outcome.foto.sessions if s.id == WORKER)

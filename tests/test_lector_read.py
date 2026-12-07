@@ -18,6 +18,7 @@ from timbre.detector import detect
 from timbre.ledger import Baseline
 from timbre.lector import (
     MACOS_AO_FALLBACK,
+    ao_client,
     parse_github_repo,
     parse_utc_timestamp,
     read_foto,
@@ -208,9 +209,8 @@ class TestReadFoto(unittest.TestCase):
 
         fixed_now = datetime(2026, 11, 22, 22, 0, 0, tzinfo=timezone.utc)
         outcome = read_foto(
+            ao_client(runner, "/bin/ao"),
             machine="macbook-pro",
-            runner=runner,
-            ao_bin="/bin/ao",
             gh_bin="/bin/gh",
             now=lambda: fixed_now,
         )
@@ -276,7 +276,7 @@ class TestReadFoto(unittest.TestCase):
                 ),
             }
         )
-        outcome = read_foto(machine="gon-pc", runner=runner, ao_bin="ao.exe", gh_bin="gh.exe")
+        outcome = read_foto(ao_client(runner, "ao.exe"), machine="gon-pc", gh_bin="gh.exe")
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         self.assertEqual(
@@ -292,7 +292,7 @@ class TestReadFoto(unittest.TestCase):
                 )
             }
         )
-        out1 = read_foto(runner=runner_nonzero, ao_bin="/bin/ao")
+        out1 = read_foto(ao_client(runner_nonzero, "/bin/ao"))
         self.assertIsInstance(out1, DaemonOffline)
         assert isinstance(out1, DaemonOffline)
         self.assertIn("daemon is not running", out1.reason)
@@ -302,7 +302,7 @@ class TestReadFoto(unittest.TestCase):
                 ("/bin/ao", "status", "--json"): _ok({"state": "starting"}),
             }
         )
-        out2 = read_foto(runner=runner_starting, ao_bin="/bin/ao")
+        out2 = read_foto(ao_client(runner_starting, "/bin/ao"))
         self.assertIsInstance(out2, DaemonOffline)
         assert isinstance(out2, DaemonOffline)
         self.assertIn("starting", out2.reason)
@@ -334,7 +334,7 @@ class TestReadFoto(unittest.TestCase):
                     ),
                 }
             )
-            outcome = read_foto(runner=runner, ao_bin="/bin/ao")
+            outcome = read_foto(ao_client(runner, "/bin/ao"))
             self.assertIsInstance(outcome, FotoOk)
             assert isinstance(outcome, FotoOk)
             self.assertEqual(outcome.foto.ao_version, "0.15.3")
@@ -403,7 +403,7 @@ class TestReadFoto(unittest.TestCase):
                 ): CmdResult(returncode=124, stdout="", stderr="command timed out after 15s"),
             }
         )
-        outcome = read_foto(runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        outcome = read_foto(ao_client(runner, "/bin/ao"), gh_bin="/bin/gh")
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         self.assertEqual(len(outcome.foto.sessions), 1)
@@ -452,7 +452,7 @@ class TestReadFoto(unittest.TestCase):
                 ),
             }
         )
-        outcome = read_foto(runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        outcome = read_foto(ao_client(runner, "/bin/ao"), gh_bin="/bin/gh")
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         self.assertFalse(any(c[0] == "/bin/gh" for c in runner.calls))
@@ -499,8 +499,7 @@ class TestReadFoto(unittest.TestCase):
             # Run 1: populates cache
             r1 = FakeRunner(base_responses)
             out1 = read_foto(
-                runner=r1,
-                ao_bin="/bin/ao",
+                ao_client(r1, "/bin/ao"),
                 gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 cache_ttl_seconds=900,
@@ -518,8 +517,7 @@ class TestReadFoto(unittest.TestCase):
             del r2_responses[("/bin/ao", "project", "get", "p-cached", "--json")]
             r2 = FakeRunner(r2_responses)
             out2 = read_foto(
-                runner=r2,
-                ao_bin="/bin/ao",
+                ao_client(r2, "/bin/ao"),
                 gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 cache_ttl_seconds=900,
@@ -564,8 +562,7 @@ class TestReadFoto(unittest.TestCase):
             ] = _ok([])
             r3 = FakeRunner(r3_responses)
             out3 = read_foto(
-                runner=r3,
-                ao_bin="/bin/ao",
+                ao_client(r3, "/bin/ao"),
                 gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 cache_ttl_seconds=900,
@@ -582,8 +579,7 @@ class TestReadFoto(unittest.TestCase):
             # Run 4 (expired TTL): refreshes p-cached
             r4 = FakeRunner(base_responses)
             out4 = read_foto(
-                runner=r4,
-                ao_bin="/bin/ao",
+                ao_client(r4, "/bin/ao"),
                 gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 cache_ttl_seconds=900,
@@ -640,8 +636,7 @@ class TestReadFoto(unittest.TestCase):
             )
 
             outcome = read_foto(
-                runner=runner,
-                ao_bin="/bin/ao",
+                ao_client(runner, "/bin/ao"),
                 gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 cache_ttl_seconds=900,
@@ -725,7 +720,7 @@ class TestReadFoto(unittest.TestCase):
                 ),
             }
         )
-        outcome = read_foto(runner=runner, ao_bin="/bin/ao", gh_bin="/bin/gh")
+        outcome = read_foto(ao_client(runner, "/bin/ao"), gh_bin="/bin/gh")
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         self.assertEqual(len(outcome.foto.open_prs), 1)
@@ -743,7 +738,7 @@ class TestReadFoto(unittest.TestCase):
                 ),
             }
         )
-        out_drift = read_foto(runner=drift_runner, ao_bin="/bin/ao")
+        out_drift = read_foto(ao_client(drift_runner, "/bin/ao"))
         self.assertIsInstance(out_drift, CliContractError)
         assert isinstance(out_drift, CliContractError)
         self.assertEqual(out_drift.ao_version, "0.16.0")
@@ -758,7 +753,7 @@ class TestReadFoto(unittest.TestCase):
                     )
                 }
             )
-            out_off = read_foto(runner=offline_runner, ao_bin="/bin/ao")
+            out_off = read_foto(ao_client(offline_runner, "/bin/ao"))
             self.assertIsInstance(out_off, DaemonOffline)
 
         timeout_runner = FakeRunner(
@@ -770,7 +765,7 @@ class TestReadFoto(unittest.TestCase):
                 )
             }
         )
-        out_timeout = read_foto(runner=timeout_runner, ao_bin="/bin/ao")
+        out_timeout = read_foto(ao_client(timeout_runner, "/bin/ao"))
         self.assertIsInstance(out_timeout, DaemonOffline)
 
     def test_leading_dash_project_or_session_id_and_bad_repo_cache(self) -> None:
@@ -784,7 +779,7 @@ class TestReadFoto(unittest.TestCase):
                 ),
             }
         )
-        out_proj = read_foto(runner=bad_proj_runner, ao_bin="/bin/ao")
+        out_proj = read_foto(ao_client(bad_proj_runner, "/bin/ao"))
         self.assertIsInstance(out_proj, CliContractError)
 
         # 2. Malformed worker session ID starting with '-' -> a PROJECT gap on its project,
@@ -813,7 +808,7 @@ class TestReadFoto(unittest.TestCase):
                 ),
             }
         )
-        out_sess = read_foto(runner=bad_sess_runner, ao_bin="/bin/ao")
+        out_sess = read_foto(ao_client(bad_sess_runner, "/bin/ao"))
         self.assertIsInstance(out_sess, FotoOk)
         assert isinstance(out_sess, FotoOk)
         self.assertEqual(out_sess.foto.sessions, ())
@@ -876,8 +871,7 @@ class TestReadFoto(unittest.TestCase):
                 }
             )
             out_cache = read_foto(
-                runner=cache_runner,
-                ao_bin="/bin/ao",
+                ao_client(cache_runner, "/bin/ao"),
                 gh_bin="/bin/gh",
                 repo_cache_path=cache_path,
                 now=lambda: t0,

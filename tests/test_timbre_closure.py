@@ -19,7 +19,7 @@ from typing import Any
 
 from timbre.cli import main
 from timbre.guard import CmdResult
-from timbre.lector import read_foto
+from timbre.lector import ao_client, read_foto
 from timbre.models import Foto, format_utc_timestamp, parse_utc_timestamp
 from timbre.store import SilenceStore
 from timbre.tick import TickConfig, run_tick
@@ -522,7 +522,10 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
                 state_dir, world, now, config=TickConfig(dry_run=True)
             )
             outcome = read_foto(
-                machine="mac.lan", runner=world, ao_bin="ao", gh_bin="gh", now=lambda: now
+                ao_client(world, "ao"),
+                machine="mac.lan",
+                gh_bin="gh",
+                now=lambda: now,
             )
             foto = outcome.foto  # type: ignore[attr-defined]
             self.assertIsInstance(foto, Foto)

@@ -19,7 +19,7 @@ from unittest import mock
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, main
 from timbre.ao import AoClient
 from timbre.ledger import Ledger, Mark
-from timbre.lector import read_foto
+from timbre.lector import ao_client, read_foto
 from timbre.quota import ProviderStopKind, QuotaBook, QuotaWait
 from timbre.store import atomic_write_json
 from timbre.tick import TickEnv
@@ -299,7 +299,10 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
     def test_a_stored_foto_never_reads_ao(self) -> None:
         foto_path = self.state_dir / "foto.json"
         read = read_foto(
-            machine="gon-pc", runner=self.world, ao_bin="ao", gh_bin="gh", now=lambda: _utc(10, 50)
+            ao_client(self.world, "ao"),
+            machine="gon-pc",
+            gh_bin="gh",
+            now=lambda: _utc(10, 50),
         )
         foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
         self.world.calls.clear()
@@ -315,10 +318,51 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.world.calls, [], "the preview of a stored Foto reads no AO")
 
+    def test_a_stored_foto_still_previews_with_no_ao_installed(self) -> None:
+        # The missing binary is answered at read time, so `build` can still build the
+        # client the early phase needs and a stored Foto previews with no `ao` (PR6).
+        foto_path = self.state_dir / "foto.json"
+        read = read_foto(
+            ao_client(self.world, "ao"),
+            machine="gon-pc",
+            gh_bin="gh",
+            now=lambda: _utc(10, 50),
+        )
+        foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
+        self.world.calls.clear()
+        buf = io.StringIO()
+        with mock.patch("timbre.tick.resolve_ao_binary", return_value=None):
+            code = main(
+                ["detect", "--foto", str(foto_path), "--state-dir", str(self.state_dir), "--json"],
+                runner=self.world,
+                notifier=self.world.notifier,
+                stdout=buf,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(buf.getvalue())["status"], "ok")
+        self.assertEqual(self.world.calls, [], "no AO read happens with no `ao` installed")
+
+    def test_a_tick_with_no_ao_reports_the_daemon_offline(self) -> None:
+        self.world.calls.clear()
+        buf = io.StringIO()
+        with mock.patch("timbre.tick.resolve_ao_binary", return_value=None):
+            code = main(
+                ["tick", "--state-dir", str(self.state_dir), "--json"],
+                runner=self.world,
+                notifier=self.world.notifier,
+                stdout=buf,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(buf.getvalue())["status"], "daemon_offline")
+        self.assertEqual(self.world.calls, [], "the tick reads no AO with no `ao` installed")
+
     def test_detect_with_the_old_foto_flags_still_runs(self) -> None:
         foto_path = self.state_dir / "foto.json"
         read = read_foto(
-            machine="gon-pc", runner=self.world, ao_bin="ao", gh_bin="gh", now=lambda: _utc(10, 50)
+            ao_client(self.world, "ao"),
+            machine="gon-pc",
+            gh_bin="gh",
+            now=lambda: _utc(10, 50),
         )
         foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
         buf = io.StringIO()
@@ -686,7 +730,10 @@ class TestBothCommandsRunTheSameTick(_CliCase):
         )
         foto_path = self.state_dir / "foto.json"
         read = read_foto(
-            machine="gon-pc", runner=self.world, ao_bin="ao", gh_bin="gh", now=lambda: _utc(10, 50)
+            ao_client(self.world, "ao"),
+            machine="gon-pc",
+            gh_bin="gh",
+            now=lambda: _utc(10, 50),
         )
         foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
         self.world.calls.clear()

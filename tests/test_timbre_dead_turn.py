@@ -17,7 +17,7 @@ import unittest
 from typing import Any
 
 from timbre.cli import main
-from timbre.lector import read_foto
+from timbre.lector import ao_client, read_foto
 from timbre.models import Foto, format_utc_timestamp, parse_utc_timestamp
 from timbre.tick import TickConfig, run_tick
 
@@ -363,8 +363,7 @@ class TestTheDeadWorkerOf20261205(unittest.TestCase):
             state_dir = Path(td) / "state"
             world = self._world()
             outcome = read_foto(
-                runner=world,
-                ao_bin="ao",
+                ao_client(world, "ao"),
                 now=lambda: _ts("2026-12-05T11:19:27Z"),
             )
             foto = outcome.foto  # type: ignore[attr-defined]

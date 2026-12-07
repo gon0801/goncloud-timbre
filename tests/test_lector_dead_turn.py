@@ -14,7 +14,7 @@ import sys
 import unittest
 
 from timbre.guard import CmdResult
-from timbre.lector import read_foto
+from timbre.lector import ao_client, read_foto
 from timbre.models import FotoOk, format_utc_timestamp
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -87,7 +87,7 @@ class TestTheDeadTurnReading(unittest.TestCase):
 
     def _read(self, payload: dict[str, object], *, wide: dict[str, object] | None = None):
         outcome = read_foto(
-            runner=FakeRunner(self._responses(payload, wide=wide)), ao_bin="/bin/ao"
+            ao_client(FakeRunner(self._responses(payload, wide=wide)), "/bin/ao"),
         )
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)

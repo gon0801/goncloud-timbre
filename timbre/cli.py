@@ -20,7 +20,7 @@ from timbre.autostart import (
 from timbre.detector import detect
 from timbre.tick import TickConfig, TickEnv, TickReport, run_tick, unsilence_project
 from timbre.guard import CommandRunner, Notifier, format_cmdline, make_ssh_telegram_notifier
-from timbre.lector import read_foto
+from timbre.lector import ao_client, read_foto
 from timbre.models import (
     CliContractError,
     DaemonOffline,
@@ -608,10 +608,12 @@ def _handle_read(
     gh_bin: str | None,
     out: TextIO,
 ) -> int:
+    client = ao_client(runner, ao_bin)
+    if isinstance(client, DaemonOffline):
+        return _emit_read_error(client, out)
     outcome = read_foto(
+        client,
         machine=args.machine,
-        runner=runner,
-        ao_bin=ao_bin,
         gh_bin=gh_bin,
         repo_cache_path=args.cache_path,
     )
@@ -648,10 +650,12 @@ def _handle_detect(
             _write_json(out, {"status": "input_error", "path": args.foto, "detail": str(exc)})
             return 1
     else:
+        client = ao_client(runner, ao_bin)
+        if isinstance(client, DaemonOffline):
+            return _emit_read_error(client, out)
         outcome = read_foto(
+            client,
             machine=args.machine,
-            runner=runner,
-            ao_bin=ao_bin,
             gh_bin=gh_bin,
             repo_cache_path=args.cache_path,
         )

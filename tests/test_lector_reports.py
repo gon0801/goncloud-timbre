@@ -18,6 +18,7 @@ from timbre.detector import detect
 from timbre.ledger import Baseline
 from timbre.lector import (
     MACOS_AO_FALLBACK,
+    ao_client,
     parse_github_repo,
     parse_utc_timestamp,
     read_foto,
@@ -132,7 +133,7 @@ class TestThePendingReportsRead(unittest.TestCase):
     def test_it_reads_the_pending_report_with_its_real_timestamp(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             self._write_db(Path(td) / "ao.db", [self.REPORT])
-            outcome = read_foto(runner=FakeRunner(self._responses(td)), ao_bin="/bin/ao")
+            outcome = read_foto(ao_client(FakeRunner(self._responses(td)), "/bin/ao"))
             self.assertIsInstance(outcome, FotoOk)
             assert isinstance(outcome, FotoOk)
             self.assertEqual(outcome.foto.reports_error, None)
@@ -150,7 +151,7 @@ class TestThePendingReportsRead(unittest.TestCase):
         acknowledged = (*self.REPORT[:5], "acknowledged")
         with tempfile.TemporaryDirectory() as td:
             self._write_db(Path(td) / "ao.db", [acknowledged])
-            outcome = read_foto(runner=FakeRunner(self._responses(td)), ao_bin="/bin/ao")
+            outcome = read_foto(ao_client(FakeRunner(self._responses(td)), "/bin/ao"))
             assert isinstance(outcome, FotoOk)
             self.assertEqual(outcome.foto.pending_reports, ())
 
@@ -159,19 +160,19 @@ class TestThePendingReportsRead(unittest.TestCase):
                  "2026-11-24 17:44:15.6168078 +0000 UTC", "pending")
         with tempfile.TemporaryDirectory() as td:
             self._write_db(Path(td) / "ao.db", [ghost, self.REPORT])
-            outcome = read_foto(runner=FakeRunner(self._responses(td)), ao_bin="/bin/ao")
+            outcome = read_foto(ao_client(FakeRunner(self._responses(td)), "/bin/ao"))
             assert isinstance(outcome, FotoOk)
             self.assertEqual([r.id for r in outcome.foto.pending_reports], [self.REPORT[0]])
 
     def test_no_data_dir_means_no_reports_and_no_error(self) -> None:
-        outcome = read_foto(runner=FakeRunner(self._responses(None)), ao_bin="/bin/ao")
+        outcome = read_foto(ao_client(FakeRunner(self._responses(None)), "/bin/ao"))
         assert isinstance(outcome, FotoOk)
         self.assertEqual(outcome.foto.pending_reports, ())
         self.assertIsNone(outcome.foto.reports_error)
 
     def test_a_missing_database_is_not_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            outcome = read_foto(runner=FakeRunner(self._responses(td)), ao_bin="/bin/ao")
+            outcome = read_foto(ao_client(FakeRunner(self._responses(td)), "/bin/ao"))
             assert isinstance(outcome, FotoOk)
             self.assertEqual(outcome.foto.pending_reports, ())
             self.assertIsNone(outcome.foto.reports_error)
@@ -179,7 +180,7 @@ class TestThePendingReportsRead(unittest.TestCase):
     def test_an_unreadable_database_degrades_to_an_error_field(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             (Path(td) / "ao.db").write_bytes(b"this is not a database")
-            outcome = read_foto(runner=FakeRunner(self._responses(td)), ao_bin="/bin/ao")
+            outcome = read_foto(ao_client(FakeRunner(self._responses(td)), "/bin/ao"))
             self.assertIsInstance(outcome, FotoOk)
             assert isinstance(outcome, FotoOk)
             self.assertEqual(outcome.foto.pending_reports, ())
@@ -189,7 +190,7 @@ class TestThePendingReportsRead(unittest.TestCase):
     def test_a_database_without_the_reports_table_says_so(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             self._write_db(Path(td) / "ao.db", [], schema=False)
-            outcome = read_foto(runner=FakeRunner(self._responses(td)), ao_bin="/bin/ao")
+            outcome = read_foto(ao_client(FakeRunner(self._responses(td)), "/bin/ao"))
             assert isinstance(outcome, FotoOk)
             self.assertEqual(outcome.foto.pending_reports, ())
             self.assertIsNotNone(outcome.foto.reports_error)
@@ -199,7 +200,7 @@ class TestThePendingReportsRead(unittest.TestCase):
             db_path = Path(td) / "ao.db"
             self._write_db(db_path, [self.REPORT])
             before = db_path.read_bytes()
-            read_foto(runner=FakeRunner(self._responses(td)), ao_bin="/bin/ao")
+            read_foto(ao_client(FakeRunner(self._responses(td)), "/bin/ao"))
             self.assertEqual(db_path.read_bytes(), before)
             self.assertEqual(sorted(p.name for p in Path(td).iterdir()), ["ao.db"])
 

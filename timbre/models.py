@@ -331,7 +331,6 @@ class GapScope(str, Enum):
 
     PROJECT = "project"  # the project is not processed this tick; its memory stays frozen
     ITEM = "item"  # one session item was ignored (unknown role, no readable project); nothing freezes
-    PRS = "prs"  # the project's PRs are unknown; its CI baseline stays frozen
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,19 +403,13 @@ class Foto(JsonModel):
         return frozenset(gap.session_id for gap in self.gaps if gap.session_id)
 
     def pr_unreadable_projects(self) -> frozenset[str]:
-        """Projects whose open PRs are unknown this tick (a `PRS` gap or failed `gh` repo)."""
+        """Projects whose open PRs are unknown this tick: the ones in a repo `gh` could not read."""
         failed_repos = {repo.lower() for repo in self.failed_gh_repos}
-        from_gaps = {
-            pid for gap in self.gaps if gap.scope is GapScope.PRS for pid in gap.project_ids
-        }
-        if not failed_repos:
-            return frozenset(from_gaps)
-        from_gh = {
+        return frozenset(
             project.id
             for project in self.projects
             if project.github_repo and project.github_repo.lower() in failed_repos
-        }
-        return frozenset(from_gaps | from_gh)
+        )
 
 
 @dataclass(frozen=True, slots=True)
