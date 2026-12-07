@@ -506,16 +506,6 @@ class HoldReason(str, Enum):
     F8_COVERED = "f8_covered_by_notice"
 
 
-class Deferral(str, Enum):
-    """Why a planned notice did not go out this tick."""
-
-    ORCH_BUSY = "orch_busy"  # deferred_active / deferred_not_idle
-    SEND_ERROR = "send_error"
-    RECOVER_TRANSIENT = "recover_transient"  # recover_error that keeps the pending send
-    NO_LIVE_ORCH = "no_live_orch"
-    ESCALATED = "escalated"
-
-
 EdgeKind = Literal["level", "baseline_sessions", "baseline_ci", "baseline_cut"]
 
 
@@ -526,7 +516,6 @@ class KindSpec:
     - `targets`: who may receive it (`F5_stalled_2h` goes to both).
     - `edge`: which memory of the past it is measured against; `level` facts are
       derived again from each Foto and only leave a mark once delivered.
-    - `keeps_edge_on`: the holds and deferrals that keep an edge's evidence alive.
     - `counts_toward_streak`: a delivered notice of this kind counts as unanswered.
     - `covers_reports`: an unsent notice of this kind absorbs the same worker's F8.
     - `covers_idle`: a delivered notice of this kind answers the same worker's F1.
@@ -537,7 +526,6 @@ class KindSpec:
     kind: FactKind
     targets: frozenset[FactTarget]
     edge: EdgeKind
-    keeps_edge_on: frozenset[HoldReason | Deferral]
     counts_toward_streak: bool
     covers_reports: bool
     groups_with: frozenset[FactKind] = frozenset()
@@ -545,22 +533,8 @@ class KindSpec:
     sticky: bool = False
 
 
-# An edge of F9, F7 or F2b survives every hold and deferral; only delivery consumes it.
-_EDGE_KEPT_ALWAYS: frozenset[HoldReason | Deferral] = frozenset(
-    {
-        HoldReason.QUOTA,
-        HoldReason.NONSTANDARD,
-        HoldReason.SILENCED,
-        Deferral.ORCH_BUSY,
-        Deferral.SEND_ERROR,
-        Deferral.RECOVER_TRANSIENT,
-        Deferral.NO_LIVE_ORCH,
-        Deferral.ESCALATED,
-    }
-)
 _TO_ORCH: frozenset[FactTarget] = frozenset({"orchestrator"})
 _TO_DAVID: frozenset[FactTarget] = frozenset({"david"})
-_NONE: frozenset[HoldReason | Deferral] = frozenset()
 
 
 def _level(
@@ -577,7 +551,6 @@ def _level(
         kind=kind,
         targets=targets,
         edge="level",
-        keeps_edge_on=_NONE,
         counts_toward_streak=counts_toward_streak,
         covers_reports=covers_reports,
         groups_with=groups_with,
@@ -595,7 +568,6 @@ KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
             kind="F2_ci_done",
             targets=_TO_ORCH,
             edge="baseline_ci",
-            keeps_edge_on=_EDGE_KEPT_ALWAYS,
             counts_toward_streak=True,
             covers_reports=False,
             groups_with=frozenset({"F1_worker_idle"}),
@@ -609,7 +581,6 @@ KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
             kind="F7_turn_cut",
             targets=_TO_ORCH,
             edge="baseline_cut",
-            keeps_edge_on=_EDGE_KEPT_ALWAYS,
             counts_toward_streak=True,
             covers_reports=True,
             covers_idle=True,
@@ -619,7 +590,6 @@ KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
             kind="F9_worker_new",
             targets=_TO_ORCH,
             edge="baseline_sessions",
-            keeps_edge_on=_EDGE_KEPT_ALWAYS,
             counts_toward_streak=True,
             covers_reports=False,
         ),

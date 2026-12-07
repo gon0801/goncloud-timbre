@@ -25,9 +25,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from timbre.decide import Plan, ci_kept_by
+from timbre.decide import Plan
 from timbre.ledger import AlertPhase, Ledger, RetryContext, WakeCheck
-from timbre.models import Deferral, HoldReason, format_utc_timestamp
+from timbre.models import HoldReason, format_utc_timestamp
 from timbre.outlets import Meta, NotifyOutcome, Outlet
 from timbre.plan import (
     DavidAlert,
@@ -50,9 +50,8 @@ if TYPE_CHECKING:  # the tick owns the config and imports this module
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
-    """What the delivery decided, for the baseline that advances after it."""
+    """How much the delivery sent, for the tick's report and its spies."""
 
-    kept_ci: frozenset[tuple[str, int]] = frozenset()
     sent_count: int = 0
 
 
@@ -118,7 +117,6 @@ class _Delivery:
         self.now = tel.now()
         self.at = self.foto.captured_at if self.foto is not None else self.now
         self.ts = format_utc_timestamp(self.at)
-        self.kept_ci: set[tuple[str, int]] = set(plan.kept_ci)
         self.sent = 0
         self.streak_incremented: set[str] = set()
         self.escalated: set[str] = set()
@@ -314,7 +312,7 @@ class _Delivery:
                 kind=item.hecho.kind,
                 fact_key=item.hecho.fact_key,
             )
-        kept = self.plan.kept_ci
+        kept = self.plan.held_ci_events()
         for pid, pr in sorted(kept):
             self.tel.emit("held_ci_done", ts=self.ts, project_id=pid, pr=pr)
 
@@ -324,8 +322,8 @@ class _Delivery:
             if pid in self.escalated or pid in self.silenced_at_start:
                 # Silenced earlier in this same tick by an escalation, or already
                 # silenced when the tick opened: one escalation per project, and its
-                # remaining notices wait like any silenced fact (B4).
-                self.defer(action, HoldReason.SILENCED)
+                # remaining notices wait like any silenced fact (B4). Its CI edge stays
+                # out of the baseline because the fact is still undelivered.
                 self.suppressed(pid, action.kind_label, action.fact_key)
                 continue
             match action:
@@ -359,10 +357,9 @@ class _Delivery:
             action.fact_key,
             **extra,
         )
-        self.defer(action, action.reason)
 
     def recover(self, action: RecoverNoticeAction) -> None:
-        """Try `--recover-only`; either finish, defer, or run the fallback."""
+        """Try `--recover-only`; either finish, wait for the next tick, or run the fallback."""
         cid = action.cid
         covered = self.ledger.marks.covered(action.keys[0], action.keys)
         meta = Meta(
@@ -407,7 +404,6 @@ class _Delivery:
             self.dispatch(action.fallback)
             return
         self.outlet.checkpoint()
-        self.defer(action, Deferral.RECOVER_TRANSIENT)
 
     def escalate(self, action: EscalateNoticeAction) -> None:
         if action.project_id in self.streak_incremented:
@@ -433,7 +429,6 @@ class _Delivery:
             reason=action.reason,
             notified=notified,
         )
-        self.defer(action, Deferral.ESCALATED)
 
     def send_notice(self, action: SendNoticeAction) -> None:
         out = self.outlet.send_notice(action, self.at)
@@ -462,7 +457,6 @@ class _Delivery:
             returncode=out.returncode,
             detail=out.detail,
         )
-        self.defer(action, Deferral.SEND_ERROR)
 
     def dispatch(self, action: SendNoticeAction | EscalateNoticeAction) -> None:
         match action:
@@ -498,15 +492,6 @@ class _Delivery:
             self.streak_incremented.add(pid)
         self.outlet.checkpoint()
         self.sent += 1
-
-    def defer(
-        self,
-        action: NotifyDavidAction | DeferNoticeAction | SendNoticeAction | EscalateNoticeAction
-        | RecoverNoticeAction,
-        reason: HoldReason | Deferral,
-    ) -> None:
-        """Keep the CI edges a hold or deferral defends, as the F2b row decides."""
-        self.kept_ci.update(ci_kept_by(reason, action.ci_edges))
 
 
 def execute(
@@ -558,4 +543,4 @@ def execute(
     tel.emit_all(plan.cut_events)
     delivery.held_events()
     delivery.notices()
-    return Outcome(kept_ci=frozenset(delivery.kept_ci), sent_count=delivery.sent)
+    return Outcome(sent_count=delivery.sent)

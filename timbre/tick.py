@@ -32,7 +32,7 @@ from timbre.decide import (
     decide,
     remigrated_alert,
 )
-from timbre.delivery import Outcome, deliver_remigrated, execute
+from timbre.delivery import deliver_remigrated, execute
 from timbre.guard import ActionGuard, CommandRunner, Notifier, make_ssh_telegram_notifier
 from timbre.outlets import DryOutlet, Outlet, RealOutlet
 from timbre.lector import read_foto, resolve_ao_binary
@@ -329,8 +329,8 @@ class TickEnv:
                     else default_provider
                 ),
             )
-            outcome = execute(plan, self.ledger, self.outlet, self.tel, self.config)
-            self.finish(plan, outcome)
+            execute(plan, self.ledger, self.outlet, self.tel, self.config)
+            self.finish(plan)
             return self.report(
                 "ok",
                 ao_version=outcome_read.foto.ao_version,
@@ -387,7 +387,7 @@ class TickEnv:
             notified=notified,
         )
 
-    def finish(self, plan: Plan, outcome: Outcome) -> None:
+    def finish(self, plan: Plan) -> None:
         """Close the provider machine and advance the baseline; a rehearsal writes nothing."""
         if self.config.dry_run:
             return
@@ -404,7 +404,7 @@ class TickEnv:
             self.foto,
             processed=plan.view.processed,
             pr_frozen=plan.view.pr_frozen | frozenset(plan.quota.blocked),
-            kept_ci=outcome.kept_ci,
+            kept_ci=plan.kept_ci(ledger.marks.delivered),
             delivered=ledger.marks.delivered,
             cut_fresh_seconds=self.config.detector.cut_turn_fresh_seconds,
             now=at,
