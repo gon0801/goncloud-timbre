@@ -27,7 +27,7 @@ from timbre.autostart import (
     uninstall_autostart,
 )
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_OK, main
-from timbre.decide import fact_client_message_id, format_timbre_message
+from timbre.decide import Notice, fact_client_message_id, format_notice_message
 from timbre.guard import (
     ActionGuard,
     CmdResult,
@@ -168,7 +168,7 @@ class TestActionGuard(unittest.TestCase):
             ],
         )
 
-    def test_format_timbre_message_truncates_safely(self) -> None:
+    def test_notice_message_truncates_safely(self) -> None:
         hecho = Hecho(
             kind="F1_worker_idle",
             project_id="proj-a",
@@ -178,7 +178,7 @@ class TestActionGuard(unittest.TestCase):
             detected_at=_utc(2026, 11, 22, 10, 5, 0),
             summary="A" * 500,
         )
-        msg = format_timbre_message(hecho)
+        msg = format_notice_message(Notice(facts=(hecho,)))
         self.assertTrue(msg.startswith("[TIMBRE] "))
         self.assertLessEqual(len(msg), 400)
         self.assertTrue(msg.endswith("..."))
@@ -194,7 +194,7 @@ class TestActionGuard(unittest.TestCase):
             summary=_f1_summary("goncloud-orbit-34", 226),
             session_id="goncloud-orbit-34",
         )
-        msg = format_timbre_message(hecho)
+        msg = format_notice_message(Notice(facts=(hecho,)))
         self.assertLessEqual(len(msg), 400)
         self.assertIn("ao session get goncloud-orbit-34 --transcript 20", msg)
         self.assertIn("lote en segundo plano", msg)
@@ -211,7 +211,7 @@ class TestActionGuard(unittest.TestCase):
             summary=_f1_summary("comparativa-encargos-1g3jgj4r-3", 7200),
             session_id="comparativa-encargos-1g3jgj4r-3",
         )
-        self.assertLessEqual(len(format_timbre_message(hecho)), 400)
+        self.assertLessEqual(len(format_notice_message(Notice(facts=(hecho,)))), 400)
 
 
 class TestHungTurnFromTheRealStop(unittest.TestCase):
@@ -522,7 +522,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertEqual(third.status, "ok")
             self.assertEqual(len(later.send_calls), 1)
             state = Ledger.load(state_dir / "state.json")
-            self.assertEqual(state.pending_cut_keys(), ())
+            self.assertEqual(tuple(state.baseline.cuts), ())
 
     def _window_without_the_cut(self, latest_entry: str = "2026-11-24T01:04:30Z") -> dict[str, Any]:
         return {
@@ -587,7 +587,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertEqual(world.send_calls, [])
             self.assertIn("cut_expired", [a["event"] for a in late.actions])
             state = Ledger.load(state_dir / "state.json")
-            self.assertEqual(state.pending_cut_keys(), ())
+            self.assertEqual(tuple(state.baseline.cuts), ())
 
     def test_a_remembered_cut_goes_to_the_orchestrator_that_is_alive_now(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -702,8 +702,9 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             self.assertEqual(first.status, "ok")
             self.assertEqual(len(world.send_calls), 1)
             state = Ledger.load(state_dir / "state.json")
-            self.assertEqual(
-                state.covered_spell(self.session_id), "2026-11-24T01:03:06Z"
+            self.assertIn(
+                f"f1:{self.project_id}:{self.session_id}:2026-11-24T01:03:06Z",
+                [key for _, mark in state.marks.items() for key in mark.spoken_for],
             )
 
             # Tick 2: AO no longer shows the cut and the worker still looks idle for
@@ -844,9 +845,9 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             state = Ledger.load(state_dir / "state.json")
             cut_key = "f7:goncloud-orbit:goncloud-orbit-35:e37336fe-66cb-46b7-b29a-c080e614b326"
             self.assertEqual(state.marks.status(cut_key), "pending_send")
-            self.assertEqual(
-                state.marks.covered_spell(cut_key),
-                {self.session_id: "2026-11-24T01:03:06Z"},
+            self.assertIn(
+                f"f1:{self.project_id}:{self.session_id}:2026-11-24T01:03:06Z",
+                state.marks.get(cut_key).spoken_for,
             )
 
             # Tick 2: the worker moved on before the confirmation arrived. Recovery
@@ -881,7 +882,10 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             )
             self.assertEqual(second.status, "ok")
             recovered = Ledger.load(state_dir / "state.json")
-            self.assertEqual(recovered.covered_spell(self.session_id), "2026-11-24T01:03:06Z")
+            self.assertIn(
+                f"f1:{self.project_id}:{self.session_id}:2026-11-24T01:03:06Z",
+                [key for _, mark in recovered.marks.items() for key in mark.spoken_for],
+            )
 
             # The new spell is still free to sound.
             third = run_tick(

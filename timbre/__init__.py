@@ -1,119 +1,60 @@
 """Observer, F1-F5 detector, guarded dispatcher, and autostart utilities for Agent Orchestrator.
 
-This module is only the public entry surface. Helpers live in their own modules and
-are imported from there, so the package namespace does not repeat every internal name
-(plan §3.1, §7 PR10).
+This module is only the public entry surface tests and tools import. Helpers live in
+their own modules and are imported from there, so the package namespace does not
+repeat every internal name (plan §3.1, §7 PR10).
 """
 
-from timbre.decide import Notice, fact_client_message_id, format_notice_message, format_timbre_message
-from timbre.delivery import execute
-from timbre.detector import Detection, detect
+from timbre.detector import detect
 from timbre.guard import (
     ActionGuard,
     CmdResult,
-    CommandRunner,
-    CommandScope,
     LockViolationError,
-    Notifier,
     NotifyResult,
     execute_guarded,
     make_ssh_telegram_notifier,
     run_guarded,
     validate_command,
 )
-from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger, Mark, Marks, resolve_anchors
-from timbre.lector import read_foto, resolve_ao_binary, resolve_gh_binary
+from timbre.lector import read_foto
 from timbre.models import (
     SCHEMA_VERSION,
-    ActivityState,
-    CiState,
-    CliContractError,
-    DaemonOffline,
     DetectorConfig,
-    FactKind,
-    FactTarget,
     Foto,
     FotoOk,
     Hecho,
     PendingReport,
     ProjectInfo,
     PrSnapshot,
-    ReadOutcome,
     ReviewSnapshot,
-    ReviewStatus,
-    SessionRole,
     SessionSnapshot,
     TurnSnapshot,
-    format_utc_timestamp,
     parse_utc_timestamp,
 )
-from timbre.quota import QuotaWait
-from timbre.store import (
-    OsLock,
-    SilenceStore,
-    append_jsonl,
-    atomic_write_json,
-    default_state_dir,
-)
-from timbre.tick import TickConfig, TickReport, run_tick
+from timbre.tick import TickConfig, run_tick
 
 __all__ = [
     "SCHEMA_VERSION",
     "ActionGuard",
-    "ActivityState",
-    "Baseline",
-    "CiState",
-    "CliContractError",
     "CmdResult",
-    "CommandRunner",
-    "CommandScope",
-    "CutMemo",
-    "DaemonOffline",
-    "Detection",
     "DetectorConfig",
-    "F1Anchor",
-    "FactKind",
-    "FactTarget",
     "Foto",
     "FotoOk",
     "Hecho",
-    "Ledger",
     "LockViolationError",
-    "Mark",
-    "Marks",
-    "Notice",
-    "Notifier",
     "NotifyResult",
-    "OsLock",
     "PendingReport",
     "ProjectInfo",
     "PrSnapshot",
-    "QuotaWait",
-    "ReadOutcome",
     "ReviewSnapshot",
-    "ReviewStatus",
-    "SessionRole",
     "SessionSnapshot",
-    "SilenceStore",
     "TickConfig",
-    "TickReport",
     "TurnSnapshot",
-    "append_jsonl",
-    "atomic_write_json",
-    "default_state_dir",
     "detect",
-    "execute",
     "execute_guarded",
-    "fact_client_message_id",
-    "format_notice_message",
-    "format_timbre_message",
-    "format_utc_timestamp",
     "make_ssh_telegram_notifier",
     "parse_utc_timestamp",
     "read_foto",
-    "resolve_anchors",
-    "resolve_ao_binary",
-    "resolve_gh_binary",
     "run_guarded",
     "run_tick",
     "validate_command",

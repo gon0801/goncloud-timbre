@@ -54,7 +54,13 @@ class TestTolerantLoading(unittest.TestCase):
             # The undated mark for later the same day survives; the old spell does not
             # leave a delivered F1 behind once it is pruned.
             ledger.prune(T0 + timedelta(days=30))
-            self.assertIsNone(ledger.covered_spell("sess-3"))
+            self.assertFalse(
+                any(
+                    "sess-3" in fact
+                    for key, mark in ledger.marks.items()
+                    for fact in (key, *mark.spoken_for)
+                )
+            )
 
             out = Path(td) / "saved.json"
             ledger.save(out)

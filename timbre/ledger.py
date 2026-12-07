@@ -20,7 +20,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from timbre import keys
 from timbre.baseline import (
     Baseline,
     CutMemo,
@@ -426,16 +425,17 @@ class Ledger:
 
     # -- anchors ---------------------------------------------------------------------
 
-    def absorb_anchors(self, keys_: tuple[str, ...], *, at: datetime) -> None:
+    def absorb_anchors(
+        self, keys_: tuple[str, ...], sessions: Mapping[str, str], *, at: datetime
+    ) -> None:
         """Move the in-flight F1 anchor of each just-confirmed F9 into the ledger."""
         for key in keys_:
+            session_id = sessions.get(key)
+            if session_id is None:
+                continue
             mark = self.marks.get(key)
             if mark is None or mark.anchor is None:
                 continue
-            parsed = keys.parse_f9(key)
-            if parsed is None:
-                continue
-            session_id = parsed[1]
             self.f1_anchors[session_id] = replace(mark.anchor, sent_at=at)
             mark.anchor = None
 
@@ -444,34 +444,6 @@ class Ledger:
     def nonstandard_notified(self, key: str) -> bool:
         """The sticky mark is the only memory a nonstandard alert needs."""
         return self.marks.sticky(key)
-
-    def mark_nonstandard_notified(self, key: str, at: datetime) -> None:
-        mark = self.marks.get(key)
-        if mark is not None:
-            mark.sticky = True
-
-    def covered_spell(self, session_id: str) -> str | None:
-        """The newest idle spell a delivered notice spoke for, if any."""
-        found: tuple[datetime | None, str] | None = None
-        for key, mark in self.marks.items():
-            if mark.status != "sent":
-                continue
-            parsed = keys.parse_f1(key)
-            spells: list[tuple[str, str]] = []
-            if parsed is not None and parsed[1] == session_id:
-                spells.append((parsed[1], parsed[2]))
-            for fact_key in mark.spoken_for:
-                other = keys.parse_f1(fact_key)
-                if other is not None and other[1] == session_id:
-                    spells.append((other[1], other[2]))
-            for _, spell in spells:
-                stamp = _parse_optional(spell)
-                if found is None or (stamp is not None and (found[0] is None or stamp > found[0])):
-                    found = (stamp, spell)
-        return found[1] if found is not None else None
-
-    def pending_cut_keys(self) -> tuple[str, ...]:
-        return tuple(self.baseline.cuts)
 
     def unreadable_at(self, project_id: str) -> str | None:
         return self.unreadable_since.get(project_id)
@@ -494,7 +466,4 @@ class Ledger:
 
     def record_david_alert(self, key: str, *, kind: str, at: datetime, sticky: bool = False) -> None:
         self.marks.record_david(key, kind=kind, at=at, sticky=sticky)
-        if sticky:
-            # The sticky mark is the only memory; keep the one writer of that flag.
-            self.mark_nonstandard_notified(key, at)
 

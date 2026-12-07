@@ -27,7 +27,7 @@ from timbre.autostart import (
     uninstall_autostart,
 )
 from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_OK, main
-from timbre.decide import fact_client_message_id, format_timbre_message
+from timbre.decide import fact_client_message_id
 from timbre.guard import (
     ActionGuard,
     CmdResult,

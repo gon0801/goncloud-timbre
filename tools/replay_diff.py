@@ -50,7 +50,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any
+from typing import Any, NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,26 +83,17 @@ def _load_replay_proofs():
 
 _proofs = _load_replay_proofs()
 
-# Re-exported so this module keeps the public surface `tests/test_tools.py` and
-# `tests/test_replay_golden.py` use, wherever the proof now lives.
+# Re-exported so this module keeps the public surface `tests/test_tools.py`,
+# `tests/test_replay_proofs.py` and `tests/test_replay_golden.py` use, wherever the
+# proof now lives.
 ESCALATION_MARK = _proofs.ESCALATION_MARK
-REHEARSAL_NOTICE = _proofs.REHEARSAL_NOTICE
 first_difference = _proofs.first_difference
 b4_difference = _proofs.b4_difference
-b4_dry = _proofs.b4_dry
 text_only_change = _proofs.text_only_change
 restore_texts = _proofs.restore_texts
-dry_run_after_wake = _proofs.dry_run_after_wake
-quota_silenced_dry = _proofs.quota_silenced_dry
-f2b_silence = _proofs.f2b_silence
-sticky_difference = _proofs.sticky_difference
 balance_priority = _proofs.balance_priority
 declared_difference = _proofs.declared_difference
 _notice_cid = _proofs._notice_cid
-_ENGLISH_SUMMARIES = _proofs._ENGLISH_SUMMARIES
-_SPANISH_SUMMARIES = _proofs._SPANISH_SUMMARIES
-_F2B_KEY = _proofs._F2B_KEY
-_NOTICE = _proofs._NOTICE
 
 
 # -- trees ---------------------------------------------------------------------------
@@ -141,6 +132,48 @@ def _run(cmd: list[str]) -> dict[str, Any]:
     if res.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd[2:6])} failed:\n{res.stderr.strip()}")
     return json.loads(res.stdout.strip().splitlines()[-1])
+
+
+class SeedRun(NamedTuple):
+    """The two traces of one seed and, per mode, the evidence compared with them."""
+
+    seed: int
+    scenario: str
+    ref: list[dict[str, Any]]
+    got: list[dict[str, Any]]
+    names: tuple[str, str] = ("base", "cabeza")
+    ref_state: str | None = None
+    got_state: str | None = None
+    wakes: tuple[Any, Any] | None = None
+    ci: tuple[Any, Any] | None = None
+
+
+def run_state_bytes(base: Path, head: Path, seed: int, *, include_gaps: bool) -> SeedRun:
+    """Both traces with the `state.json` each tree left behind."""
+    ref = run_full(base, seed, include_gaps=include_gaps, state_json=True)
+    got = run_full(head, seed, include_gaps=include_gaps, state_json=True)
+    return SeedRun(
+        seed,
+        ref["scenario"],
+        ref["ticks"],
+        got["ticks"],
+        ref_state=ref.get("state_json"),
+        got_state=got.get("state_json"),
+    )
+
+
+def run_traces(base: Path, head: Path, seed: int, *, include_gaps: bool) -> SeedRun:
+    """Both traces with the wake and CI-edge evidence the proofs read."""
+    ref = run_full(base, seed, include_gaps=include_gaps)
+    got = run_full(head, seed, include_gaps=include_gaps)
+    return SeedRun(
+        seed,
+        ref["scenario"],
+        ref["ticks"],
+        got["ticks"],
+        wakes=(ref.get("wakes"), got.get("wakes")),
+        ci=(ref.get("ci_held"), got.get("ci_held")),
+    )
 
 
 # The fields PR4 declares dead: the base still writes them, the head must not, and
@@ -296,26 +329,18 @@ def main(argv: list[str] | None = None) -> int:
             base_commit = resolve_commit(args.base)
         head = args.head.resolve()
 
-        def one(seed: int) -> tuple[int, str, list[dict[str, Any]], list[dict[str, Any]],
-                                     tuple[str, str], str | None, str | None,
-                                     tuple[list[Any], list[Any]] | None,
-                                     tuple[list[Any], list[Any]] | None]:
-            if args.state_bytes:
-                ref = run_full(base_tree, seed, include_gaps=args.include_gaps, state_json=True)
-                got = run_full(head, seed, include_gaps=args.include_gaps, state_json=True)
-                return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
-                        ref.get("state_json"), got.get("state_json"), None, None)
-            ref = run_full(base_tree, seed, include_gaps=args.include_gaps)
-            got = run_full(head, seed, include_gaps=args.include_gaps)
-            return (seed, ref["scenario"], ref["ticks"], got["ticks"], ("base", "cabeza"),
-                    None, None, (ref.get("wakes"), got.get("wakes")),
-                    (ref.get("ci_held"), got.get("ci_held")))
+        run_seed = run_state_bytes if args.state_bytes else run_traces
+
+        def one(seed: int) -> SeedRun:
+            return run_seed(base_tree, head, seed, include_gaps=args.include_gaps)
 
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             results = list(pool.map(one, seeds))
 
         unexpected = 0
-        for seed, scenario, ref, got, names, ref_state, got_state, wakes, ci in results:
+        for run in results:
+            seed, scenario, ref, got, names = run.seed, run.scenario, run.ref, run.got, run.names
+            ref_state, got_state, wakes, ci = run.ref_state, run.got_state, run.wakes, run.ci
             at = first_difference(ref, got)
             if args.state_bytes:
                 mismatch = state_json_mismatch(ref_state, got_state)
