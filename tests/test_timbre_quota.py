@@ -759,6 +759,78 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             # A new hour updates the wait; the incident still sends one Telegram.
             self.assertEqual(len(notifier.messages), 1)
 
+    def test_two_new_waits_keep_the_order_their_turns_appear(self) -> None:
+        # The timeline records each project when its first qualifying turn appears.
+        # Building the completions first moved a project with an older healthy turn
+        # ahead of the project whose failure came first, and the Telegrams followed
+        # that order.
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            failed_a = _utc(2026, 11, 24, 9, 2, 0)
+            healthy_b = _utc(2026, 11, 24, 8, 50, 0)
+            failed_b = _utc(2026, 11, 24, 9, 3, 0)
+            world = FakeAoWorld(
+                projects=[
+                    {"id": "proj-a", "repo": None},
+                    {"id": "proj-b", "repo": None},
+                ],
+                sessions=[
+                    _make_ao_session_json(
+                        session_id="w-a",
+                        project_id="proj-a",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=failed_a,
+                    ),
+                    _make_ao_session_json(
+                        session_id="w-b",
+                        project_id="proj-b",
+                        role="worker",
+                        activity="idle",
+                        last_activity_at=failed_b,
+                    ),
+                ],
+                turns_by_session={
+                    "w-a": [
+                        _turn(
+                            "turn-a",
+                            "failed",
+                            _utc(2026, 11, 24, 9, 1, 30),
+                            failed_a,
+                            QUOTA_ERROR_2411,
+                        )
+                    ],
+                    "w-b": [
+                        _turn(
+                            "turn-b-healthy",
+                            "completed",
+                            _utc(2026, 11, 24, 8, 49, 30),
+                            healthy_b,
+                        ),
+                        _turn(
+                            "turn-b-quota",
+                            "failed",
+                            _utc(2026, 11, 24, 9, 2, 30),
+                            failed_b,
+                            QUOTA_ERROR_2411,
+                        ),
+                    ],
+                },
+            )
+            notifier = FakeNotifier()
+            run_tick(
+                state_dir=state_dir,
+                machine="gon-pc",
+                runner=world,
+                notifier=notifier,
+                ao_bin="ao",
+                now=lambda: _utc(2026, 11, 24, 9, 4, 1),
+            )
+            notices = [m for m in notifier.messages if "Se acabó la cuota" in m]
+            self.assertEqual(len(notices), 2, notifier.messages)
+            self.assertIn("proj-a", notices[0])
+            self.assertIn("proj-b", notices[1])
+
 
 class TestTheWaitASavedTickReadsBack(unittest.TestCase):
     def test_run_tick_saves_a_wait_that_reads_back_frozen_with_tuple_turns(self) -> None:

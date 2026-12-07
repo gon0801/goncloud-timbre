@@ -668,22 +668,42 @@ def _moment(raw: Any) -> datetime | None:
         return None
 
 
+def _remember_quota_deadlines(
+    deadlines: dict[tuple[str, str], datetime], waits: Any
+) -> None:
+    if not isinstance(waits, dict):
+        return
+    for project, wait in waits.items():
+        if not isinstance(wait, dict):
+            continue
+        source_turn = wait.get("source_turn_id")
+        deadline = _moment(wait.get("next_check"))
+        if isinstance(source_turn, str) and deadline is not None:
+            deadlines[(project, source_turn)] = deadline
+
+
 def balance_priority(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
     """True only when every difference is a balance wait that dropped an adopted hour.
 
     PR2 (`saldo-gana`): the blocker is chosen by kind first, so a balance never takes
-    an hour from a newer quota failure. In the base the balance wait carries that
+    an hour from a newer quota failure. In the base the balance incident carries that
     hour; in the head the same incident (same source turn, kind, probe and pending
-    flag) carries none and keeps its own cadence, which is earlier. A tick may count
-    one more fact when the head's earlier cadence makes a probe due where the base's
-    adopted hour is still ahead; a silenced project holds it, so no send, Telegram,
-    recovery, silence or status moves. Every other tick and field is identical.
+    flag) carries none and keeps the exact next touch it already had on the previous
+    tick, which is earlier than the base's adopted hour. A tick may count one more
+    fact when that earlier cadence makes a probe due where the base's adopted hour is
+    still ahead; a silenced project holds it, so no send, Telegram, recovery, silence
+    or status moves. Every other tick and field is identical. A balance incident that
+    opens on the differing tick has no previous deadline to match, so this proof does
+    not declare it.
     """
     if base == head or len(base) != len(head):
         return False
+    head_deadlines: dict[tuple[str, str], datetime] = {}
     explained = False
     for b, h in zip(base, head):
+        head_waits_now = (h.get("state") or {}).get("quota") or {}
         if b == h:
+            _remember_quota_deadlines(head_deadlines, head_waits_now)
             continue
         if any(b.get(field) != h.get(field) for field in (set(b) | set(h)) - {"hechos", "state"}):
             return False
@@ -718,8 +738,16 @@ def balance_priority(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> 
                 and old.get("notice_pending") == new.get("notice_pending")
             ):
                 return False
+            source_turn = new.get("source_turn_id")
+            previous = (
+                head_deadlines.get((project, source_turn))
+                if isinstance(source_turn, str)
+                else None
+            )
             old_next, new_next = _moment(old.get("next_check")), _moment(new.get("next_check"))
-            if old_next is None or new_next is None or not new_next < old_next:
+            if previous is None or new_next is None or new_next != previous:
+                return False
+            if old_next is None or not new_next < old_next:
                 return False
             if new_next <= at < old_next:
                 newly_due += 1
@@ -727,6 +755,7 @@ def balance_priority(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> 
             return False
         if (h.get("hechos") or 0) - (b.get("hechos") or 0) != newly_due:
             return False
+        _remember_quota_deadlines(head_deadlines, new_waits)
         explained = True
     return explained
 

@@ -448,7 +448,25 @@ class TestOnlyAProvenStickyIsDeclared(unittest.TestCase):
 class TestOnlyAProvenBalancePriorityIsDeclared(unittest.TestCase):
     """`balance_priority` accepts a balance that dropped an adopted hour and nothing else."""
 
-    QUIET = {"tick": 0, "at": "2026-11-25T11:44:00Z", "status": "ok", "hechos": 0}
+    PRIOR_WAIT = {
+        "kind": "balance",
+        "source_turn_id": "turn-13",
+        "probe_seq": 0,
+        "next_check": "2026-11-20T15:12:40Z",
+        "resume_at": None,
+        "notice_pending": False,
+    }
+    PRIOR = {
+        "tick": 7,
+        "at": "2026-11-20T15:00:00Z",
+        "status": "ok",
+        "hechos": 1,
+        "state": {
+            "quota": {"proj-2": PRIOR_WAIT},
+            "silence": {"proj-2": "orch_unresponsive_2_alerts"},
+            "streak": {"proj-1": 0, "proj-2": 0},
+        },
+    }
     BASE_WAIT = {
         "kind": "balance",
         "source_turn_id": "turn-13",
@@ -466,6 +484,7 @@ class TestOnlyAProvenBalancePriorityIsDeclared(unittest.TestCase):
     def _pair(
         self,
         *,
+        tick: int = 8,
         at: str = "2026-11-25T11:45:00Z",
         base_wait: dict | None = None,
         head_wait: dict | None = None,
@@ -473,7 +492,7 @@ class TestOnlyAProvenBalancePriorityIsDeclared(unittest.TestCase):
         head_hechos: int = 3,
     ) -> tuple[list[dict], list[dict]]:
         base = {
-            "tick": 8,
+            "tick": tick,
             "at": at,
             "status": "ok",
             "hechos": base_hechos,
@@ -486,7 +505,10 @@ class TestOnlyAProvenBalancePriorityIsDeclared(unittest.TestCase):
         head = json.loads(json.dumps(base))
         head["hechos"] = head_hechos
         head["state"]["quota"]["proj-2"] = dict(head_wait or self.HEAD_WAIT)
-        return [self.QUIET, base], [self.QUIET, head]
+        return (
+            [json.loads(json.dumps(self.PRIOR)), base],
+            [json.loads(json.dumps(self.PRIOR)), head],
+        )
 
     def test_the_balance_that_dropped_its_hour_is_declared(self) -> None:
         base, head = self._pair()
@@ -500,14 +522,27 @@ class TestOnlyAProvenBalancePriorityIsDeclared(unittest.TestCase):
     def test_each_tick_may_move_only_its_quota_and_the_fact_its_cadence_adds(self) -> None:
         base, head = self._pair()
         later_base, later_head = self._pair(
-            at="2026-11-25T15:03:00Z", head_hechos=2
+            tick=9, at="2026-11-25T15:03:00Z", head_hechos=2
         )
-        for trace in (base, head, later_base, later_head):
-            trace[1]["tick"] = 9
         self.assertEqual(
             replay_diff.declared_difference(base + later_base[1:], head + later_head[1:]),
             "saldo-gana",
         )
+
+    def test_an_earlier_deadline_than_the_incident_had_is_not_this(self) -> None:
+        # This keeps the base's hour and the same fact the earlier cadence adds, so
+        # only the deadline the incident already had can reject it.
+        base, _ = self._pair()
+        _, head = self._pair(
+            head_wait={**self.HEAD_WAIT, "next_check": "2020-01-01T00:00:00Z"}
+        )
+        self.assertFalse(replay_diff.balance_priority(base, head))
+
+    def test_a_balance_incident_that_opens_on_the_differing_tick_is_not_this(self) -> None:
+        base, head = self._pair()
+        for trace in (base, head):
+            trace[0]["state"]["quota"].clear()
+        self.assertFalse(replay_diff.balance_priority(base, head))
 
     def test_everything_else_is_not_this(self) -> None:
         base, head = self._pair()

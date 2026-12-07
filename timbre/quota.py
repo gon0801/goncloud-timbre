@@ -787,6 +787,7 @@ def _quota_timeline(foto: Foto) -> dict[str, _Timeline]:
     """
     completions: dict[str, list[tuple[datetime, TurnSnapshot]]] = {}
     failures: dict[str, list[_Failure]] = {}
+    order: dict[str, None] = {}
     for session in foto.sessions:
         if session.is_terminated or not session.project_id:
             continue
@@ -803,6 +804,11 @@ def _quota_timeline(foto: Foto) -> dict[str, _Timeline]:
                 )
             elif turn.state == "completed":
                 completions.setdefault(session.project_id, []).append((finished_at, turn))
+            else:
+                continue
+            # The first qualifying turn records the project, so two waits entering
+            # on one tick keep the order their sessions had.
+            order.setdefault(session.project_id, None)
     for items in completions.values():
         items.sort(key=lambda item: (item[0], item[1].id))
     for items in failures.values():
@@ -812,7 +818,7 @@ def _quota_timeline(foto: Foto) -> dict[str, _Timeline]:
             tuple(completions.get(pid, ())),
             tuple(failures.get(pid, ())),
         )
-        for pid in dict.fromkeys((*completions, *failures))
+        for pid in order
     }
 
 
