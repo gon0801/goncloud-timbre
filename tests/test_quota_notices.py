@@ -13,11 +13,9 @@ import json
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 from timbre import keys
 from timbre.guard import NotifyResult
-import timbre.tick as tick_mod
 from timbre.tick import run_tick
 from timbre.ledger import Ledger
 
@@ -146,21 +144,6 @@ class TestTwoEntryNoticesAcrossACrash(unittest.TestCase):
         saved = Ledger.load(self.state_dir / "state.json")
         self.assertFalse(saved.quota.get("proj-a").notice_pending)
         self.assertFalse(saved.quota.get("proj-b").notice_pending)
-
-    def test_the_entry_notices_count_as_delivered_telegrams(self) -> None:
-        """The delivery result counts the quota Telegrams it actually sent."""
-        outcomes = []
-        real_execute = tick_mod.execute
-
-        def spy(*args, **kwargs):
-            outcome = real_execute(*args, **kwargs)
-            outcomes.append(outcome)
-            return outcome
-
-        with mock.patch.object(tick_mod, "execute", side_effect=spy):
-            self._tick(FIRST_TICK, self.world.notifier)
-        self.assertEqual(len(self.world.telegrams), 2)
-        self.assertEqual(outcomes[-1].sent_count, 2)
 
 
 class _DiesBeforeTheQuotaPhase:

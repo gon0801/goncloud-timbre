@@ -19,7 +19,7 @@ hold reasons a dry-run tick would send (plan §3.2, §5 #9).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -59,6 +59,7 @@ from timbre.plan import (
     SendNoticeAction,
     UnreadableNote,
     UnreadablePlan,
+    View,
     WakeEvent,
 )
 from timbre.quota import QuotaStep, is_quota_error, step as quota_step
@@ -80,57 +81,6 @@ ProviderLookup = Callable[[str, str], str | None]
 
 # A project left unread this long, for any reason, sounds once per episode (plan §3.4).
 UNREADABLE_ALERT_SECONDS = 600
-
-
-@dataclass(frozen=True, slots=True)
-class View:
-    """The part of the Foto this tick may act on.
-
-    - `processed`: every project inside `--only-project` (when given) that was read
-      whole. `detect` and `Baseline.advance` take exactly this set.
-    - `pr_frozen`: the projects whose PRs are unknown this tick (a `gh` gap or a
-      `PRS` gap), so nobody concludes a PR closed.
-    - `only` and `unread` are kept so `allows` can answer for a project that is not
-      in the Foto at all, such as one with a quota wait left from an earlier tick.
-    """
-
-    foto: Foto | None
-    processed: frozenset[str]
-    pr_frozen: frozenset[str]
-    only: Container[str] | None = None
-    unread: frozenset[str] = frozenset()
-
-    @classmethod
-    def of(cls, foto: Foto | None, config: "TickConfig") -> View:
-        """Build the View; `foto=None` is the pre-read View that only knows the filter."""
-        only = config.only_projects
-        if foto is None:
-            return cls(foto=None, processed=frozenset(), pr_frozen=frozenset(), only=only)
-        unread = foto.unread_projects()
-        every = {project.id for project in foto.projects} | {
-            session.project_id for session in foto.sessions
-        }
-        processed = frozenset(
-            pid for pid in every if pid not in unread and (only is None or pid in only)
-        )
-        pr_frozen = foto.pr_unreadable_projects()
-        return cls(
-            foto=foto,
-            processed=processed,
-            pr_frozen=pr_frozen,
-            only=only,
-            unread=unread,
-        )
-
-    def allows(self, project_id: str) -> bool:
-        """Whether this tick may act on the project, the way `--only-project` did."""
-        return project_id not in self.unread and (
-            self.only is None or project_id in self.only
-        )
-
-    def scoped(self, project_id: str) -> bool:
-        """Whether the project is inside `--only-project`, before any read is known."""
-        return self.only is None or project_id in self.only
 
 
 def ci_edge(hecho: Hecho) -> tuple[str, int] | None:
@@ -781,11 +731,7 @@ def decide(
         machine=friendly_machine_name(foto.machine),
         default_provider=default_provider,
     )
-    resets = frozenset(
-        event.fields["project_id"]
-        for event in quota.events
-        if event.name == "quota_wait_enter"
-    )
+    resets = quota.entered
     blocked = quota.blocked
     # A silenced project gets no provider notice; the decision is made here, like every
     # other hold, so a rehearsal and a real tick answer the same.

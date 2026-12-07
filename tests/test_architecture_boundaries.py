@@ -104,8 +104,8 @@ class TestOnlyProjectsIsReadInOnePlace(unittest.TestCase):
         found = only_projects_reads()
         self.assertEqual(len(found), 1, f"read in: {found}")
         self.assertTrue(
-            found[0].startswith("timbre/decide.py:"),
-            f"`only_projects` belongs in decide.View.of, read in {found[0]}",
+            found[0].startswith("timbre/plan.py:"),
+            f"`only_projects` belongs in plan.View.of, read in {found[0]}",
         )
 
     def test_the_lint_catches_a_second_read(self) -> None:

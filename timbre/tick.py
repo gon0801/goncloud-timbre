@@ -4,16 +4,17 @@
 every step it names is one method of `TickEnv`, and the judgement lives in
 `decide` while the actions live in `delivery`.
 
-`TickConfig.dry_run` is read here and nowhere else: `TickEnv.outlet` picks a
-`RealOutlet` or a `DryOutlet` once, and the null lock goes with the rehearsal.
-Everything after that asks the outlet it was given, so no other module of the
-package can take a second opinion on what a rehearsal is.
+`TickConfig.dry_run` is read here and nowhere else: `TickEnv.build` picks one mode
+object, and that object owns the lock, the destination of the events, the
+corruption marker, the repository cache and what `finish` saves. `run` keeps the
+ledger, the Foto and the outlet as its own locals, so no phase hands state to the
+next one through the environment.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
@@ -34,7 +35,7 @@ from timbre.decide import (
 )
 from timbre.delivery import deliver_remigrated, execute
 from timbre.guard import ActionGuard, CommandRunner, Notifier, make_ssh_telegram_notifier
-from timbre.outlets import DryOutlet, Outlet, RealOutlet
+from timbre.outlets import DryOutlet, NotifyOutcome, Outlet, RealOutlet
 from timbre.lector import read_foto, resolve_ao_binary
 from timbre.ledger import AlertPhase, Ledger, QueuedAlert, RetryContext
 from timbre.models import (
@@ -44,6 +45,7 @@ from timbre.models import (
     Foto,
     FotoOk,
     ReadOutcome,
+    SessionSnapshot,
     format_utc_timestamp,
 )
 from timbre.quota import after_probes
@@ -99,14 +101,213 @@ class UnsilenceResult:
     status: Literal["removed", "not_found", "busy"]
 
 
+# -- the two modes --------------------------------------------------------------------
+
+
+class _RealMode:
+    """The real tick's share: it takes the lock and writes what the tick decides."""
+
+    def __init__(
+        self,
+        *,
+        state_dir: Path,
+        actions: list[dict[str, Any]],
+        notifier: Notifier,
+        client: AoClient,
+    ) -> None:
+        self.state_dir = state_dir
+        self.state_path = state_dir / "state.json"
+        self.silence_path = state_dir / "silence.json"
+        self.marker_path = state_dir / ".state_corruption_notified.json"
+        self.actions = actions
+        self.notifier = notifier
+        self.client = client
+
+    def lock(self) -> AbstractContextManager[bool]:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        return _acquired(OsLock(self.state_dir / "timbre.tick.lock"))
+
+    def record(self, event: dict[str, Any]) -> None:
+        """Keep the event for the report and append it to the log."""
+        self.actions.append(event)
+        append_jsonl(self.state_dir / "events.jsonl", event)
+
+    def mark_clean(self) -> None:
+        """A tick that read the state whole takes the corruption marker with it."""
+        if not self.marker_path.exists():
+            return
+        try:
+            self.marker_path.unlink()
+        except OSError:
+            pass
+
+    def notify_corruption(
+        self, exc: StateCorruptionError, text: str, at: datetime
+    ) -> tuple[bool, bool]:
+        """One Telegram per file fingerprint, and the marker that remembers it."""
+        fingerprint = file_fingerprint(exc.path, stat_fallback=True)
+        if _read_marker(self.marker_path) == fingerprint:
+            return False, True
+        notified = self.notifier(text).ok
+        if notified:
+            atomic_write_json(
+                self.marker_path,
+                {
+                    "fingerprint": fingerprint,
+                    "path": str(exc.path),
+                    "notified_at": format_utc_timestamp(at),
+                },
+            )
+        return notified, False
+
+    @property
+    def repo_cache_path(self) -> Path | None:
+        return self.state_dir / "repo_cache.json"
+
+    def outlet(
+        self,
+        *,
+        guard: ActionGuard,
+        ledger: Ledger,
+        silence: SilenceStore,
+        tel: Telemetry,
+    ) -> Outlet:
+        return RealOutlet(
+            client=self.client,
+            guard=guard,
+            ao_bin=self.client.ao_bin,
+            tel=tel,
+            ledger=ledger,
+            state_path=self.state_path,
+            notifier=self.notifier,
+            silence=silence,
+            silence_path=self.silence_path,
+        )
+
+    def contract_alert(
+        self,
+        alert: DavidAlert,
+        ledger: Ledger,
+        outlet: Outlet,
+        at: datetime,
+    ) -> NotifyOutcome | None:
+        """The once-per-template warning: not said twice, saved before it goes out."""
+        if ledger.already_said(alert.fact_key):
+            return None
+        ledger.prune(at)
+        return outlet.notify_once(alert, at)
+
+    def close(
+        self,
+        plan: Plan,
+        ledger: Ledger,
+        foto: Foto,
+        outlet: Outlet,
+        tel: Telemetry,
+        config: TickConfig,
+    ) -> None:
+        """Close the provider machine and advance the baseline."""
+        at = foto.captured_at
+        ledger.quota, probe_events = after_probes(
+            ledger.quota,
+            delivered=ledger.marks.delivered,
+            projects=plan.quota_scope,
+            now=at,
+        )
+        tel.emit_all(event.to_dict(at) for event in probe_events)
+        ledger.baseline, baseline_events = plan.baseline.advance(
+            foto,
+            processed=plan.view.processed,
+            pr_frozen=plan.view.pr_frozen | frozenset(plan.quota.blocked),
+            kept_ci=plan.kept_ci(ledger.marks.delivered),
+            delivered=ledger.marks.delivered,
+            cut_fresh_seconds=config.detector.cut_turn_fresh_seconds,
+            now=at,
+        )
+        tel.emit_all(baseline_events)
+        outlet.checkpoint()
+
+
+class _DryMode:
+    """The rehearsal's share: it announces what the tick would do and writes nothing."""
+
+    def __init__(
+        self,
+        *,
+        actions: list[dict[str, Any]],
+        ao_bin: str,
+    ) -> None:
+        self.ao_bin = ao_bin
+        self.actions = actions
+
+    def lock(self) -> AbstractContextManager[bool]:
+        return nullcontext(True)
+
+    def record(self, event: dict[str, Any]) -> None:
+        self.actions.append(event)
+
+    def mark_clean(self) -> None:
+        return None
+
+    def notify_corruption(
+        self, exc: StateCorruptionError, text: str, at: datetime
+    ) -> tuple[bool, bool]:
+        return False, False
+
+    @property
+    def repo_cache_path(self) -> Path | None:
+        return None
+
+    def outlet(
+        self,
+        *,
+        guard: ActionGuard,
+        ledger: Ledger,
+        silence: SilenceStore,
+        tel: Telemetry,
+    ) -> Outlet:
+        return DryOutlet(
+            guard=guard,
+            ao_bin=self.ao_bin,
+            tel=tel,
+            silence=silence,
+            ledger=ledger,
+        )
+
+    def contract_alert(
+        self,
+        alert: DavidAlert,
+        ledger: Ledger,
+        outlet: Outlet,
+        at: datetime,
+    ) -> NotifyOutcome | None:
+        """A rehearsal announces it even while a copy waits in the queue, as it always did."""
+        if ledger.marks.delivered(alert.fact_key):
+            return None
+        return outlet.notify_david(alert, at)
+
+    def close(
+        self,
+        plan: Plan,
+        ledger: Ledger,
+        foto: Foto,
+        outlet: Outlet,
+        tel: Telemetry,
+        config: TickConfig,
+    ) -> None:
+        return None
+
+
+_Mode = _RealMode | _DryMode
+
+
 @dataclass
 class TickEnv:
-    """Everything one tick needs, built once: paths, clock, telemetry and outlets."""
+    """Everything one tick needs, built once: paths, clock, telemetry and its mode."""
 
     state_dir: Path
     machine: str
     runner: CommandRunner | None
-    notifier: Notifier
     ao_bin: str | None
     gh_bin: str | None
     config: TickConfig
@@ -115,13 +316,11 @@ class TickEnv:
     now_dt: datetime
     ao: AoClient
     tel: Telemetry
+    mode: _Mode
     silence: SilenceStore = field(default_factory=SilenceStore)
-    ledger: Ledger | None = None
-    outlet: Outlet | None = None
-    foto: Foto | None = None
+    # A result of `load`, not state handed to the next phase: `cli` names the file a
+    # `state_error` found after the run reported it.
     error: StateCorruptionError | None = None
-    actions: list[dict[str, Any]] = field(default_factory=list)
-    captured_at: datetime | None = None
 
     # -- building ---------------------------------------------------------------------
 
@@ -142,89 +341,55 @@ class TickEnv:
         now_dt = (now() if now is not None else datetime.now(timezone.utc)).astimezone(
             timezone.utc
         )
-        env = cls(
+        client = AoClient(
+            runner,
+            ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao"),
+            AO_READ_TIMEOUT_SECONDS,
+        )
+        telegram = notifier if notifier is not None else make_ssh_telegram_notifier()
+        actions: list[dict[str, Any]] = []
+        mode: _Mode = (
+            _DryMode(actions=actions, ao_bin=client.ao_bin)
+            if config.dry_run
+            else _RealMode(
+                state_dir=state_dir,
+                actions=actions,
+                notifier=telegram,
+                client=client,
+            )
+        )
+        return cls(
             state_dir=state_dir,
             machine=resolved,
             runner=runner,
-            notifier=notifier if notifier is not None else make_ssh_telegram_notifier(),
             ao_bin=ao_bin,
             gh_bin=gh_bin,
             config=config,
             now=now,
             commit=code_commit(),
             now_dt=now_dt,
-            ao=AoClient(
-                runner,
-                ao_bin if ao_bin is not None else (resolve_ao_binary() or "ao"),
-                AO_READ_TIMEOUT_SECONDS,
-            ),
-            tel=Telemetry(lambda event: env.record(event), now=lambda: env.now_dt),
+            ao=client,
+            mode=mode,
+            tel=Telemetry(lambda event: mode.record(event), now=lambda: now_dt),
         )
-        return env
-
-    @property
-    def state_path(self) -> Path:
-        return self.state_dir / "state.json"
-
-    @property
-    def silence_path(self) -> Path:
-        return self.state_dir / "silence.json"
-
-    def record(self, event: dict[str, Any]) -> None:
-        """Keep the event for the report and, in a real tick, append it to the log."""
-        self.actions.append(event)
-        if not self.config.dry_run:
-            append_jsonl(self.state_dir / "events.jsonl", event)
 
     # -- the parts of the tick --------------------------------------------------------
 
-    @contextmanager
-    def lock(self) -> Iterator[bool]:
-        """Hold the tick lock; a rehearsal takes none at all."""
-        if self.config.dry_run:
-            with nullcontext(True):
-                yield True
-            return
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        with OsLock(self.state_dir / "timbre.tick.lock") as held:
-            yield held.acquired
-
     def load(self) -> Ledger | None:
         """Load the ledger and the silences; a corrupt file stops the tick once per fingerprint."""
-        marker = self.state_dir / ".state_corruption_notified.json"
         try:
-            self.ledger = Ledger.load(self.state_path)
-            self.silence = SilenceStore.load(self.silence_path)
+            ledger = Ledger.load(self.state_dir / "state.json")
+            self.silence = SilenceStore.load(self.state_dir / "silence.json")
         except StateCorruptionError as exc:
             self.error = exc
-            self._state_error(exc, marker)
+            self._state_error(exc)
             return None
-        if not self.config.dry_run and marker.exists():
-            try:
-                marker.unlink()
-            except OSError:
-                pass
-        return self.ledger
+        self.mode.mark_clean()
+        return ledger
 
-    def _state_error(self, exc: StateCorruptionError, marker: Path) -> None:
+    def _state_error(self, exc: StateCorruptionError) -> None:
         text = state_corruption_text(self.machine, exc.path)
-        fingerprint = file_fingerprint(exc.path, stat_fallback=True)
-        notified = False
-        deduped = False
-        if not self.config.dry_run:
-            if _read_marker(marker) == fingerprint:
-                deduped = True
-            else:
-                notified = self.notifier(text).ok
-                if notified:
-                    atomic_write_json(
-                        marker,
-                        {
-                            "fingerprint": fingerprint,
-                            "path": str(exc.path),
-                            "notified_at": format_utc_timestamp(self.now_dt),
-                        },
-                    )
+        notified, deduped = self.mode.notify_corruption(exc, text, self.now_dt)
         self.tel.emit(
             "state_corruption_error",
             ts=format_utc_timestamp(self.now_dt),
@@ -235,7 +400,7 @@ class TickEnv:
             deduped=deduped,
         )
 
-    def early(self) -> None:
+    def early(self, ledger: Ledger, outlet: Outlet) -> None:
         """The alerts that do not depend on the photo, before AO is read.
 
         The queue only carries Telegrams, so the outlet this phase needs never sends:
@@ -243,18 +408,17 @@ class TickEnv:
         after a migration sounds here too, because the first write of the tick would
         turn it into v2 and take the warning's evidence with it.
         """
-        self.outlet_for()
-        self.outlet.retry_alerts(
+        outlet.retry_alerts(
             AlertPhase.EARLY,
             RetryContext(
-                only=View.of(None, self.config).only,
-                silenced=self.outlet.silenced_projects(),
+                view=View.of(None, self.config),
+                silenced=outlet.silenced_projects(),
             ),
             self.tel,
         )
-        alert = remigrated_alert(self.ledger, self.machine)
+        alert = remigrated_alert(ledger, self.machine)
         if alert is not None:
-            deliver_remigrated(alert, self.outlet, self.tel, self.now_dt)
+            deliver_remigrated(alert, outlet, self.tel, self.now_dt)
 
     def read(self) -> ReadOutcome:
         """Read the current Foto; a rehearsal never writes the repo cache."""
@@ -263,33 +427,9 @@ class TickEnv:
             runner=self.runner,
             ao_bin=self.ao_bin,
             gh_bin=self.gh_bin,
-            repo_cache_path=None if self.config.dry_run else self.state_dir / "repo_cache.json",
+            repo_cache_path=self.mode.repo_cache_path,
             now=self.now,
         )
-
-    def outlet_for(self) -> Outlet:
-        """The one branch of the tick: a rehearsal announces, a real tick acts."""
-        guard = ActionGuard(self.foto.sessions if self.foto is not None else ())
-        if self.config.dry_run:
-            self.outlet = DryOutlet(
-                guard=guard,
-                ao_bin=self.ao.ao_bin,
-                tel=self.tel,
-                silence=self.silence,
-                ledger=self.ledger,
-            )
-        else:
-            self.outlet = RealOutlet(
-                client=self.ao,
-                guard=guard,
-                ao_bin=self.ao.ao_bin,
-                ledger=self.ledger,
-                state_path=self.state_path,
-                notifier=self.notifier,
-                silence=self.silence,
-                silence_path=self.silence_path,
-            )
-        return self.outlet
 
     def run(
         self,
@@ -301,26 +441,27 @@ class TickEnv:
 
         `run_tick` and `cli._emit_plan` share this sequence, so the tick and its
         `detect --state-dir` rehearsal cannot drift: lock, state, early phase, read,
-        outlet, prune, decide, execute, finish and report happen here and nowhere else.
+        outlet, prune, decide, execute, close and report happen here and nowhere else.
         A stored Foto is passed as a `read` that returns it without touching AO, and
         its provider lookup is injected too.
         """
-        with self.lock() as held:
+        with self.mode.lock() as held:
             if not held:
                 return self.report("busy")
-            if self.load() is None:
+            ledger = self.load()
+            if ledger is None:
                 return self.report("state_error")
-            self.early()
-            outcome_read = self.read() if read is None else read()
-            if not isinstance(outcome_read, FotoOk):
-                return self.report_stop(outcome_read)
-            self.captured_at = outcome_read.foto.captured_at
-            self.foto = outcome_read.foto
-            self.outlet_for()
-            self.ledger.prune(outcome_read.foto.captured_at)
+            outlet = self.outlet_for(ledger, ())
+            self.early(ledger, outlet)
+            outcome = self.read() if read is None else read()
+            if not isinstance(outcome, FotoOk):
+                return self.report_stop(outcome, ledger, outlet)
+            foto = outcome.foto
+            outlet = self.outlet_for(ledger, foto.sessions)
+            ledger.prune(foto.captured_at)
             plan = decide(
-                outcome_read.foto,
-                self.ledger,
+                foto,
+                ledger,
                 self.silence,
                 self.config,
                 default_provider=(
@@ -329,16 +470,27 @@ class TickEnv:
                     else default_provider
                 ),
             )
-            execute(plan, self.ledger, self.outlet, self.tel, self.config)
-            self.finish(plan)
+            execute(plan, ledger, outlet, self.tel)
+            self.mode.close(plan, ledger, foto, outlet, self.tel, self.config)
             return self.report(
                 "ok",
-                ao_version=outcome_read.foto.ao_version,
+                ao_version=foto.ao_version,
                 hechos_count=plan.hechos_count,
-                machine=outcome_read.foto.machine,
+                machine=foto.machine,
             )
 
-    def report_stop(self, outcome: DaemonOffline | CliContractError) -> TickReport:
+    def outlet_for(self, ledger: Ledger, sessions: Sequence[SessionSnapshot]) -> Outlet:
+        """The tick's outlet for these sessions: the mode decides which one it builds."""
+        return self.mode.outlet(
+            guard=ActionGuard(sessions),
+            ledger=ledger,
+            silence=self.silence,
+            tel=self.tel,
+        )
+
+    def report_stop(
+        self, outcome: DaemonOffline | CliContractError, ledger: Ledger, outlet: Outlet
+    ) -> TickReport:
         """A read that stopped the tick: silent when AO is down, one Telegram per template."""
         if isinstance(outcome, DaemonOffline):
             self.tel.emit(
@@ -348,10 +500,12 @@ class TickEnv:
                 reason=outcome.reason,
             )
             return self.report("daemon_offline")
-        self._contract_error(outcome)
+        self._contract_error(outcome, ledger, outlet)
         return self.report("cli_contract_error", ao_version=outcome.ao_version)
 
-    def _contract_error(self, outcome: CliContractError) -> None:
+    def _contract_error(
+        self, outcome: CliContractError, ledger: Ledger, outlet: Outlet
+    ) -> None:
         """A global command broke its contract: one alert per machine, version and template."""
         drift_key = timbre_keys.drift(self.machine, outcome.ao_version, outcome.command)
         text = stopped_contract_text(
@@ -363,19 +517,7 @@ class TickEnv:
         alert = DavidAlert(
             fact_key=drift_key, text=text, kind="cli_contract_error"
         )
-        notified = False
-        if self.ledger.marks.delivered(drift_key):
-            pass
-        elif self.config.dry_run:
-            # The base rehearsed this only while the key was undelivered; the queue is
-            # never consulted in a rehearsal, exactly as before.
-            if self.outlet is None:
-                self.outlet_for()
-            self.outlet.notify_david(alert, self.now_dt)
-        elif not self.ledger.alerts.queued(drift_key):
-            self.ledger.prune(self.now_dt)
-            out = self.outlet.notify_once(alert, self.now_dt)
-            notified = bool(out is not None and out.ok)
+        out = self.mode.contract_alert(alert, ledger, outlet, self.now_dt)
         self.tel.emit(
             "cli_contract_error",
             ts=format_utc_timestamp(self.now_dt),
@@ -384,33 +526,8 @@ class TickEnv:
             command=outcome.command,
             detail=outcome.detail,
             drift_key=drift_key,
-            notified=notified,
+            notified=bool(out is not None and out.ok),
         )
-
-    def finish(self, plan: Plan) -> None:
-        """Close the provider machine and advance the baseline; a rehearsal writes nothing."""
-        if self.config.dry_run:
-            return
-        ledger = self.ledger
-        at = self.captured_at
-        ledger.quota, probe_events = after_probes(
-            ledger.quota,
-            delivered=ledger.marks.delivered,
-            projects=plan.quota_scope,
-            now=at,
-        )
-        self.tel.emit_all(event.to_dict(at) for event in probe_events)
-        ledger.baseline, baseline_events = plan.baseline.advance(
-            self.foto,
-            processed=plan.view.processed,
-            pr_frozen=plan.view.pr_frozen | frozenset(plan.quota.blocked),
-            kept_ci=plan.kept_ci(ledger.marks.delivered),
-            delivered=ledger.marks.delivered,
-            cut_fresh_seconds=self.config.detector.cut_turn_fresh_seconds,
-            now=at,
-        )
-        self.tel.emit_all(baseline_events)
-        self.outlet.checkpoint()
 
     def report(
         self,
@@ -422,7 +539,7 @@ class TickEnv:
     ) -> TickReport:
         return TickReport(
             status=status,
-            actions=tuple(self.actions),
+            actions=tuple(self.mode.actions),
             hechos_count=hechos_count,
             machine=machine if machine is not None else self.machine,
             ao_version=ao_version,
@@ -440,6 +557,13 @@ def _read_marker(path: Path) -> str | None:
     if isinstance(payload, dict) and isinstance(payload.get("fingerprint"), str):
         return payload["fingerprint"]
     return None
+
+
+@contextmanager
+def _acquired(lock: OsLock) -> Iterator[bool]:
+    """The lock's own context, narrowed to the one answer the tick needs."""
+    with lock as held:
+        yield held.acquired
 
 
 def unsilence_project(
