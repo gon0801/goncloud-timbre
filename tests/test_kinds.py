@@ -356,5 +356,43 @@ class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
         self.assert_sounds_once()
 
 
+    def test_a_rerun_under_a_silence_keeps_the_pending_baseline_for_the_next_head(self) -> None:
+        """A delivered key must not release the edge: the next head still sounds.
+
+        The rerun on the same head derives the key that was delivered before, and the
+        silence holds it. That hold keeps the baseline pending, so a head first seen
+        already terminal after the silence is news.
+        """
+        self.tick(_utc(9, 0))
+        self.finish_ci(_utc(9, 2))
+        self.tick(_utc(9, 2))
+        self.assertEqual(len(self.world.sends), 1, "el aviso de sha-13 se entrega")
+
+        self.silence("silence", "add", "proj-a", "--reason", "manual")
+        pr = self.world.prs[0]
+        pr.ci, pr.updated_at = "pending", _stamp(_utc(9, 3))  # a rerun on the same head
+        self.tick(_utc(9, 3))
+        pr.ci, pr.updated_at = "passing", _stamp(_utc(9, 4))  # it finishes, same key
+        report = self.tick(_utc(9, 4))
+        self.assertEqual(len(self.world.sends), 1, "una clave ya entregada no se repite")
+        self.assertIn(
+            ("held_ci_done", "proj-a", 13),
+            [(a["event"], a.get("project_id"), a.get("pr")) for a in report.actions],
+            "el borde del F2b retenido se conserva",
+        )
+
+        self.silence("silence", "rm", "proj-a")
+        pr.head_sha, pr.ci, pr.updated_at = "sha-14", "failing", _stamp(_utc(9, 5))
+        self.tick(_utc(9, 5))
+        self.assertEqual(len(self.world.sends), 2, f"sends: {self.world.sends}")
+        message = self.world.sends[-1][self.world.sends[-1].index("--message") + 1]
+        self.assertIn("[TIMBRE] F2_ci_done (proj-a): PR #13 en sha-14: CI terminó con fallo", message)
+        self.assertTrue(
+            Ledger.load(self.state_dir / "state.json").marks.delivered(
+                "f2b:proj-a:pr13:sha-14:failing"
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

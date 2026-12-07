@@ -349,9 +349,10 @@ class Plan:
 
     `held_ci` is what the detector kept back (an edge whose worker may still push) and
     `ci_facts` carries every CI fact of this tick with its edge. A fact's edge is kept
-    while its mark says it was not delivered, whatever held it or made it wait; a
-    delivered one releases it. So a silence, a quota, a busy coordinator, a send error
-    and an escalation all keep the same evidence, and the F2b sounds once it is gone.
+    while a filter held it, whatever its mark says, and while its mark says this tick
+    did not deliver it. A hold is not delivery: a rerun of the same head derives a key
+    that was already delivered, and letting that mark release the edge would move the
+    baseline past `pending` for the head that comes next.
     """
 
     view: View
@@ -372,15 +373,22 @@ class Plan:
     cut_events: tuple[dict[str, Any], ...] = ()
     reports_error: str | None = None
 
+    def _held_keys(self) -> frozenset[str]:
+        """The fact keys the filters kept out of the notices this tick."""
+        return frozenset(item.hecho.fact_key for item in self.held)
+
     def kept_ci(self, delivered: Callable[[str], bool]) -> frozenset[tuple[str, int]]:
-        """The edges `Baseline.advance` keeps: the detector's holds and every undelivered fact."""
+        """The edges `Baseline.advance` keeps: the detector's holds, held facts, undelivered ones."""
+        held_keys = self._held_keys()
         return self.held_ci | frozenset(
-            edge for edge, fact_key in self.ci_facts if not delivered(fact_key)
+            edge
+            for edge, fact_key in self.ci_facts
+            if fact_key in held_keys or not delivered(fact_key)
         )
 
     def held_ci_events(self) -> frozenset[tuple[str, int]]:
         """The edges this tick reports as held, before any notice went out."""
-        held_keys = {item.hecho.fact_key for item in self.held}
+        held_keys = self._held_keys()
         return self.held_ci | frozenset(
             edge for edge, fact_key in self.ci_facts if fact_key in held_keys
         )

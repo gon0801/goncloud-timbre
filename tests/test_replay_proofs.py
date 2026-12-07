@@ -610,21 +610,26 @@ def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = 
 class TestReplayDiffSeesRegressions(unittest.TestCase):
     """End to end through `main`: the base is this checkout, the head a mutated copy."""
 
-    # `Plan.kept_ci` keeps a CI edge while its fact is undelivered. Before PR-F2b a
-    # silenced fact lost it, and that is the one edit these tests put in a copy.
+    # `Plan.kept_ci` keeps a CI edge while a filter holds its fact, or while the fact
+    # was not delivered. Before PR-F2b a silenced fact lost it, and that is the one
+    # edit these tests put in a copy.
     KEPT_CI = (
+        "        held_keys = self._held_keys()\n"
         "        return self.held_ci | frozenset(\n"
-        "            edge for edge, fact_key in self.ci_facts if not delivered(fact_key)\n"
+        "            edge\n"
+        "            for edge, fact_key in self.ci_facts\n"
+        "            if fact_key in held_keys or not delivered(fact_key)\n"
         "        )\n"
     )
     LOST_ON_SILENCE = (
-        "        silenced = {\n"
+        "        held_keys = {\n"
         "            item.hecho.fact_key for item in self.held\n"
         "            if item.reason is HoldReason.SILENCED\n"
         "        }\n"
         "        return self.held_ci | frozenset(\n"
-        "            edge for edge, fact_key in self.ci_facts\n"
-        "            if not delivered(fact_key) and fact_key not in silenced\n"
+        "            edge\n"
+        "            for edge, fact_key in self.ci_facts\n"
+        "            if fact_key not in held_keys and not delivered(fact_key)\n"
         "        )\n"
     )
 
