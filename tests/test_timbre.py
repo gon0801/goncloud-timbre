@@ -27,11 +27,10 @@ from timbre.tick import run_tick
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _f1_summary,
     _make_ao_session_json,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestActionGuard(unittest.TestCase):
@@ -208,8 +207,8 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
         self.session_id = self.payload["session"]["id"]
         self.project_id = self.payload["session"]["projectId"]
 
-    def _world(self, payload: dict[str, Any] | None = None) -> FakeAoWorld:
-        return FakeAoWorld(
+    def _world(self, payload: dict[str, Any] | None = None) -> AoWorld:
+        return AoWorld(
             projects=[{"id": self.project_id, "repo": None}],
             sessions=[
                 _make_ao_session_json(
@@ -234,7 +233,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             world = self._world()
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             report = run_tick(
                 state_dir=state_dir,
@@ -287,7 +286,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                         state_dir=Path(td),
                         machine="Gon-PC",
                         runner=world,
-                        notifier=FakeNotifier(),
+                        notifier=FakeTelegram(),
                         ao_bin="ao",
                         now=lambda: tick_at,
                     )
@@ -310,7 +309,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 state_dir=Path(td),
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: self.TICK_AT,
             )
@@ -327,7 +326,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 entry["summary"] = "x" * 200
                 break
         with tempfile.TemporaryDirectory() as td:
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "comparativa-encargos-1g3jgj4r", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -351,7 +350,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 state_dir=Path(td),
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: self.TICK_AT,
             )
@@ -408,7 +407,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 state_dir=Path(td),
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 1, 4, 0),
             )
@@ -423,7 +422,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
     def test_a_cut_seen_while_the_coordinator_was_busy_is_still_delivered(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             # Tick 1: the coordinator is working, so the notice is deferred.
             busy = self._world(self._cut_payload())
@@ -524,7 +523,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
             },
         }
 
-    def _busy_tick(self, state_dir: Path, notifier: FakeNotifier, at: datetime) -> None:
+    def _busy_tick(self, state_dir: Path, notifier: FakeTelegram, at: datetime) -> None:
         busy = self._world(self._cut_payload())
         busy.sessions[0] = _make_ao_session_json(
             session_id="goncloud-orbit-32",
@@ -547,7 +546,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
     def test_a_remembered_cut_expires_with_the_cut_not_with_the_reading(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             # First seen 14 min 53 s after the cut: still worth telling.
             self._busy_tick(state_dir, notifier, _utc(2026, 11, 24, 1, 17, 59))
             world = self._world()
@@ -571,7 +570,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
     def test_a_remembered_cut_goes_to_the_orchestrator_that_is_alive_now(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             self._busy_tick(state_dir, notifier, _utc(2026, 11, 24, 1, 4, 0))
 
             world = self._world()
@@ -610,7 +609,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
     def test_a_remembered_cut_replaces_that_sessions_f1(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             self._busy_tick(state_dir, notifier, _utc(2026, 11, 24, 1, 4, 0))
 
             world = self._world()
@@ -659,7 +658,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
     def test_a_directly_delivered_cut_covers_the_idle_spell_it_replaced(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             # Tick 1 delivers the cut, and the worker is idle by then.
             world = self._world(self._cut_payload())
             world.sessions[1] = _make_ao_session_json(
@@ -722,7 +721,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
     def test_a_cut_that_never_arrives_leaves_the_f1_free_to_sound(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             # The coordinator is busy, so the cut is only remembered.
             self._busy_tick(state_dir, notifier, _utc(2026, 11, 24, 1, 17, 59))
 
@@ -792,7 +791,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
     def test_recovering_a_lost_cut_covers_the_spell_it_was_sent_with(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             responses = [
                 CmdResult(1, "", "transient ipc write error"),
                 CmdResult(0, "ok", ""),
@@ -906,7 +905,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             world = self._world(payload)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="Gon-PC",

@@ -36,12 +36,11 @@ from timbre.tick import (
 )
 
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _seed_state,
     _write_reports_db,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ao_0159_session_get_60_orch_closed.json"
 PROJECT = "proj-10"
@@ -106,7 +105,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
         gh_errors_by_repo: dict[str, CmdResult] | None = None,
         prs_by_repo: dict[str, list[dict[str, Any]]] | None = None,
         extra_transcripts: dict[str, dict[str, Any]] | None = None,
-    ) -> FakeAoWorld:
+    ) -> AoWorld:
         sessions = [
             _make_ao_session_json(
                 session_id=ORCH,
@@ -132,7 +131,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
         }
         if extra_transcripts:
             transcripts.update(extra_transcripts)
-        return FakeAoWorld(
+        return AoWorld(
             ao_version="0.15.9",
             projects=[{"id": PROJECT, "repo": repo}],
             sessions=sessions,
@@ -145,17 +144,17 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
     def _tick(
         self,
         state_dir: Path,
-        world: FakeAoWorld,
+        world: AoWorld,
         at: datetime,
         *,
-        notifier: FakeNotifier | None = None,
+        notifier: FakeTelegram | None = None,
         config: TickConfig = TickConfig(),
     ):
         return run_tick(
             state_dir=state_dir,
             machine="mac.lan",
             runner=world,
-            notifier=notifier or FakeNotifier(),
+            notifier=notifier or FakeTelegram(),
             ao_bin="ao",
             gh_bin="gh",
             config=config,
@@ -178,7 +177,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
             )
             state_dir = Path(td) / "state"
             world = self._world(data_dir=ao_dir)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             for stamp in (
                 "2026-12-06T10:03:00Z",
@@ -207,7 +206,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td) / "state"
             world = self._world(orch_payload=self._open_payload())
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             report = self._tick(state_dir, world, _ts("2026-12-06T12:04:00Z"), notifier=notifier)
             self.assertEqual(report.status, "ok")
@@ -220,7 +219,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
     def test_residual_worker_activity_after_closure_reopens_and_f5_resumes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td) / "state"
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             # Tick 1: closed at 10:02:21Z -> 1 closure Telegram, 0 F5.
             closed_world = self._world()
@@ -246,7 +245,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
     def test_new_work_reopens_and_a_second_closure_sends_a_second_telegram(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td) / "state"
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             # Closure #1.
             self._tick(state_dir, self._world(), _ts("2026-12-06T10:03:00Z"), notifier=notifier)
@@ -307,7 +306,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
     def test_closure_mark_is_sticky_and_survives_seven_day_prune(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td) / "state"
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             world = self._world()
 
             self._tick(state_dir, world, _ts("2026-12-06T10:03:00Z"), notifier=notifier)
@@ -331,7 +330,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
             world = self._world()
 
             # Tick 1: Telegram fails -> queued in pending_david_alerts.
-            failing = FakeNotifier(ok=False, detail="ssh timeout")
+            failing = FakeTelegram(ok=False, detail="ssh timeout")
             self._tick(state_dir, world, _ts("2026-12-06T10:03:00Z"), notifier=failing)
             state1 = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
             self.assertEqual(len(state1["pending_david_alerts"]), 1)
@@ -340,7 +339,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
             # Tick 2 (even with AO offline, EARLY phase retries): delivered and marked sticky.
             offline_world = self._world()
             offline_world.daemon_offline = True
-            recovering = FakeNotifier(ok=True)
+            recovering = FakeTelegram(ok=True)
             report2 = self._tick(
                 state_dir, offline_world, _ts("2026-12-06T10:04:00Z"), notifier=recovering
             )
@@ -352,7 +351,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
             self.assertIs(state2["sent_keys"][f"f11:{PROJECT}:{ORCH}:id-4"]["sticky"], True)
 
             # Tick 3 (+10 days, AO back): still 0 repeats.
-            later = FakeNotifier(ok=True)
+            later = FakeTelegram(ok=True)
             self._tick(state_dir, world, _ts("2026-12-16T10:04:00Z"), notifier=later)
             self.assertEqual(later.messages, [])
 
@@ -363,7 +362,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
             (ao_dir / "ao.db").write_text("not sqlite", encoding="utf-8")
             state_dir = Path(td) / "state"
             world = self._world(data_dir=ao_dir)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             report = self._tick(state_dir, world, _ts("2026-12-06T12:04:00Z"), notifier=notifier)
             self.assertEqual(report.status, "ok")
@@ -382,7 +381,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
             world = self._world(
                 gh_errors_by_repo={REPO: CmdResult(1, "", "HTTP 502 Bad Gateway")}
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             report = self._tick(state_dir, world, _ts("2026-12-06T12:04:00Z"), notifier=notifier)
             self.assertEqual(report.status, "ok")
@@ -397,7 +396,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
     def test_rules_sync_turn_on_closed_coordinator_does_not_reopen_or_resend(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td) / "state"
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             # Tick 1: closure delivered.
             self._tick(state_dir, self._world(), _ts("2026-12-06T10:03:00Z"), notifier=notifier)
@@ -464,7 +463,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
                 },
             )
             world = self._world()
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             report = self._tick(state_dir, world, _ts("2026-12-06T10:03:00Z"), notifier=notifier)
             self.assertEqual(report.status, "ok")
@@ -480,7 +479,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
             silence.add(PROJECT, "manual", _ts("2026-12-06T10:00:00Z"))
             silence.save(state_dir / "silence.json")
             world = self._world()
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             self._tick(state_dir, world, _ts("2026-12-06T10:03:00Z"), notifier=notifier)
             self.assertEqual(notifier.messages, [])
@@ -503,7 +502,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td) / "state"
             world = self._world()
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             report = self._tick(
                 state_dir,
@@ -567,7 +566,7 @@ class TestTheClosedProjectOf20261206(unittest.TestCase):
     def test_the_tick_reads_ao_the_same_number_of_times_as_before(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             world = self._world()
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             self._tick(Path(td) / "state", world, _ts("2026-12-06T10:03:00Z"), notifier=notifier)
             self.assertEqual(len(notifier.messages), 1)
             self.assertIn("Encargo cerrado.", notifier.messages[0])

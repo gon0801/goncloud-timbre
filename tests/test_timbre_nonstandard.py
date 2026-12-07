@@ -22,11 +22,10 @@ from timbre.store import SilenceStore
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _pr_payload,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestDispatchFlows(unittest.TestCase):
@@ -43,7 +42,7 @@ class TestDispatchFlows(unittest.TestCase):
     def test_tick_dry_run_does_not_create_repo_cache_json(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             fresh_dir = Path(td) / "fresh-state"
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": "git@github.com:gon0801/repo-a.git"}],
                 prs_by_repo={"gon0801/repo-a": []},
             )
@@ -51,7 +50,7 @@ class TestDispatchFlows(unittest.TestCase):
             rc = main(
                 ["tick", "--dry-run", "--state-dir", str(fresh_dir), "--machine", "mac-test"],
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 stdout=buf,
@@ -61,9 +60,9 @@ class TestDispatchFlows(unittest.TestCase):
             self.assertFalse(fresh_dir.exists())
 
 
-    def _nonstandard_world(self, activity: str) -> FakeAoWorld:
+    def _nonstandard_world(self, activity: str) -> AoWorld:
         t0 = _utc(2026, 11, 23, 20, 30, 0)
-        return FakeAoWorld(
+        return AoWorld(
             projects=[{"id": "proj-a", "repo": None}],
             sessions=[
                 _make_ao_session_json(
@@ -88,7 +87,7 @@ class TestDispatchFlows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             world = self._nonstandard_world("waiting_input")
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             def tick(at: datetime):
                 return run_tick(
@@ -121,7 +120,7 @@ class TestDispatchFlows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             world = self._nonstandard_world("paused")
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             def tick(at: datetime):
                 return run_tick(
@@ -146,7 +145,7 @@ class TestDispatchFlows(unittest.TestCase):
         t0 = _utc(2026, 11, 23, 20, 30, 0)
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -166,7 +165,7 @@ class TestDispatchFlows(unittest.TestCase):
                 ],
                 turns_by_session={"w-a": [{"state": "completed"}]},
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="Gon-PC",
@@ -207,12 +206,12 @@ class TestDispatchFlows(unittest.TestCase):
         head = "abcdef1234567890"
         repo = "gon0801/repo-a"
 
-        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+        def tick(world: AoWorld, state_dir: Path, at: datetime):
             return run_tick(
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: at,
@@ -220,7 +219,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     _make_ao_session_json(
@@ -287,7 +286,7 @@ class TestDispatchFlows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             world = self._nonstandard_world("waiting_input")
-            notifier = FakeNotifier(ok=False)
+            notifier = FakeTelegram(ok=False)
 
             def tick(at: datetime):
                 return run_tick(
@@ -313,7 +312,7 @@ class TestDispatchFlows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             world = self._nonstandard_world("waiting_input")
-            notifier = FakeNotifier(ok=False)
+            notifier = FakeTelegram(ok=False)
 
             def tick(at: datetime):
                 return run_tick(
@@ -346,7 +345,7 @@ class TestDispatchFlows(unittest.TestCase):
                 entries={"proj-a": {"reason": "test", "since": "2026-11-23T20:00:00Z"}}
             ).save(state_dir / "silence.json")
             world = self._nonstandard_world("waiting_input")
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="Gon-PC",

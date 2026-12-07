@@ -33,105 +33,11 @@ from timbre.rules import (
     sync_project_rules,
 )
 
+from support.ao_world import AoWorld
+
 
 def _ok(payload: object) -> CmdResult:
     return CmdResult(returncode=0, stdout=json.dumps(payload), stderr="")
-
-
-def _ao_status_ready() -> dict[str, object]:
-    return {"state": "ready", "pid": 1234, "port": 3001, "health": "ok"}
-
-
-def _ao_version_ok() -> CmdResult:
-    return CmdResult(
-        returncode=0,
-        stdout="ao version 0.15.3 commit dec37bc9941e built 2026-11-16T15:58:11Z\n",
-        stderr="",
-    )
-
-
-class FakeProjectRunner:
-    """Stateful fake AO CommandRunner that tracks project rules across check/sync calls."""
-
-    def __init__(
-        self,
-        *,
-        project_id: str = "prueba-sandbox",
-        orchestrator_rules: str | None = None,
-        agent_rules: str | None = None,
-        status_result: CmdResult | None = None,
-        get_result: CmdResult | None = None,
-        set_result: CmdResult | None = None,
-        sessions: list[dict[str, object]] | None = None,
-        session_ls_result: CmdResult | None = None,
-        send_result: CmdResult | None = None,
-    ) -> None:
-        self.project_id = project_id
-        self.orchestrator_rules = orchestrator_rules
-        self.agent_rules = agent_rules
-        self.status_result = status_result
-        self.get_result = get_result
-        self.set_result = set_result
-        self.sessions = sessions or []
-        self.session_ls_result = session_ls_result
-        self.send_result = send_result
-        self.calls: list[tuple[str, ...]] = []
-        self.sends: list[tuple[str, ...]] = []
-
-    def __call__(self, cmd: list[str], timeout: float) -> CmdResult:
-        self.calls.append(tuple(cmd))
-        if cmd[1:] == ["status", "--json"]:
-            return self.status_result if self.status_result is not None else _ok(_ao_status_ready())
-        if cmd[1:] == ["--version"]:
-            return _ao_version_ok()
-        if cmd[1:] == ["project", "get", self.project_id, "--json"]:
-            if self.get_result is not None:
-                return self.get_result
-            config: dict[str, object] = {
-                "worker": {"agent": "opencode-v2"},
-                "orchestrator": {"agentConfig": {}},
-            }
-            if self.orchestrator_rules is not None:
-                config["orchestratorRules"] = self.orchestrator_rules
-            if self.agent_rules is not None:
-                config["agentRules"] = self.agent_rules
-            return _ok(
-                {
-                    "status": "ok",
-                    "project": {
-                        "id": self.project_id,
-                        "name": "Sandbox",
-                        "config": config,
-                    },
-                }
-            )
-        if len(cmd) >= 4 and cmd[1:4] == ["project", "set-config", self.project_id]:
-            if self.set_result is not None:
-                return self.set_result
-            idx = 4
-            while idx < len(cmd):
-                flag = cmd[idx]
-                if flag == "--orchestrator-rules":
-                    self.orchestrator_rules = cmd[idx + 1]
-                    idx += 2
-                elif flag == "--agent-rules":
-                    self.agent_rules = cmd[idx + 1]
-                    idx += 2
-                elif flag == "--json":
-                    idx += 1
-                else:
-                    raise AssertionError(f"Unexpected set-config flag: {flag!r} in {cmd!r}")
-            return _ok({"status": "ok", "project": {"id": self.project_id}})
-        if cmd[1:] == ["session", "ls", "-a", "--include-terminated", "--json"]:
-            if self.session_ls_result is not None:
-                return self.session_ls_result
-            return _ok({"data": self.sessions})
-        if cmd[1] == "send":
-            self.sends.append(tuple(cmd))
-            if self.send_result is not None:
-                return self.send_result
-            return CmdResult(returncode=0, stdout="ok\n", stderr="")
-        raise AssertionError(f"Unexpected command invoked: {cmd!r}")
 
 
 class TestMergeManagedBlock(unittest.TestCase):
@@ -218,7 +124,7 @@ class TestMergeManagedBlock(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_rules_bundle(custom_dir)
 
-            runner = FakeProjectRunner(project_id="proj-bad-bundle")
+            runner = AoWorld(project_id="proj-bad-bundle")
             with self.assertRaises(ValueError):
                 sync_project_rules(
                     "proj-bad-bundle",
@@ -294,7 +200,7 @@ class TestLoadRulesBundle(unittest.TestCase):
 class TestCheckAndSyncProjectRules(unittest.TestCase):
     def test_check_project_rules_out_of_sync_then_in_sync(self) -> None:
         bundle = load_rules_bundle()
-        runner_empty = FakeProjectRunner(project_id="proj-a")
+        runner_empty = AoWorld(project_id="proj-a")
         res_out = check_project_rules("proj-a", runner=runner_empty, ao_bin="/bin/ao")
         self.assertIsInstance(res_out, RulesCheckResult)
         assert isinstance(res_out, RulesCheckResult)
@@ -306,7 +212,7 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         self.assertEqual(len(res_out.orchestrator_hash), 12)
         self.assertEqual(len(res_out.expected_agent_hash), 12)
 
-        runner_synced = FakeProjectRunner(
+        runner_synced = AoWorld(
             project_id="proj-a",
             orchestrator_rules=merge_managed_block("Custom orch.", bundle.orchestrator_rules),
             agent_rules=merge_managed_block("Custom worker.", bundle.agent_rules),
@@ -321,14 +227,14 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         self.assertEqual(res_in.agent_hash, res_in.expected_agent_hash)
 
     def test_check_project_rules_returns_daemon_offline_and_contract_error(self) -> None:
-        offline_runner = FakeProjectRunner(
+        offline_runner = AoWorld(
             project_id="proj-a",
             status_result=CmdResult(returncode=1, stdout="", stderr="daemon is not running\n"),
         )
         offline = check_project_rules("proj-a", runner=offline_runner, ao_bin="/bin/ao")
         self.assertIsInstance(offline, DaemonOffline)
 
-        malformed_runner = FakeProjectRunner(
+        malformed_runner = AoWorld(
             project_id="proj-a",
             get_result=_ok({"status": "ok"}),
         )
@@ -342,7 +248,7 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
     ) -> None:
         existing_orch = "# Reglas propias del proyecto\nRespeta el congelado de viernes."
         existing_agent = "# Reglas worker del proyecto\nCorre pytest antes de subir."
-        runner = FakeProjectRunner(
+        runner = AoWorld(
             project_id="proj-safe",
             orchestrator_rules=existing_orch,
             agent_rules=existing_agent,
@@ -384,7 +290,7 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
 
     def test_sync_updates_only_the_drifted_field(self) -> None:
         bundle = load_rules_bundle()
-        runner = FakeProjectRunner(
+        runner = AoWorld(
             project_id="proj-partial",
             orchestrator_rules=merge_managed_block("", bundle.orchestrator_rules),
             agent_rules="Solo reglas locales",
@@ -399,7 +305,7 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         self.assertIn("--agent-rules", res.argv)
 
     def test_sync_dry_run_returns_exact_argv_without_calling_set_config(self) -> None:
-        runner = FakeProjectRunner(project_id="proj-dry")
+        runner = AoWorld(project_id="proj-dry")
         res = sync_project_rules("proj-dry", dry_run=True, runner=runner, ao_bin="/bin/ao")
         self.assertIsInstance(res, RulesSyncResult)
         assert isinstance(res, RulesSyncResult)
@@ -421,7 +327,7 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         agent_crlf = merge_managed_block("Custom worker.", bundle.agent_rules).replace(
             "\n", "\r\n"
         )
-        runner = FakeProjectRunner(
+        runner = AoWorld(
             project_id="proj-win",
             orchestrator_rules=orch_crlf,
             agent_rules=agent_crlf,
@@ -443,7 +349,7 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         self.assertFalse(any("set-config" in c for c in runner.calls))
 
     def test_rules_status_contract_drift_returns_cli_contract_error(self) -> None:
-        drift_runner = FakeProjectRunner(
+        drift_runner = AoWorld(
             project_id="proj-drift",
             status_result=CmdResult(
                 returncode=1, stdout="", stderr="Error: unknown flag: --json\n"
@@ -459,7 +365,7 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         assert isinstance(synced, CliContractError)
         self.assertEqual(synced.command, "ao status --json")
 
-        timeout_runner = FakeProjectRunner(
+        timeout_runner = AoWorld(
             project_id="proj-timeout",
             status_result=CmdResult(
                 returncode=124,
@@ -480,7 +386,7 @@ class TestCheckAndSyncProjectRules(unittest.TestCase):
         # B3: the tick reads a timeout as AO being down; `rules sync` used to call the
         # same timeout a broken contract and exit 3.
         stderr = "command timed out after 10.0s: /bin/ao project set-config proj-slow --json"
-        runner = FakeProjectRunner(
+        runner = AoWorld(
             project_id="proj-slow",
             set_result=CmdResult(returncode=124, stdout="", stderr=stderr),
         )
@@ -518,7 +424,7 @@ class TestRulesCli(unittest.TestCase):
         self.assertIn("WORKER", out_human.getvalue())
 
     def test_cli_rules_check_returns_4_when_out_of_sync_and_0_when_in_sync(self) -> None:
-        runner = FakeProjectRunner(project_id="proj-cli")
+        runner = AoWorld(project_id="proj-cli")
 
         out_before = io.StringIO()
         rc_before = main(
@@ -573,7 +479,7 @@ class TestRulesCli(unittest.TestCase):
     def test_cli_rules_check_propagates_offline_and_contract_error_and_custom_rules_dir(
         self,
     ) -> None:
-        offline_runner = FakeProjectRunner(
+        offline_runner = AoWorld(
             project_id="proj-off",
             status_result=CmdResult(returncode=1, stdout="", stderr="connection refused\n"),
         )
@@ -586,7 +492,7 @@ class TestRulesCli(unittest.TestCase):
         )
         self.assertEqual(rc_off, EXIT_DAEMON_OFFLINE)
 
-        bad_runner = FakeProjectRunner(
+        bad_runner = AoWorld(
             project_id="proj-bad",
             get_result=_ok({"status": "ok", "project": "not-an-object"}),
         )
@@ -634,8 +540,8 @@ def _ao_session(
 
 
 class TestLiveCoordinatorsHearNewRules(unittest.TestCase):
-    def _runner(self, **kwargs: object) -> FakeProjectRunner:
-        return FakeProjectRunner(
+    def _runner(self, **kwargs: object) -> AoWorld:
+        return AoWorld(
             project_id="orbit",
             sessions=[
                 _ao_session("orbit-39", "orbit"),
@@ -646,7 +552,7 @@ class TestLiveCoordinatorsHearNewRules(unittest.TestCase):
             **kwargs,  # type: ignore[arg-type]
         )
 
-    def _synced_runner(self, **kwargs: object) -> FakeProjectRunner:
+    def _synced_runner(self, **kwargs: object) -> AoWorld:
         bundle = load_rules_bundle()
         return self._runner(
             orchestrator_rules=merge_managed_block("", bundle.orchestrator_rules),
@@ -838,7 +744,7 @@ class TestLiveCoordinatorsHearNewRules(unittest.TestCase):
         self.assertIn("role", res.notify_errors[0])
 
 
-class DedupingAo(FakeProjectRunner):
+class DedupingAo(AoWorld):
     """AO drops a second message with the same (session, client_message_id)."""
 
     def __init__(self, **kwargs: object) -> None:
@@ -920,7 +826,7 @@ class TestEveryRulesChangeReachesTheCoordinator(unittest.TestCase):
             "# Reglas viejas\n"
             "<!-- TIMBRE-RULES:END -->"
         )
-        runner = FakeProjectRunner(
+        runner = AoWorld(
             project_id="proj-caso",
             orchestrator_rules=f"{manual_prefix}\n{old_managed}\n",
             agent_rules="",

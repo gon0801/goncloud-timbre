@@ -18,13 +18,12 @@ from timbre.quota import ProviderStopKind
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _turn,
     BALANCE_ERROR_1745,
     QUOTA_ERROR_2411,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestBalanceIsNotQuota(unittest.TestCase):
@@ -40,7 +39,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         self.addCleanup(td.cleanup)
         state_dir = Path(td.name)
         healthy_before = _utc(2026, 11, 24, 17, 40, 0)
-        world = FakeAoWorld(
+        world = AoWorld(
             ao_version="0.15.3",
             projects=[{"id": "concentrador", "repo": None}],
             sessions=[
@@ -79,7 +78,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
                 ],
             },
         )
-        notifier = FakeNotifier()
+        notifier = FakeTelegram()
         sends: list[tuple[datetime, str]] = []
         world.on_send = lambda cmd: sends.append((now_holder[0], cmd[-1]))
         now_holder: list[datetime] = [_utc(2026, 11, 24, 17, 46, 1)]
@@ -185,7 +184,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 24, 19, 30, 5)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[
                     {
                         "id": "concentrador",
@@ -225,7 +224,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
                     ]
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -251,7 +250,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 24, 19, 30, 5)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-bal", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -281,7 +280,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
                     ]
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -305,7 +304,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 24, 19, 30, 5)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-nomodel", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -329,7 +328,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
                     ]
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -352,7 +351,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 24, 19, 30, 5)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[
                     {
                         "id": "concentrador",
@@ -384,7 +383,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
                     ]
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -403,7 +402,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 24, 10, 10, 37)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-unknown", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -434,7 +433,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
                     ]
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -457,7 +456,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
             state_dir = Path(td)
             captured = _utc(2026, 11, 24, 17, 46, 1)
             quiet_since = _utc(2026, 11, 24, 14, 45, 37)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[
                     {"id": "proj-balance", "repo": None},
                     {"id": "proj-other", "repo": None},
@@ -512,7 +511,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
                     ],
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             sends: list[str] = []
             world.on_send = lambda cmd: sends.append(cmd[-1])
             run_tick(
@@ -540,7 +539,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             quota_failed = _utc(2026, 11, 24, 8, 58, 7)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-mix", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -570,7 +569,7 @@ class TestBalanceIsNotQuota(unittest.TestCase):
                     ]
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",

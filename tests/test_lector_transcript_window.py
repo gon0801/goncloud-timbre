@@ -20,11 +20,11 @@ from timbre.models import (
 )
 
 from support.lector_fixtures import (
-    FakeRunner,
     _ao_status_ready,
     _ao_version_ok,
     _ok,
 )
+from support.ao_world import AoWorld
 
 
 class TestTranscriptWindow(unittest.TestCase):
@@ -144,7 +144,7 @@ class TestTranscriptWindow(unittest.TestCase):
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "400", "--json")
         ] = _ok(payload)
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]
@@ -183,7 +183,7 @@ class TestTranscriptWindow(unittest.TestCase):
         responses[
             ("/bin/ao", "session", "get", "s-1", "--transcript", "60", "--cap", "0", "--json")
         ] = CmdResult(124, "", "command timed out after 10.0s")
-        outcome = read_foto(ao_client(FakeRunner(responses), "/bin/ao"))
+        outcome = read_foto(ao_client(AoWorld(responses), "/bin/ao"))
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
         session = outcome.foto.sessions[0]

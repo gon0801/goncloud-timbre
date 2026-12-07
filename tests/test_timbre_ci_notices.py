@@ -28,11 +28,10 @@ from timbre.tick import (
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _pr_payload,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestDispatchFlows(unittest.TestCase):
@@ -59,7 +58,7 @@ class TestDispatchFlows(unittest.TestCase):
         # Subcase A: deferred_active preserves F2_ci_done until orchestrator is idle
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": "git@github.com:gon0801/repo-a.git"}],
                 sessions=[
                     _make_ao_session_json(
@@ -77,7 +76,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0,
@@ -99,7 +98,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0 + timedelta(minutes=1),
@@ -120,7 +119,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0 + timedelta(minutes=2),
@@ -132,7 +131,7 @@ class TestDispatchFlows(unittest.TestCase):
         # Subcase B (Review Focus #4): partial gh error keeps failed repo snapshot while updating healthy repo
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[
                     {"id": "proj-a", "repo": "git@github.com:gon0801/repo-a.git"},
                     {"id": "proj-b", "repo": "git@github.com:gon0801/repo-b.git"},
@@ -164,7 +163,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0,
@@ -181,7 +180,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0 + timedelta(minutes=1),
@@ -203,7 +202,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0 + timedelta(minutes=2),
@@ -216,7 +215,7 @@ class TestDispatchFlows(unittest.TestCase):
         # Subcase C: --only-project proj-a isolates proj-b retries, wake checks, and last_foto
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[
                     {"id": "proj-a", "repo": "git@github.com:gon0801/repo-a.git"},
                     {"id": "proj-b", "repo": "git@github.com:gon0801/repo-b.git"},
@@ -248,7 +247,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: t0,
@@ -283,7 +282,7 @@ class TestDispatchFlows(unittest.TestCase):
             world.prs_by_repo["gon0801/repo-b"] = [
                 pr_payload(30, "COMPLETED", "SUCCESS", t0 + timedelta(minutes=1))
             ]
-            notifier_c = FakeNotifier()
+            notifier_c = FakeTelegram()
             r2 = run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
@@ -323,12 +322,12 @@ class TestDispatchFlows(unittest.TestCase):
         head = "abcdef1234567890"
         repo = "gon0801/repo-a"
 
-        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+        def tick(world: AoWorld, state_dir: Path, at: datetime):
             return run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: at,
@@ -356,7 +355,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     orchestrator(t0 - timedelta(minutes=5)),
@@ -405,12 +404,12 @@ class TestDispatchFlows(unittest.TestCase):
         second_head = "2222222222222222"
         repo = "gon0801/repo-a"
 
-        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+        def tick(world: AoWorld, state_dir: Path, at: datetime):
             return run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: at,
@@ -438,7 +437,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
                 sessions=sessions("active", t0, t0 - timedelta(minutes=5)),
                 prs_by_repo={
@@ -508,12 +507,12 @@ class TestDispatchFlows(unittest.TestCase):
         head = "abcdef1234567890"
         repo = "gon0801/repo-a"
 
-        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+        def tick(world: AoWorld, state_dir: Path, at: datetime):
             return run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: at,
@@ -521,7 +520,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     _make_ao_session_json(
@@ -587,12 +586,12 @@ class TestDispatchFlows(unittest.TestCase):
         head = "d9281fe0a1b2c3d4"
         repo = "gon0801/goncloud-timbre"
 
-        def tick(world: FakeAoWorld, state_dir: Path, at: datetime):
+        def tick(world: AoWorld, state_dir: Path, at: datetime):
             return run_tick(
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: at,
@@ -600,7 +599,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "goncloud-orbit", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     _make_ao_session_json(
@@ -683,12 +682,12 @@ class TestDispatchFlows(unittest.TestCase):
                 pr_numbers=sorted(heads),
             )
 
-        def tick(world: FakeAoWorld, state_dir: Path, at: datetime) -> TickReport:
+        def tick(world: AoWorld, state_dir: Path, at: datetime) -> TickReport:
             return run_tick(
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 gh_bin="gh",
                 now=lambda: at,
@@ -696,7 +695,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "goncloud-orbit", "repo": f"git@github.com:{repo}.git"}],
                 sessions=[
                     _make_ao_session_json(

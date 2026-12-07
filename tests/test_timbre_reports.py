@@ -20,14 +20,13 @@ from timbre.quota import QuotaWait
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _seed_state,
     _turn,
     _write_reports_db,
     QUOTA_ERROR_2411,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestTheFalseSilenceOf20261124(unittest.TestCase):
@@ -41,11 +40,11 @@ class TestTheFalseSilenceOf20261124(unittest.TestCase):
     FIXTURES = Path(__file__).resolve().parent / "fixtures"
     TICK_AT = _utc(2026, 11, 24, 14, 23, 1)
 
-    def _world(self, fixture: str) -> FakeAoWorld:
+    def _world(self, fixture: str) -> AoWorld:
         payload = json.loads((self.FIXTURES / fixture).read_text(encoding="utf-8"))
         session_id = payload["session"]["id"]
         project_id = payload["session"]["projectId"]
-        return FakeAoWorld(
+        return AoWorld(
             ao_version="0.15.3",
             projects=[{"id": project_id, "repo": None}],
             sessions=[
@@ -70,7 +69,7 @@ class TestTheFalseSilenceOf20261124(unittest.TestCase):
     def test_the_real_window_with_the_142244_entry_does_not_sound(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             world = self._world("ao_0153_session_get_60_boundary_after_22244.json")
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=Path(td),
                 machine="Gon-PC",
@@ -92,7 +91,7 @@ class TestTheFalseSilenceOf20261124(unittest.TestCase):
     def test_a_window_that_starts_after_the_turn_never_claims_no_output(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             world = self._world("ao_0153_session_get_60_only_injected_prompts.json")
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=Path(td),
                 machine="Gon-PC",
@@ -161,8 +160,8 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
         orch_last_at: datetime | None = None,
         worker_activity: str = "idle",
         worker_last_at: datetime | None = None,
-    ) -> FakeAoWorld:
-        return FakeAoWorld(
+    ) -> AoWorld:
+        return AoWorld(
             ao_version="0.15.3",
             projects=[{"id": self.PROJECT, "repo": None}],
             sessions=[
@@ -191,7 +190,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
             _write_reports_db(ao_dir / "ao.db", self.REPORTS)
             state_dir = Path(td) / "state"
             world = self._world(ao_dir)
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             report = run_tick(
                 state_dir=state_dir,
@@ -237,7 +236,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 orch_last_at=_utc(2026, 11, 24, 18, 28, 23),
                 worker_last_at=_utc(2026, 11, 24, 18, 26, 24),
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=Path(td) / "state",
                 machine="Gon-PC",
@@ -260,7 +259,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=Path(td) / "state",
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 45, 1),
             )
@@ -281,7 +280,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=busy,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 45, 1),
             )
@@ -292,7 +291,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=idle,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 46, 1),
             )
@@ -328,7 +327,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=Path(td) / "state",
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 43, 30),
             )
@@ -375,7 +374,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=busy,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 45, 1),
             )
@@ -399,7 +398,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=done,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 47, 1),
             )
@@ -423,7 +422,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 42, 1),
             )
@@ -454,7 +453,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=later,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 45, 1),
             )
@@ -488,7 +487,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=first,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 43, 30),
             )
@@ -501,7 +500,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=state_dir,
                 machine="Gon-PC",
                 runner=second,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 44, 30),
             )
@@ -525,7 +524,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                     )
                 ],
             )
-            world = FakeAoWorld(
+            world = AoWorld(
                 ao_version="0.15.3",
                 projects=[{"id": self.PROJECT, "repo": None}],
                 sessions=[
@@ -552,7 +551,7 @@ class TestTheReportThatNeverWokeAnyone(unittest.TestCase):
                 state_dir=Path(td) / "state",
                 machine="Gon-PC",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: _utc(2026, 11, 24, 17, 45, 1),
             )
@@ -567,8 +566,8 @@ class TestQuotaIncidentTransitions(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.state_dir = Path(temp.name)
-        self.notifier = FakeNotifier()
-        self.world = FakeAoWorld(
+        self.notifier = FakeTelegram()
+        self.world = AoWorld(
             sessions=[
                 _make_ao_session_json(
                     session_id="orch-a",

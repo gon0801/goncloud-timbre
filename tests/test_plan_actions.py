@@ -46,15 +46,14 @@ from timbre.tick import (
 )
 
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _seed_state,
     _utc,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
-def _foto(world: FakeAoWorld, at):
+def _foto(world: AoWorld, at):
     outcome = read_foto(
         ao_client(world, "ao"),
         machine="mac-test",
@@ -66,7 +65,7 @@ def _foto(world: FakeAoWorld, at):
     return outcome.foto
 
 
-def _plan(world: FakeAoWorld, at, ledger: Ledger | None = None):
+def _plan(world: AoWorld, at, ledger: Ledger | None = None):
     return decide(
         _foto(world, at),
         ledger if ledger is not None else Ledger(),
@@ -83,9 +82,9 @@ def _idle_pair(at: int = 2):
 
 
 class TestTheFiveActionsAreDecided(unittest.TestCase):
-    def _world(self, *, activity: str = "idle") -> tuple[FakeAoWorld, object, object]:
+    def _world(self, *, activity: str = "idle") -> tuple[AoWorld, object, object]:
         t_orch, t_worker = _idle_pair()
-        world = FakeAoWorld(
+        world = AoWorld(
             sessions=[
                 _make_ao_session_json(
                     session_id="orch-a",
@@ -159,7 +158,7 @@ class TestTheFiveActionsAreDecided(unittest.TestCase):
 
     def test_a_david_fact_is_a_notify_david_action(self) -> None:
         t_tick = _utc(2026, 11, 22, 10, 5, 0)
-        world = FakeAoWorld(
+        world = AoWorld(
             projects=[{"id": "proj-f4", "repo": None}],
             sessions=[
                 _make_ao_session_json(
@@ -210,7 +209,7 @@ class TestTheIntraTickEscalationEdge(unittest.TestCase):
                 },
                 unanswered_streak={"proj-a": 2},
             )
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -235,7 +234,7 @@ class TestTheIntraTickEscalationEdge(unittest.TestCase):
                     ),
                 ]
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
@@ -277,7 +276,7 @@ class TestTheIntraTickEscalationEdge(unittest.TestCase):
             def not_found(_cmd):
                 return CmdResult(1, "", f"client-message-id {cid} not found in daemon")
 
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -296,7 +295,7 @@ class TestTheIntraTickEscalationEdge(unittest.TestCase):
                 ],
                 on_send=not_found,
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="mac-test",
@@ -319,7 +318,7 @@ class TestMainDryRunAndPreviewShareThePlan(unittest.TestCase):
         t_tick = _utc(2026, 11, 22, 10, 5, 0)
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -337,7 +336,7 @@ class TestMainDryRunAndPreviewShareThePlan(unittest.TestCase):
                     ),
                 ]
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             before = sorted(path.name for path in state_dir.iterdir())
             real_build = TickEnv.build
 

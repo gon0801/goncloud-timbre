@@ -21,16 +21,16 @@ from timbre.models import (
 
 
 from support.lector_fixtures import (
-    FakeRunner,
     _ao_status_ready,
     _ao_version_ok,
     _ok,
 )
+from support.ao_world import AoWorld
 
 
 class TestReadFoto(unittest.TestCase):
     def test_case_insensitive_github_repo_dedupe_prevents_pr_leak(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -141,7 +141,7 @@ class TestReadFoto(unittest.TestCase):
         self,
     ) -> None:
         captured = datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc)
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -246,7 +246,7 @@ class TestReadFoto(unittest.TestCase):
         captured = datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc)
 
         # Subcase A: orbit-old finished last month; orbit-current has live orch + active worker
-        runner_active = FakeRunner(
+        runner_active = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -355,7 +355,7 @@ class TestReadFoto(unittest.TestCase):
         self.assertEqual(detect(out_active.foto).hechos, ())
 
         # Subcase B: orbit-old finished last month; orbit-current has live idle orch (0 workers)
-        runner_idle = FakeRunner(
+        runner_idle = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -453,7 +453,7 @@ class TestReadFoto(unittest.TestCase):
 
     def test_shared_repo_recent_crash_not_masked_by_sibling_live_worker(self) -> None:
         captured = datetime(2026, 11, 22, 18, 0, 0, tzinfo=timezone.utc)
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -652,7 +652,7 @@ class TestReadFoto(unittest.TestCase):
         for label, captured in (("before_24h", t_monday), ("after_24h", t_tuesday_after_24h)):
             with self.subTest(when=label):
                 out = read_foto(
-                    ao_client(FakeRunner(responses), "/bin/ao"),
+                    ao_client(AoWorld(responses), "/bin/ao"),
                     gh_bin="/bin/gh",
                     now=lambda t=captured: t,
                 )
@@ -667,7 +667,7 @@ class TestReadFoto(unittest.TestCase):
                 self.assertEqual(hechos, ())
 
     def test_standalone_projectless_session_is_skipped_without_blinding_projects(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -833,7 +833,7 @@ class TestReadFoto(unittest.TestCase):
 
         for label, bad_item in invalid_cases:
             with self.subTest(case=label):
-                runner = FakeRunner(
+                runner = AoWorld(
                     {
                         ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                         ("/bin/ao", "--version"): _ao_version_ok(),

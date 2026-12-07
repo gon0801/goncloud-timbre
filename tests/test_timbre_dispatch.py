@@ -29,11 +29,10 @@ from timbre.store import (
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _seed_state,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestDispatchFlows(unittest.TestCase):
@@ -51,7 +50,7 @@ class TestDispatchFlows(unittest.TestCase):
                 fk = f"f1:proj-a:w-1:{format_utc_timestamp(t_worker)}"
                 saw_pending_on_disk.append(on_disk.marks.status(fk) or "")
 
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -70,7 +69,7 @@ class TestDispatchFlows(unittest.TestCase):
                 ],
                 on_send=inspect_wal,
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             r1 = run_tick(
                 state_dir=state_dir,
@@ -169,7 +168,7 @@ class TestDispatchFlows(unittest.TestCase):
                 },
             )
 
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -187,7 +186,7 @@ class TestDispatchFlows(unittest.TestCase):
                     ),
                 ]
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             report = run_tick(
                 state_dir=state_dir,
@@ -233,7 +232,7 @@ class TestDispatchFlows(unittest.TestCase):
             t_worker = _utc(2026, 11, 22, 10, 2, 0)
             t_tick1 = _utc(2026, 11, 22, 10, 5, 0)
 
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -251,7 +250,7 @@ class TestDispatchFlows(unittest.TestCase):
                     ),
                 ]
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             r1 = run_tick(
                 state_dir=state_dir,
@@ -294,8 +293,8 @@ class TestDispatchFlows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             t_orch = _utc(2026, 11, 22, 10, 0, 0)
-            world = FakeAoWorld()
-            notifier = FakeNotifier()
+            world = AoWorld(sessions=[])
+            notifier = FakeTelegram()
 
             # Orchestrator NEVER moves (t_orch stays fixed across 3 distinct worker facts)
             for idx in range(1, 4):
@@ -346,7 +345,7 @@ class TestDispatchFlows(unittest.TestCase):
             t_orch = _utc(2026, 11, 22, 10, 0, 0)
             t_tick = _utc(2026, 11, 22, 10, 10, 0)
             _seed_state(state_dir, unanswered_streak={"proj-a": 2})
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -371,7 +370,7 @@ class TestDispatchFlows(unittest.TestCase):
                     ),
                 ]
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             rep = run_tick(
                 state_dir=state_dir,
@@ -398,7 +397,7 @@ class TestDispatchFlows(unittest.TestCase):
             t_old = _utc(2026, 11, 22, 7, 0, 0)
             t_tick1 = _utc(2026, 11, 22, 10, 0, 0)
 
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[
                     {"id": "proj-f4", "repo": None},
                     {"id": "proj-f5", "repo": None},
@@ -438,7 +437,7 @@ class TestDispatchFlows(unittest.TestCase):
                     ),
                 ],
             )
-            notifier = FakeNotifier(ok=False, detail="ssh connection refused")
+            notifier = FakeTelegram(ok=False, detail="ssh connection refused")
 
             # Tick 1: notifier fails -> queued in pending_david_alerts, one F5 nudge to the orchestrator
             r1 = run_tick(
@@ -494,8 +493,8 @@ class TestDispatchFlows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             t1 = _utc(2026, 11, 22, 10, 0, 0)
-            world = FakeAoWorld(contract_error_on="session_ls", ao_version="0.15.0")
-            notifier = FakeNotifier()
+            world = AoWorld(contract_error_on="session_ls", ao_version="0.15.0")
+            notifier = FakeTelegram()
 
             r1 = run_tick(
                 state_dir=state_dir,
@@ -538,8 +537,8 @@ class TestDispatchFlows(unittest.TestCase):
     def test_daemon_offline_is_silent_exit_zero_with_zero_telegram(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(daemon_offline=True)
-            notifier = FakeNotifier()
+            world = AoWorld(daemon_offline=True)
+            notifier = FakeTelegram()
 
             buf = io.StringIO()
             rc = main(
@@ -571,8 +570,8 @@ class TestDispatchFlows(unittest.TestCase):
     def test_the_tick_is_busy_while_a_holder_has_the_os_lock(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld()
-            notifier = FakeNotifier()
+            world = AoWorld(sessions=[])
+            notifier = FakeTelegram()
 
             with OsLock(state_dir / "timbre.tick.lock") as held:
                 self.assertTrue(held.acquired)
@@ -626,7 +625,7 @@ class TestDispatchFlows(unittest.TestCase):
             t_worker = _utc(2026, 11, 22, 10, 2, 0)
             t_tick = _utc(2026, 11, 22, 10, 5, 0)
 
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-a", "repo": None}, {"id": "proj-b", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -659,7 +658,7 @@ class TestDispatchFlows(unittest.TestCase):
                     ),
                 ],
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             report = run_tick(
                 state_dir=state_dir,

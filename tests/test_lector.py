@@ -39,11 +39,11 @@ from timbre.models import (
 
 
 from support.lector_fixtures import (
-    FakeRunner,
     _ao_status_ready,
     _ao_version_ok,
     _ok,
 )
+from support.ao_world import AoWorld
 
 
 class TestTimestampAndParsing(unittest.TestCase):
@@ -224,7 +224,7 @@ class TestBinaryResolution(unittest.TestCase):
 
 class TestCliExitCodes(unittest.TestCase):
     def test_cli_exit_code_0_json_and_human(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -257,7 +257,7 @@ class TestCliExitCodes(unittest.TestCase):
         self.assertIn("machine=mbp", buf_human.getvalue())
 
     def test_cli_exit_code_2_daemon_offline(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): CmdResult(
                     returncode=1, stdout="", stderr="connection refused"
@@ -272,7 +272,7 @@ class TestCliExitCodes(unittest.TestCase):
         self.assertIn("connection refused", payload["reason"])
 
     def test_cli_exit_code_3_cli_contract_error(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -288,7 +288,7 @@ class TestCliExitCodes(unittest.TestCase):
         self.assertEqual(payload["command"], "ao project ls --json")
 
     def test_windows_ctrl_c_exit_code_treated_as_daemon_offline(self) -> None:
-        runner = FakeRunner(
+        runner = AoWorld(
             {
                 ("/bin/ao", "status", "--json"): _ok(_ao_status_ready()),
                 ("/bin/ao", "--version"): _ao_version_ok(),
@@ -460,7 +460,7 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
 
         now = datetime(2026, 11, 29, 10, 4, 0, tzinfo=timezone.utc)
         outcome = read_foto(
-            ao_client(FakeRunner(self._responses(review_status="completed", verdict="approved")), "/bin/ao"),
+            ao_client(AoWorld(self._responses(review_status="completed", verdict="approved")), "/bin/ao"),
             gh_bin="/bin/gh",
             now=lambda: now,
         )
@@ -478,7 +478,7 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
         from datetime import datetime, timezone
 
         now = datetime(2026, 11, 29, 10, 4, 0, tzinfo=timezone.utc)
-        runner = FakeRunner(
+        runner = AoWorld(
             self._responses(
                 review_status="timed_out_v2",
                 activity="thinking_v2",
@@ -503,7 +503,7 @@ class TestReviewStatusAndEnumResilience(unittest.TestCase):
         for bad in ("", None, 123):
             with self.subTest(bad=bad):
                 outcome = read_foto(
-                    ao_client(FakeRunner(self._responses(review_status=bad)), "/bin/ao"),
+                    ao_client(AoWorld(self._responses(review_status=bad)), "/bin/ao"),
                     gh_bin="/bin/gh",
                 )
                 self.assertIsInstance(outcome, FotoOk)
@@ -572,7 +572,7 @@ class TestTheGhPrListLimit(unittest.TestCase):
         responses[self._GH_ARGS] = _ok([self._pr(n) for n in range(1, pr_count + 1)])
         now = datetime(2026, 11, 29, 10, 4, 0, tzinfo=timezone.utc)
         outcome = read_foto(
-            ao_client(FakeRunner(responses), "/bin/ao"),
+            ao_client(AoWorld(responses), "/bin/ao"),
             gh_bin="/bin/gh",
             now=lambda: now,
         )

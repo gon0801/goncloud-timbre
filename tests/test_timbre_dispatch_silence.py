@@ -28,11 +28,10 @@ from timbre.store import SilenceStore
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _seed_state,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestDispatchFlows(unittest.TestCase):
@@ -43,7 +42,7 @@ class TestDispatchFlows(unittest.TestCase):
             t_worker = _utc(2026, 11, 22, 10, 2, 0)
             t_tick1 = _utc(2026, 11, 22, 10, 5, 0)
 
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -75,7 +74,7 @@ class TestDispatchFlows(unittest.TestCase):
                     ),
                 ]
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
 
             r1 = run_tick(
                 state_dir=state_dir,
@@ -146,8 +145,8 @@ class TestDispatchFlows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             t_orch = _utc(2026, 11, 22, 10, 0, 0)
-            world = FakeAoWorld()
-            notifier = FakeNotifier()
+            world = AoWorld(sessions=[])
+            notifier = FakeTelegram()
 
             for idx in range(1, 4):
                 t_worker = t_orch + timedelta(minutes=idx)
@@ -259,7 +258,7 @@ class TestDispatchFlows(unittest.TestCase):
             allow_tick_finish = threading.Event()
             tick_reports: list[Any] = []
 
-            base_world = FakeAoWorld(
+            base_world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -290,7 +289,7 @@ class TestDispatchFlows(unittest.TestCase):
                         state_dir=state_dir,
                         machine="mac-test",
                         runner=pausing_runner,
-                        notifier=FakeNotifier(),
+                        notifier=FakeTelegram(),
                         ao_bin="ao",
                         now=lambda: t_tick,
                     )
@@ -348,7 +347,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=base_world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: t_tick + timedelta(minutes=1),
             )
@@ -398,8 +397,8 @@ class TestDispatchFlows(unittest.TestCase):
                     ),
                 ]
 
-            world = FakeAoWorld(sessions=sessions(t_worker))
-            notifier = FakeNotifier()
+            world = AoWorld(sessions=sessions(t_worker))
+            notifier = FakeTelegram()
 
             real_write = store_mod.atomic_write_text
             writes = {"count": 0}
@@ -460,7 +459,7 @@ class TestDispatchFlows(unittest.TestCase):
 
         # 1. Non-terminated orchestrator with activity="exited" -> deferred_not_idle
         with tempfile.TemporaryDirectory() as td:
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -483,7 +482,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=Path(td),
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: t_tick,
             )
@@ -509,7 +508,7 @@ class TestDispatchFlows(unittest.TestCase):
                     }
                 },
             )
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -531,7 +530,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: t_tick,
             )
@@ -562,7 +561,7 @@ class TestDispatchFlows(unittest.TestCase):
                     delivered_to_daemon = True
                 return res
 
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -585,7 +584,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: t_tick1,
             )
@@ -610,7 +609,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: t_tick1 + timedelta(minutes=1),
             )
@@ -656,7 +655,7 @@ class TestDispatchFlows(unittest.TestCase):
                 CmdResult(1, "", "temporary rpc timeout"),
                 CmdResult(0, "ok", ""),
             ]
-            world2 = FakeAoWorld(
+            world2 = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -679,7 +678,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world2,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: t_tick1 + timedelta(minutes=1),
             )
@@ -692,7 +691,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world2,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: t_tick1 + timedelta(minutes=2),
             )
@@ -708,7 +707,7 @@ class TestDispatchFlows(unittest.TestCase):
         fk = f"f1:proj-a:w-1:{format_utc_timestamp(t_worker)}"
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 sessions=[
                     _make_ao_session_json(
                         session_id="orch-a",
@@ -732,7 +731,7 @@ class TestDispatchFlows(unittest.TestCase):
                 state_dir=state_dir,
                 machine="mac-test",
                 runner=world,
-                notifier=FakeNotifier(),
+                notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: t_tick,
             )

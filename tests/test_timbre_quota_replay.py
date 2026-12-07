@@ -17,14 +17,13 @@ from timbre.quota import QuotaWait
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _make_ao_session_json,
     _seed_state,
     _turn,
     QUOTA_ERROR_2311,
     QUOTA_ERROR_2411,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestQuotaWakeAndReplay(unittest.TestCase):
@@ -32,7 +31,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             t_failed = _utc(2026, 11, 23, 10, 18, 17)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-gone", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -62,7 +61,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                     ]
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -126,7 +125,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 23, 8, 58, 7)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-q3", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -165,7 +164,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                     ],
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -186,7 +185,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             state_dir = Path(td)
             with_hour = _utc(2026, 11, 24, 8, 58, 7)
             without_hour = _utc(2026, 11, 24, 9, 0, 20)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-two", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -232,7 +231,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                     ],
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -255,7 +254,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             failed_at = _utc(2026, 11, 24, 8, 58, 7)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-spent", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -285,7 +284,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                     ]
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -342,7 +341,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
     def test_a_success_between_two_failures_starts_a_new_incident(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-split", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -396,7 +395,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                     ],
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -430,7 +429,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                     )
                 },
             )
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "proj-old", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -460,7 +459,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                     ]
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",
@@ -486,7 +485,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         state_dir = Path(td.name)
-        world = FakeAoWorld(
+        world = AoWorld(
             ao_version="0.15.3",
             projects=[{"id": "goncloud-orbit", "repo": None}],
             sessions=[
@@ -525,7 +524,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 ],
             },
         )
-        notifier = FakeNotifier()
+        notifier = FakeTelegram()
         sends: list[tuple[datetime, str]] = []
         now_holder: list[datetime] = [_utc(2026, 11, 24, 8, 50, 1)]
 
@@ -631,7 +630,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             failed_orch_at = _utc(2026, 11, 23, 10, 21, 6)
             quota_return = _utc(2026, 11, 23, 12, 26, 24)
             orch_idle_at = _utc(2026, 11, 23, 10, 15, 11)
-            world = FakeAoWorld(
+            world = AoWorld(
                 projects=[{"id": "goncloud-orbit", "repo": None}],
                 sessions=[
                     _make_ao_session_json(
@@ -669,7 +668,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                     ],
                 },
             )
-            notifier = FakeNotifier()
+            notifier = FakeTelegram()
             sends: list[tuple[datetime, str]] = []
 
             def record_send(cmd: list[str]) -> None:

@@ -23,11 +23,11 @@ from timbre.models import (
 )
 
 from support.lector_fixtures import (
-    FakeRunner,
     _ao_status_ready,
     _ao_version_ok,
     _ok,
 )
+from support.ao_world import AoWorld
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ao_0158_session_get_60_dead_turn.json"
 
@@ -93,7 +93,7 @@ class TestTheDeadTurnReading(unittest.TestCase):
 
     def _read(self, payload: dict[str, object], *, wide: dict[str, object] | None = None):
         outcome = read_foto(
-            ao_client(FakeRunner(self._responses(payload, wide=wide)), "/bin/ao"),
+            ao_client(AoWorld(self._responses(payload, wide=wide)), "/bin/ao"),
         )
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)

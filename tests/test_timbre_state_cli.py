@@ -39,18 +39,17 @@ from timbre.store import default_state_dir
 
 from support import _utc
 from support.timbre_fixtures import (
-    FakeAoWorld,
-    FakeNotifier,
     _seed_state,
 )
+from support.ao_world import AoWorld, FakeTelegram
 
 
 class TestStateAndCli(unittest.TestCase):
     def test_the_tick_records_the_commit_it_ran(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            world = FakeAoWorld(projects=[], sessions=[])
-            notifier = FakeNotifier()
+            world = AoWorld(projects=[], sessions=[])
+            notifier = FakeTelegram()
             report = run_tick(
                 state_dir=state_dir,
                 machine="gon-pc",

@@ -21,7 +21,6 @@ import unittest
 
 from timbre import (
     CmdResult,
-    NotifyResult,
     TickConfig,
     read_foto,
     run_tick,
@@ -32,6 +31,8 @@ from timbre.models import (
     FotoOk,
 )
 from timbre.store import SilenceStore
+
+from support.ao_world import AoWorld, FakeTelegram
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
 MACHINE = "mac.lan"
@@ -88,56 +89,26 @@ def base_sessions(*projects: str) -> list[dict[str, object]]:
     return out
 
 
-class World:
-    """`make_runner` of the evidence script, plus `ao send` and faults by argv prefix."""
-
-    def __init__(self, sessions: list[dict[str, object]], projects: tuple[str, ...] = ("alpha", "beta")):
-        self.sessions = sessions
-        self.projects = projects
-        self.faults: dict[tuple[str, ...], CmdResult] = {}
-        self.calls: list[list[str]] = []
-        self.sends: list[str] = []  # the coordinator each `ao send` went to
-        self.transcripts: dict[str, str] = {}
-
-    def fail(self, *prefix: str, rc: int = 1, stderr: str = "") -> None:
-        self.faults[tuple(prefix)] = CmdResult(rc, "", stderr)
-
-    def __call__(self, argv: list[str], timeout: float) -> CmdResult:
-        a = list(argv[1:])
-        self.calls.append(a)
-        for prefix, result in self.faults.items():
-            if tuple(a[: len(prefix)]) == prefix:
-                return result
-        if a == ["status", "--json"]:
-            return CmdResult(0, json.dumps({"state": "ready"}), "")
-        if a == ["--version"]:
-            return CmdResult(0, "ao 0.15.7", "")
-        if a == ["project", "ls", "--json"]:
-            return CmdResult(0, json.dumps({"projects": [{"id": p} for p in self.projects]}), "")
-        if a[:2] == ["project", "get"]:
-            return CmdResult(0, json.dumps({"project": {"id": a[2], "repo": None}}), "")
-        if a[:2] == ["session", "ls"]:
-            return CmdResult(0, json.dumps({"data": self.sessions}), "")
-        if a[:2] == ["session", "get"]:
-            return CmdResult(0, self.transcripts.get(a[2], EMPTY_GET), "")
-        if a[:2] == ["review", "ls"]:
-            return CmdResult(0, json.dumps({"reviews": []}), "")
-        if a[:1] == ["send"]:
-            self.sends.append(a[a.index("--session") + 1])
-            return CmdResult(0, "{}", "")
-        return CmdResult(1, "", "unexpected " + " ".join(a))
+def ao_world(
+    sessions: list[dict[str, object]], projects: tuple[str, ...] = ("alpha", "beta")
+) -> AoWorld:
+    """The two-project world of the evidence script, over the one `AoWorld` double."""
+    return AoWorld(
+        sessions=sessions,
+        projects=projects,
+        transcripts={},
+        transcript_default=EMPTY_GET,
+        faults={},
+        ao_version="0.15.7",
+    )
 
 
-class Telegram:
-    def __init__(self) -> None:
-        self.texts: list[str] = []
-
-    def __call__(self, text: str) -> NotifyResult:
-        self.texts.append(text)
-        return NotifyResult(ok=True, detail="ok")
+def sent_to(world: AoWorld) -> list[str]:
+    """The coordinators `ao send` reached, in order."""
+    return [call[call.index("--session") + 1] for call in world.sends]
 
 
-def tick(state_dir: Path, world: World, telegram: Telegram, at: datetime, *,
+def tick(state_dir: Path, world: AoWorld, telegram: FakeTelegram, at: datetime, *,
          config: TickConfig | None = None):
     return run_tick(state_dir=state_dir, machine=MACHINE, runner=world, notifier=telegram,
                     ao_bin="ao", gh_bin="gh", config=config or TickConfig(), now=lambda: at)
@@ -150,7 +121,7 @@ def state_of(state_dir: Path) -> dict[str, object]:
 class TestTickIsolation(unittest.TestCase):
     def test_unknown_role_is_ignored_and_both_projects_are_read(self) -> None:
         # Case B: a `reviewer` in beta used to stop the read of every project.
-        world = World(base_sessions("alpha", "beta") + [sess("beta-r", "beta", "reviewer")])
+        world = ao_world(base_sessions("alpha", "beta") + [sess("beta-r", "beta", "reviewer")])
         outcome = read_foto(ao_client(world, "ao"), gh_bin="gh", now=lambda: NOW)
         self.assertIsInstance(outcome, FotoOk)
         assert isinstance(outcome, FotoOk)
@@ -162,7 +133,7 @@ class TestTickIsolation(unittest.TestCase):
               ("beta",), "beta-r")],
         )
         self.assertEqual(outcome.foto.unread_projects(), frozenset())
-        self.assertEqual(sorted(a[2] for a in world.calls if a[:2] == ["review", "ls"]),
+        self.assertEqual(sorted(call[3] for call in world.calls if call[1:3] == ("review", "ls")),
                          ["alpha-1", "beta-1"])
 
     def test_missing_activity_degrades_to_unknown(self) -> None:
@@ -170,7 +141,7 @@ class TestTickIsolation(unittest.TestCase):
         no_activity = sess("beta-2", "beta", "worker")
         del no_activity["activity"]
         outcome = read_foto(
-            ao_client(World(base_sessions("alpha", "beta") + [no_activity]), "ao"),
+            ao_client(ao_world(base_sessions("alpha", "beta") + [no_activity]), "ao"),
             gh_bin="gh",
             now=lambda: NOW,
         )
@@ -183,13 +154,13 @@ class TestTickIsolation(unittest.TestCase):
     def test_a_vanished_worker_skips_only_its_project(self) -> None:
         # Case D: `review ls beta-1` says the session is gone (MISSING). alpha still
         # gets its F1; beta is not processed and nobody gets a Telegram.
-        world = World(base_sessions("alpha", "beta"))
+        world = ao_world(base_sessions("alpha", "beta"))
         world.fail("review", "ls", "beta-1", stderr="session beta-1 not found")
-        telegram = Telegram()
+        telegram = FakeTelegram()
         with tempfile.TemporaryDirectory() as td:
             report = tick(Path(td), world, telegram, NOW)
             self.assertEqual(report.status, "ok")
-            self.assertEqual(world.sends, ["alpha-orch"])
+            self.assertEqual(sent_to(world), ["alpha-orch"])
             self.assertEqual(telegram.texts, [])
             sent = state_of(Path(td))["sent_keys"]
             self.assertEqual(sent["f1:alpha:alpha-1:2026-11-29T11:30:00Z"]["status"], "sent")
@@ -197,13 +168,13 @@ class TestTickIsolation(unittest.TestCase):
 
     def test_a_failed_session_get_skips_only_its_project(self) -> None:
         # Case E: `session get beta-1` fails. Its project waits; alpha is processed.
-        world = World(base_sessions("alpha", "beta"))
+        world = ao_world(base_sessions("alpha", "beta"))
         world.fail("session", "get", "beta-1", stderr="session beta-1 not found")
-        telegram = Telegram()
+        telegram = FakeTelegram()
         with tempfile.TemporaryDirectory() as td:
             report = tick(Path(td), world, telegram, NOW)
             self.assertEqual(report.status, "ok")
-            self.assertEqual(world.sends, ["alpha-orch"])
+            self.assertEqual(sent_to(world), ["alpha-orch"])
             self.assertEqual(telegram.texts, [])
             saved = json.loads((Path(td) / "state.json").read_text(encoding="utf-8"))
             # The session whose read failed stays known in the baseline, so reading it
@@ -215,7 +186,7 @@ class TestTickIsolation(unittest.TestCase):
             world.sends.clear()
             second = tick(Path(td), world, telegram, NOW)
             self.assertEqual(second.status, "ok")
-            self.assertEqual(world.sends, [])
+            self.assertEqual(sent_to(world), [])
 
     def test_drift_alert_sounds_once_per_template_not_per_session(self) -> None:
         # Case F: today one vanished worker per tick is one Telegram each. A vanished
@@ -226,9 +197,9 @@ class TestTickIsolation(unittest.TestCase):
             ("Error: unknown flag: --json", 1),
         ):
             with self.subTest(stderr=stderr), tempfile.TemporaryDirectory() as td:
-                telegram = Telegram()
+                telegram = FakeTelegram()
                 for minute, sid in enumerate(("beta-1", "alpha-1")):
-                    world = World(base_sessions("alpha", "beta"))
+                    world = ao_world(base_sessions("alpha", "beta"))
                     world.fail("review", "ls", sid, stderr=stderr.format(sid=sid))
                     report = tick(Path(td), world, telegram, NOW + timedelta(minutes=minute))
                     self.assertEqual(report.status, "ok")
@@ -241,15 +212,15 @@ class TestTickIsolation(unittest.TestCase):
         # it reads again. It must not come back as a new worker (F9).
         broken = sess("beta-1", "beta", "worker", updatedAt="yesterday")
         with tempfile.TemporaryDirectory() as td:
-            telegram = Telegram()
-            world = World(base_sessions("alpha", "beta"))
+            telegram = FakeTelegram()
+            world = ao_world(base_sessions("alpha", "beta"))
             self.assertEqual(tick(Path(td), world, telegram, NOW).status, "ok")
             world.sessions = base_sessions("alpha") + [sess("beta-orch", "beta", "orchestrator"), broken]
             world.sends.clear()
             self.assertEqual(tick(Path(td), world, telegram, NOW + timedelta(minutes=1)).status, "ok")
             world.sessions = base_sessions("alpha", "beta")
             self.assertEqual(tick(Path(td), world, telegram, NOW + timedelta(minutes=2)).status, "ok")
-            self.assertEqual(world.sends, [])
+            self.assertEqual(sent_to(world), [])
             self.assertNotIn("f9:beta:beta-1", state_of(Path(td))["sent_keys"])
 
     def test_a_known_session_with_an_unreadable_id_is_not_announced_as_new(self) -> None:
@@ -258,37 +229,37 @@ class TestTickIsolation(unittest.TestCase):
         broken = sess("beta-1", "beta", "worker")
         broken["id"] = ""
         with tempfile.TemporaryDirectory() as td:
-            telegram = Telegram()
-            world = World(base_sessions("alpha", "beta"))
+            telegram = FakeTelegram()
+            world = ao_world(base_sessions("alpha", "beta"))
             self.assertEqual(tick(Path(td), world, telegram, NOW).status, "ok")
             world.sessions = base_sessions("alpha") + [sess("beta-orch", "beta", "orchestrator"), broken]
             world.sends.clear()
             self.assertEqual(tick(Path(td), world, telegram, NOW + timedelta(minutes=1)).status, "ok")
             world.sessions = base_sessions("alpha", "beta")
             self.assertEqual(tick(Path(td), world, telegram, NOW + timedelta(minutes=2)).status, "ok")
-            self.assertEqual(world.sends, [])
+            self.assertEqual(sent_to(world), [])
             self.assertNotIn("f9:beta:beta-1", state_of(Path(td))["sent_keys"])
 
     def test_three_transient_items_stop_the_tick_as_offline(self) -> None:
         # Two slow items are two gaps; the third in the same tick means AO is hung.
         timeout = "command timed out after 10.0s"
         with tempfile.TemporaryDirectory() as td:
-            world = World(base_sessions("alpha", "beta", "gamma"), projects=("alpha", "beta", "gamma"))
+            world = ao_world(base_sessions("alpha", "beta", "gamma"), projects=("alpha", "beta", "gamma"))
             world.fail("review", "ls", "beta-1", rc=124, stderr=timeout)
             world.fail("review", "ls", "gamma-1", rc=124, stderr=timeout)
-            report = tick(Path(td), world, Telegram(), NOW)
+            report = tick(Path(td), world, FakeTelegram(), NOW)
             self.assertEqual(report.status, "ok")
-            self.assertEqual(world.sends, ["alpha-orch"])
+            self.assertEqual(sent_to(world), ["alpha-orch"])
 
             world.fail("review", "ls", "alpha-1", rc=124, stderr=timeout)
-            report = tick(Path(td), world, Telegram(), NOW + timedelta(minutes=1))
+            report = tick(Path(td), world, FakeTelegram(), NOW + timedelta(minutes=1))
             self.assertEqual(report.status, "daemon_offline")
         outcome = read_foto(ao_client(world, "ao"), gh_bin="gh", now=lambda: NOW)
         self.assertEqual(outcome, DaemonOffline(reason=f"{timeout} (3 transient item reads this tick)"))
 
     def test_a_project_blind_for_10_minutes_sounds_once_per_episode(self) -> None:
-        world = World(base_sessions("alpha", "beta"))
-        telegram = Telegram()
+        world = ao_world(base_sessions("alpha", "beta"))
+        telegram = FakeTelegram()
         with tempfile.TemporaryDirectory() as td:
             world.fail("review", "ls", "beta-1", stderr="HTTP 403: Forbidden")
             for minute in range(13):
@@ -322,9 +293,9 @@ class TestTickIsolation(unittest.TestCase):
 
     def test_a_silenced_unreadable_project_keeps_its_key_in_the_event(self) -> None:
         # P2: the fact still says which episode it is, even when the silence holds it.
-        world = World(base_sessions("alpha", "beta"))
+        world = ao_world(base_sessions("alpha", "beta"))
         world.fail("review", "ls", "beta-1", stderr="HTTP 403: Forbidden")
-        telegram = Telegram()
+        telegram = FakeTelegram()
         with tempfile.TemporaryDirectory() as td:
             silence = SilenceStore.load(Path(td) / "silence.json")
             silence.add("beta", "manual", NOW)
@@ -345,9 +316,9 @@ class TestTickIsolation(unittest.TestCase):
     def test_a_second_project_in_an_already_reported_drift_still_sounds_unreadable(self) -> None:
         # P1-1: the drift of this template already sounded (for another project), so
         # the drift stays quiet; beta, unread for 11 ticks, still sounds exactly once.
-        world = World(base_sessions("alpha", "beta"))
+        world = ao_world(base_sessions("alpha", "beta"))
         world.fail("review", "ls", "beta-1", stderr="Error: unknown flag: --json")
-        telegram = Telegram()
+        telegram = FakeTelegram()
         with tempfile.TemporaryDirectory() as td:
             (Path(td) / "state.json").write_text(json.dumps({"version": 2, "sent_keys": {
                 REVIEW_TEMPLATE_DRIFT: {"status": "sent", "updated_at": "2026-11-27T12:00:00Z",
@@ -366,8 +337,8 @@ class TestTickIsolation(unittest.TestCase):
 class TestADeadWorkerIsIsolated(unittest.TestCase):
     """F10 obeys the same project isolation as every other fact."""
 
-    def _dead_world(self, **overrides: object) -> World:
-        world = World(base_sessions("alpha"), projects=("alpha",))
+    def _dead_world(self, **overrides: object) -> AoWorld:
+        world = ao_world(base_sessions("alpha"), projects=("alpha",))
         world.transcripts["alpha-1"] = DEAD_GET
         for name, value in overrides.items():
             setattr(world, name, value)
@@ -376,17 +347,17 @@ class TestADeadWorkerIsIsolated(unittest.TestCase):
     def test_a_dead_worker_in_an_unread_project_waits_for_the_next_tick(self) -> None:
         world = self._dead_world()
         world.fail("session", "get", "alpha-1", stderr="session alpha-1 not found")
-        telegram = Telegram()
+        telegram = FakeTelegram()
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             report = tick(state_dir, world, telegram, NOW)
             self.assertEqual(report.status, "ok")
-            self.assertEqual(world.sends, [])
+            self.assertEqual(sent_to(world), [])
             self.assertEqual(telegram.texts, [])
             self.assertNotIn("f10:alpha:alpha-1:turn-dead", state_of(state_dir).get("sent_keys", {}))
             world.faults.clear()
             self.assertEqual(tick(state_dir, world, telegram, NOW).status, "ok")
-            self.assertEqual(world.sends, ["alpha-orch"])
+            self.assertEqual(sent_to(world), ["alpha-orch"])
 
     def test_a_dead_worker_under_a_quota_wait_is_held(self) -> None:
         world = self._dead_world()
@@ -403,9 +374,9 @@ class TestADeadWorkerIsIsolated(unittest.TestCase):
                 }}}),
                 encoding="utf-8",
             )
-            report = tick(state_dir, world, Telegram(), NOW)
+            report = tick(state_dir, world, FakeTelegram(), NOW)
             self.assertEqual(report.status, "ok")
-            self.assertEqual(world.sends, [])
+            self.assertEqual(sent_to(world), [])
             self.assertNotIn("f10:alpha:alpha-1:turn-dead", state_of(state_dir).get("sent_keys", {}))
 
     def test_a_dead_worker_in_a_silenced_project_waits(self) -> None:
@@ -415,13 +386,13 @@ class TestADeadWorkerIsIsolated(unittest.TestCase):
             silence = SilenceStore()
             silence.add("alpha", "prueba", NOW)
             silence.save(state_dir / "silence.json")
-            tick(state_dir, world, Telegram(), NOW)
-            self.assertEqual(world.sends, [])
+            tick(state_dir, world, FakeTelegram(), NOW)
+            self.assertEqual(sent_to(world), [])
 
     def test_a_dead_worker_waits_for_a_busy_coordinator(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            busy = World(
+            busy = ao_world(
                 [
                     sess("alpha-orch", "alpha", "orchestrator", activity="active"),
                     sess("alpha-1", "alpha", "worker"),
@@ -429,11 +400,11 @@ class TestADeadWorkerIsIsolated(unittest.TestCase):
                 projects=("alpha",),
             )
             busy.transcripts["alpha-1"] = DEAD_GET
-            tick(state_dir, busy, Telegram(), NOW)
-            self.assertEqual(busy.sends, [])
+            tick(state_dir, busy, FakeTelegram(), NOW)
+            self.assertEqual(sent_to(busy), [])
             idle = self._dead_world()
-            tick(state_dir, idle, Telegram(), NOW)
-            self.assertEqual(idle.sends, ["alpha-orch"])
+            tick(state_dir, idle, FakeTelegram(), NOW)
+            self.assertEqual(sent_to(idle), ["alpha-orch"])
 
     def test_a_dead_worker_outside_only_project_waits(self) -> None:
         world = self._dead_world()
@@ -442,11 +413,11 @@ class TestADeadWorkerIsIsolated(unittest.TestCase):
             tick(
                 state_dir,
                 world,
-                Telegram(),
+                FakeTelegram(),
                 NOW,
                 config=TickConfig(only_projects=frozenset({"beta"})),
             )
-            self.assertEqual(world.sends, [])
+            self.assertEqual(sent_to(world), [])
             self.assertNotIn("f10:alpha:alpha-1:turn-dead", state_of(state_dir).get("sent_keys", {}))
 
     def test_a_dead_worker_waits_for_ao_to_come_back(self) -> None:
@@ -454,11 +425,11 @@ class TestADeadWorkerIsIsolated(unittest.TestCase):
         world.fail("status", "--json", rc=1, stderr="connection refused: daemon is not running")
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
-            self.assertEqual(tick(state_dir, world, Telegram(), NOW).status, "daemon_offline")
-            self.assertEqual(world.sends, [])
+            self.assertEqual(tick(state_dir, world, FakeTelegram(), NOW).status, "daemon_offline")
+            self.assertEqual(sent_to(world), [])
             world.faults.clear()
-            self.assertEqual(tick(state_dir, world, Telegram(), NOW).status, "ok")
-            self.assertEqual(world.sends, ["alpha-orch"])
+            self.assertEqual(tick(state_dir, world, FakeTelegram(), NOW).status, "ok")
+            self.assertEqual(sent_to(world), ["alpha-orch"])
 
 
 class TestDriftKeys(unittest.TestCase):
@@ -467,14 +438,14 @@ class TestDriftKeys(unittest.TestCase):
         # one it always was, and a broken `session ls` item shares it (it has no ids).
         session_ls = "cli_drift:mac.lan:0.15.7:ao session ls -a --include-terminated --json"
         with tempfile.TemporaryDirectory() as td:
-            world = World(base_sessions("alpha", "beta"))
+            world = ao_world(base_sessions("alpha", "beta"))
             world.faults[("session", "ls")] = CmdResult(0, json.dumps({"data": "nope"}), "")
-            report = tick(Path(td), world, Telegram(), NOW)
+            report = tick(Path(td), world, FakeTelegram(), NOW)
             self.assertEqual(report.status, "cli_contract_error")
             self.assertEqual(list(state_of(Path(td))["sent_keys"]), [session_ls])
         with tempfile.TemporaryDirectory() as td:
-            world = World(base_sessions("alpha") + [sess("beta-1", "beta", "worker", isTerminated="no")])
-            telegram = Telegram()
+            world = ao_world(base_sessions("alpha") + [sess("beta-1", "beta", "worker", isTerminated="no")])
+            telegram = FakeTelegram()
             self.assertEqual(tick(Path(td), world, telegram, NOW).status, "ok")
             self.assertEqual(len(telegram.texts), 1)
             self.assertIn(session_ls, state_of(Path(td))["sent_keys"])
@@ -514,8 +485,8 @@ CLOSED_GET = json.dumps(
 class TestAClosedProjectIsIsolated(unittest.TestCase):
     """F11 obeys the same project isolation, offline stop and --only-project scope."""
 
-    def _closed_world(self) -> World:
-        world = World(
+    def _closed_world(self) -> AoWorld:
+        world = ao_world(
             [
                 sess("alpha-orch", "alpha", "orchestrator", lastActivityAt="2026-11-29T11:40:00Z", updatedAt="2026-11-29T11:40:00Z"),
                 sess("alpha-1", "alpha", "worker", lastActivityAt="2026-11-29T11:30:00Z", updatedAt="2026-11-29T11:30:00Z"),
@@ -534,11 +505,11 @@ class TestAClosedProjectIsIsolated(unittest.TestCase):
                 state_dir = Path(td)
                 world = self._closed_world()
                 world.fail("session", "get", "alpha-orch", rc=rc, stderr=stderr)
-                telegram = Telegram()
+                telegram = FakeTelegram()
                 report = tick(state_dir, world, telegram, NOW)
                 self.assertEqual(report.status, "ok")
                 self.assertEqual(telegram.texts, [])
-                self.assertEqual(world.sends, [])
+                self.assertEqual(sent_to(world), [])
                 self.assertNotIn("f11:alpha:alpha-orch:id-close", state_of(state_dir).get("sent_keys", {}))
                 world.faults.clear()
                 self.assertEqual(tick(state_dir, world, telegram, NOW).status, "ok")
@@ -548,7 +519,7 @@ class TestAClosedProjectIsIsolated(unittest.TestCase):
     def test_closure_waits_cleanly_when_daemon_is_offline(self) -> None:
         world = self._closed_world()
         world.fail("status", "--json", rc=1, stderr="connection refused: daemon is not running")
-        telegram = Telegram()
+        telegram = FakeTelegram()
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             self.assertEqual(tick(state_dir, world, telegram, NOW).status, "daemon_offline")
@@ -560,7 +531,7 @@ class TestAClosedProjectIsIsolated(unittest.TestCase):
 
     def test_closure_outside_only_project_is_untouched(self) -> None:
         world = self._closed_world()
-        telegram = Telegram()
+        telegram = FakeTelegram()
         with tempfile.TemporaryDirectory() as td:
             state_dir = Path(td)
             report = tick(
