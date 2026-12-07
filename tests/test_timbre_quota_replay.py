@@ -116,7 +116,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(world.send_calls, [])
             self.assertEqual(len(notifier.messages), 1)
             saved = Ledger.load(state_dir / "state.json")
-            self.assertIn("proj-gone", saved.quota)
+            self.assertIsNotNone(saved.quota.get("proj-gone"))
 
             # The coordinator is back: one probe, then the next one is 15 min out.
             world.sessions = [
@@ -454,7 +454,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                         source_turn_id="turn-old3",
                         resume_at=None,
                         next_check=_utc(2026, 11, 24, 9, 13, 7),
-                        seen_turn_ids=["turn-old3"],
+                        seen_turn_ids=("turn-old3",),
                     )
                 },
             )

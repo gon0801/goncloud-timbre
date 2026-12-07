@@ -1,15 +1,16 @@
 """The proofs that explain a difference between two replay traces.
 
 `tools/replay_diff.py` compares the ticks and owns the CLI; this module owns the
-proofs themselves — B4, B4-dry, cuota-dry, textos, dry_run_after_wake, F2b-silencio
-and sticky — so the CLI and its `state.json` comparison stay together. Nothing here
-starts a checkout or runs a scenario: every function reads two traces and, when the
-proof needs one, the evidence that travels beside them.
+proofs themselves — B4, B4-dry, cuota-dry, textos, dry_run_after_wake, saldo-gana,
+F2b-silencio and sticky — so the CLI and its `state.json` comparison stay together.
+Nothing here starts a checkout or runs a scenario: every function reads two traces
+and, when the proof needs one, the evidence that travels beside them.
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
 import hashlib
 import json
 import re
@@ -658,6 +659,107 @@ def sticky_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) ->
     return removed_any
 
 
+def _moment(raw: Any) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _remember_quota_deadlines(
+    deadlines: dict[tuple[str, str], datetime], waits: Any
+) -> None:
+    if not isinstance(waits, dict):
+        return
+    for project, wait in waits.items():
+        if not isinstance(wait, dict):
+            continue
+        source_turn = wait.get("source_turn_id")
+        deadline = _moment(wait.get("next_check"))
+        if isinstance(source_turn, str) and deadline is not None:
+            deadlines[(project, source_turn)] = deadline
+
+
+def balance_priority(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
+    """True only when every difference is a balance wait that dropped an adopted hour.
+
+    PR2 (`saldo-gana`): the blocker is chosen by kind first, so a balance never takes
+    an hour from a newer quota failure. In the base the balance incident carries that
+    hour; in the head the same incident (same source turn, kind, probe and pending
+    flag) carries none and keeps the exact next touch it already had on the previous
+    tick, which is earlier than the base's adopted hour. A tick may count one more
+    fact when that earlier cadence makes a probe due where the base's adopted hour is
+    still ahead; a silenced project holds it, so no send, Telegram, recovery, silence
+    or status moves. Every other tick and field is identical. A balance incident that
+    opens on the differing tick has no previous deadline to match, so this proof does
+    not declare it.
+    """
+    if base == head or len(base) != len(head):
+        return False
+    head_deadlines: dict[tuple[str, str], datetime] = {}
+    explained = False
+    for b, h in zip(base, head):
+        head_waits_now = (h.get("state") or {}).get("quota") or {}
+        if b == h:
+            _remember_quota_deadlines(head_deadlines, head_waits_now)
+            continue
+        if any(b.get(field) != h.get(field) for field in (set(b) | set(h)) - {"hechos", "state"}):
+            return False
+        before, after = b.get("state") or {}, h.get("state") or {}
+        if any(before.get(field) != after.get(field)
+               for field in (set(before) | set(after)) - {"quota"}):
+            return False
+        old_waits = before.get("quota") or {}
+        new_waits = after.get("quota") or {}
+        if not isinstance(old_waits, dict) or not isinstance(new_waits, dict):
+            return False
+        if set(old_waits) != set(new_waits):
+            return False
+        at = _moment(b.get("at"))
+        if at is None:
+            return False
+        newly_due = 0
+        changed = 0
+        for project, old in old_waits.items():
+            new = new_waits[project]
+            if old == new:
+                continue
+            changed += 1
+            if not (
+                isinstance(old, dict)
+                and isinstance(new, dict)
+                and old.get("kind") == new.get("kind") == "balance"
+                and old.get("resume_at") is not None
+                and new.get("resume_at") is None
+                and old.get("source_turn_id") == new.get("source_turn_id")
+                and old.get("probe_seq") == new.get("probe_seq")
+                and old.get("notice_pending") == new.get("notice_pending")
+            ):
+                return False
+            source_turn = new.get("source_turn_id")
+            previous = (
+                head_deadlines.get((project, source_turn))
+                if isinstance(source_turn, str)
+                else None
+            )
+            old_next, new_next = _moment(old.get("next_check")), _moment(new.get("next_check"))
+            if previous is None or new_next is None or new_next != previous:
+                return False
+            if old_next is None or not new_next < old_next:
+                return False
+            if new_next <= at < old_next:
+                newly_due += 1
+        if not changed:
+            return False
+        if (h.get("hechos") or 0) - (b.get("hechos") or 0) != newly_due:
+            return False
+        _remember_quota_deadlines(head_deadlines, new_waits)
+        explained = True
+    return explained
+
+
 def _newly_held_keys(base_held: list[Any], head_held: list[Any]) -> set[str]:
     """The F2b keys the head kept that the base did not, over the whole run."""
     return {
@@ -679,15 +781,16 @@ def declared_difference(
     `textos` when giving back the base's text to the sends PR-ES rewrote leaves the
     base itself; `B4` when `b4_difference` holds; `B4+textos` when B4 holds once the
     text is given back; `sticky` when the only difference is the sticky nonstandard
-    marks the base pruned after the 7-day TTL (PR11); `dry_run_after_wake` when the
-    one differing tick is a rehearsal that now announces the send the tick makes
-    instead of the escalation the base's rehearsal showed, with the confirmed wake of
-    that tick as evidence (plan §3.3); `B4-dry` when the one differing tick is a
-    rehearsal that now escalates once, like the real tick (§0.1 of the post-audit
-    plan); `cuota-dry` when the one differing rehearsal no longer announces the
-    provider notice of a silenced project; `F2b-silencio` when every difference is an
-    F2b notice whose edge outlived a silence or an escalation, with the F2b edges each
-    run kept as evidence (§11 #5).
+    marks the base pruned after the 7-day TTL (PR11); `saldo-gana` when the only
+    difference is a balance wait that no longer adopts a newer quota hour (PR2);
+    `dry_run_after_wake` when the one differing tick is a rehearsal that now announces
+    the send the tick makes instead of the escalation the base's rehearsal showed, with
+    the confirmed wake of that tick as evidence (plan §3.3); `B4-dry` when the one
+    differing tick is a rehearsal that now escalates once, like the real tick (§0.1 of
+    the post-audit plan); `cuota-dry` when the one differing rehearsal no longer
+    announces the provider notice of a silenced project; `F2b-silencio` when every
+    difference is an F2b notice whose edge outlived a silence or an escalation, with the
+    F2b edges each run kept as evidence (§11 #5).
     """
     if base == head:
         return None
@@ -699,6 +802,8 @@ def declared_difference(
         return "B4+textos" if texts else "B4"
     if restored == head and sticky_difference(base, head):
         return "sticky"
+    if balance_priority(base, restored):
+        return "saldo-gana+textos" if texts else "saldo-gana"
     if dry_run_after_wake(base, restored, wake_evidence):
         return "dry_run_after_wake"
     if b4_dry(base, restored):

@@ -29,9 +29,10 @@ here:
   recorded `head_ticks`, as `tests/test_replay_golden.py` requires;
 - any other seed passes only through `declared_difference`: B4, textos
   (PR-ES), B4+textos, dry_run_after_wake (PR8), B4-dry (§0.1 of the post-audit
-  plan), cuota-dry (the silenced provider notice), F2b-silencio (PR-F2b) and sticky,
-  each proven by its function over the two traces and, where it applies, the wake or
-  kept-edge evidence that travels beside them. `--strict` turns all of them off.
+  plan), cuota-dry (the silenced provider notice), saldo-gana (the balance that
+  outranks an hour), F2b-silencio (PR-F2b) and sticky, each proven by its function
+  over the two traces and, where it applies, the wake or kept-edge evidence that
+  travels beside them. `--strict` turns all of them off.
 
 Standard library only. Exit codes: 0 same, 1 differences, 2 usage.
 """
@@ -95,6 +96,7 @@ dry_run_after_wake = _proofs.dry_run_after_wake
 quota_silenced_dry = _proofs.quota_silenced_dry
 f2b_silence = _proofs.f2b_silence
 sticky_difference = _proofs.sticky_difference
+balance_priority = _proofs.balance_priority
 declared_difference = _proofs.declared_difference
 _notice_cid = _proofs._notice_cid
 _ENGLISH_SUMMARIES = _proofs._ENGLISH_SUMMARIES

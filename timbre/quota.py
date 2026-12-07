@@ -92,11 +92,7 @@ _KIND_RANK: dict[ProviderStopKind, int] = {
 }
 
 
-def classify_provider_stop(
-    error: str | None,
-    *,
-    failed_at: datetime | None = None,
-) -> ProviderStop | None:
+def classify_provider_stop(error: str | None) -> ProviderStop | None:
     """Return the provider stop a failed turn reported, or None for any other failure."""
     if not isinstance(error, str):
         return None
@@ -108,7 +104,7 @@ def classify_provider_stop(
         )
     if not any(marker in lowered for marker in _QUOTA_MARKERS):
         return None
-    resume_at = _parse_resume(error, failed_at=failed_at)
+    resume_at = _parse_resume(error)
     if resume_at is None:
         return ProviderStop(
             kind=ProviderStopKind.UNKNOWN,
@@ -126,7 +122,7 @@ def is_quota_error(error: str | None) -> bool:
     return classify_provider_stop(error) is not None
 
 
-def _parse_resume(error: str, *, failed_at: datetime | None) -> datetime | None:
+def _parse_resume(error: str) -> datetime | None:
     """Read the printed reset hour as UTC plus the grace, or None.
 
     The provider prints a naive wall clock. Measured on 2026-11-18 and 2026-11-23,
@@ -141,10 +137,7 @@ def _parse_resume(error: str, *, failed_at: datetime | None) -> datetime | None:
         naive = datetime(*(int(part) for part in match.groups()))
     except ValueError:
         return None
-    resume = naive.replace(tzinfo=QUOTA_TEXT_TZ).astimezone(timezone.utc) + QUOTA_GRACE
-    if failed_at is not None and resume < failed_at:
-        return None
-    return resume
+    return naive.replace(tzinfo=QUOTA_TEXT_TZ).astimezone(timezone.utc) + QUOTA_GRACE
 
 
 def _provider_name(lowered_error: str) -> str | None:
@@ -213,12 +206,6 @@ class QuotaWait:
     kind: ProviderStopKind = ProviderStopKind.UNKNOWN
     provider: str | None = None
     default_provider: str | None = None
-
-    def __post_init__(self) -> None:
-        # A hand-built fixture may pass a list: normalize it once, on construction,
-        # so every wait that exists keeps its immutable tuple from then on.
-        if not isinstance(self.seen_turn_ids, tuple):
-            object.__setattr__(self, "seen_turn_ids", tuple(self.seen_turn_ids))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -311,47 +298,35 @@ def _stop_kind(raw: Any, resume_at: datetime | None) -> ProviderStopKind:
         )
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class QuotaBook:
     """Provider waits and the failures already answered (before `quota_wait`, `ignored_failed_turns`).
 
     `answered` keeps the order the state file had: the v1 -> v2 -> v1 round trip must
     give back the same list, so it is a tuple and not a set, and `answered_for` is the
-    set view the machine needs.
+    set view the machine needs. The book is frozen: a new one is built per tick, and
+    no caller can change the waits through it.
     """
 
     waits: dict[str, QuotaWait] = field(default_factory=dict)
     answered: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self.waits = dict(self.waits)
-        self.answered = {
-            pid: tuple(dict.fromkeys(ids)) for pid, ids in self.answered.items()
-        }
-
-    def __len__(self) -> int:
-        return len(self.waits)
-
-    def __contains__(self, project_id: object) -> bool:
-        return project_id in self.waits
+        object.__setattr__(self, "waits", dict(self.waits))
+        object.__setattr__(
+            self,
+            "answered",
+            {pid: tuple(dict.fromkeys(ids)) for pid, ids in self.answered.items()},
+        )
 
     def is_empty(self) -> bool:
         return not self.waits
-
-    def items(self) -> tuple[tuple[str, QuotaWait], ...]:
-        return tuple(self.waits.items())
 
     def projects(self) -> tuple[str, ...]:
         return tuple(self.waits)
 
     def get(self, project_id: str) -> QuotaWait | None:
         return self.waits.get(project_id)
-
-    def put(self, project_id: str, wait: QuotaWait) -> None:
-        self.waits[project_id] = wait
-
-    def remove(self, project_id: str) -> None:
-        self.waits.pop(project_id, None)
 
     def answered_for(self, project_id: str) -> frozenset[str]:
         return frozenset(self.answered.get(project_id, ()))
@@ -405,6 +380,24 @@ class QuotaStep:
 ProviderLookup = Callable[[str, str], str | None]
 
 
+@dataclass(frozen=True, slots=True)
+class _Failure:
+    """One failed turn that reports a provider stop, classified once at the frontier."""
+
+    at: datetime
+    session: SessionSnapshot
+    turn: TurnSnapshot
+    stop: ProviderStop
+
+
+@dataclass(frozen=True, slots=True)
+class _Timeline:
+    """One project's turns in completion order: healthy completions and provider failures."""
+
+    completions: tuple[tuple[datetime, TurnSnapshot], ...] = ()
+    failures: tuple[_Failure, ...] = ()
+
+
 # -- the machine --------------------------------------------------------------------
 
 
@@ -443,7 +436,7 @@ def step(
             pid,
             waits,
             answered,
-            timeline.get(pid, []),
+            timeline.get(pid, _Timeline()),
             now,
             default_provider,
             events,
@@ -498,7 +491,7 @@ def _resolve_wait(
     pid: str,
     waits: dict[str, QuotaWait],
     answered: dict[str, list[str]],
-    turns: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
+    timeline: _Timeline,
     now: datetime,
     default_provider: ProviderLookup,
     events: list[Event],
@@ -506,22 +499,18 @@ def _resolve_wait(
     """Bring one project's wait up to date; the local map is where the new one lands."""
     wait = waits.get(pid)
     had_wait = wait is not None
-    wait, active = _close_on_healthy_turn(pid, wait, turns, answered, events)
+    wait, active = _close_on_healthy_turn(pid, wait, timeline, answered, events)
     if wait is None:
         # Closed on a healthy turn, or never opened: the wait must not survive here.
         waits.pop(pid, None)
         active = _recent_failures(active, had_wait, now)
     if not active:
         return wait
-    stop, stop_session, resume_source = _blocking_stop(active)
+    blocker = _blocking_stop(active)
     if wait is None:
-        wait, decided = _open_wait(
-            pid, active, stop, stop_session, resume_source, now, default_provider
-        )
+        wait, decided = _open_wait(pid, active, blocker, now, default_provider)
     else:
-        wait, decided = _update_wait(
-            pid, wait, active, stop, stop_session, resume_source, now, default_provider
-        )
+        wait, decided = _update_wait(pid, wait, active, blocker, now, default_provider)
     events.extend(decided)
     waits[pid] = wait
     return wait
@@ -530,26 +519,24 @@ def _resolve_wait(
 def _close_on_healthy_turn(
     pid: str,
     wait: QuotaWait | None,
-    turns: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
+    timeline: _Timeline,
     answered: dict[str, list[str]],
     events: list[Event],
-) -> tuple[QuotaWait | None, list[tuple[datetime, SessionSnapshot, TurnSnapshot]]]:
+) -> tuple[QuotaWait | None, list[_Failure]]:
     """A completion after the wait closes it and answers every failure it hides."""
-    completions = [(at, turn) for at, _, turn in turns if turn.state == "completed"]
+    completions = timeline.completions
     latest_healthy = completions[-1][0] if completions else None
     ignored = set(answered.get(pid, ()))
-    failures = [
-        (at, session, turn)
-        for at, session, turn in turns
-        if turn.state == "failed" and turn.id not in ignored
+    failures = [item for item in timeline.failures if item.turn.id not in ignored]
+    active = [
+        item for item in failures if latest_healthy is None or item.at > latest_healthy
     ]
-    active = [item for item in failures if latest_healthy is None or item[0] > latest_healthy]
     if latest_healthy is None:
         return wait, active
-    active_ids = {turn.id for _, _, turn in active}
+    active_ids = {item.turn.id for item in active}
     # Retire every visible failure already answered by a completion, even when it was
     # never observed alone and even if the completion later ages out.
-    ignored.update(turn.id for _, _, turn in failures if turn.id not in active_ids)
+    ignored.update(item.turn.id for item in failures if item.turn.id not in active_ids)
     if wait is not None and latest_healthy > wait.since:
         healthy = next(turn for at, turn in completions if at > wait.since)
         ignored.update(
@@ -570,44 +557,43 @@ def _close_on_healthy_turn(
 
 
 def _recent_failures(
-    active: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
+    active: list[_Failure],
     had_wait: bool,
     now: datetime,
-) -> list[tuple[datetime, SessionSnapshot, TurnSnapshot]]:
+) -> list[_Failure]:
     """Ignore stale failures at entry; a running turn with output rules out a wait."""
     return [
         item
         for item in active
-        if now - item[0] <= QUOTA_ENTRY_WINDOW
-        and (had_wait or not _resumed_after_failure(item[1], item[0]))
+        if now - item.at <= QUOTA_ENTRY_WINDOW
+        and (had_wait or not _resumed_after_failure(item.session, item.at))
     ]
 
 
 def _open_wait(
     pid: str,
-    active: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
-    stop: ProviderStop | None,
-    stop_session: SessionSnapshot | None,
-    resume_source: tuple[datetime, str] | None,
+    active: list[_Failure],
+    blocker: _Failure,
     now: datetime,
     default_provider: ProviderLookup,
 ) -> tuple[QuotaWait, tuple[Event, ...]]:
     """The wait a project starts with, and the one event that announces it."""
-    since, source_session, source_turn = active[0]
-    _, session, turn = active[-1]
-    kind = stop.kind if stop is not None else ProviderStopKind.UNKNOWN
-    provider = stop.provider if stop is not None else None
+    first = active[0]
+    newest = active[-1]
+    stop = blocker.stop
+    kind = stop.kind
+    provider = stop.provider
     default = None
     if kind is ProviderStopKind.BALANCE and provider is None:
-        default = default_provider(pid, (stop_session or session).role)
+        default = default_provider(pid, blocker.session.role)
     resume_at = stop.resume_at if kind is ProviderStopKind.QUOTA_WITH_TIME else None
     wait = QuotaWait(
-        since=since,
-        source_session_id=source_session.id,
-        source_turn_id=source_turn.id,
+        since=first.at,
+        source_session_id=first.session.id,
+        source_turn_id=first.turn.id,
         resume_at=resume_at,
-        next_check=entry_next_check(kind, since, now),
-        seen_turn_ids=tuple(seen.id for _, _, seen in active),
+        next_check=entry_next_check(kind, first.at, now),
+        seen_turn_ids=tuple(item.turn.id for item in active),
         notice_pending=True,
         kind=kind,
         provider=provider,
@@ -615,35 +601,44 @@ def _open_wait(
     )
     if resume_at is not None:
         # A first hour already spent means this tick is the first touch.
-        wait = replace(wait, resume_source=resume_source, next_check=max(resume_at, now))
-    return wait, (_quota_wait_event("quota_wait_enter", pid, session.id, turn.id, wait),)
+        wait = replace(
+            wait,
+            resume_source=(blocker.at, blocker.turn.id),
+            next_check=max(resume_at, now),
+        )
+    return wait, (
+        _quota_wait_event(
+            "quota_wait_enter", pid, newest.session.id, newest.turn.id, wait
+        ),
+    )
 
 
 def _update_wait(
     pid: str,
     wait: QuotaWait,
-    active: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
-    stop: ProviderStop | None,
-    stop_session: SessionSnapshot | None,
-    resume_source: tuple[datetime, str] | None,
+    active: list[_Failure],
+    blocker: _Failure,
     now: datetime,
     default_provider: ProviderLookup,
 ) -> tuple[QuotaWait, tuple[Event, ...]]:
     """Absorb a new failure or a new hour into the wait already on disk."""
-    _, session, turn = active[-1]
+    newest = active[-1]
     events: list[Event] = []
-    new_ids = tuple(seen.id for _, _, seen in active if seen.id not in wait.seen_turn_ids)
+    new_ids = tuple(
+        item.turn.id for item in active if item.turn.id not in wait.seen_turn_ids
+    )
     if new_ids:
         wait = replace(wait, seen_turn_ids=wait.seen_turn_ids + new_ids)
     # A later failure that knows less never downgrades the wait: a retry without an
     # hour is expected, and it must not reschedule the cadence.
-    kind_changed = stop is not None and supersedes(stop.kind, wait.kind)
+    stop = blocker.stop
+    kind_changed = supersedes(stop.kind, wait.kind)
     if kind_changed:
         # The blocker changed under the same wait. Only money wakes David again: a
         # quota hour that moved is not news he can act on.
         default = None
         if stop.kind is ProviderStopKind.BALANCE and stop.provider is None:
-            default = default_provider(pid, (stop_session or session).role)
+            default = default_provider(pid, blocker.session.role)
         wait = replace(
             wait,
             kind=stop.kind,
@@ -660,11 +655,10 @@ def _update_wait(
                 {"project_id": pid, "kind": stop.kind.value, "provider": stop.provider},
             )
         )
+    resume_source = (blocker.at, blocker.turn.id)
     adopted_hour = (
-        stop is not None
-        and stop.kind is ProviderStopKind.QUOTA_WITH_TIME
+        stop.kind is ProviderStopKind.QUOTA_WITH_TIME
         and stop.resume_at is not None
-        and resume_source is not None
         and (
             wait.resume_source is None
             or resume_source > wait.resume_source
@@ -680,7 +674,11 @@ def _update_wait(
             next_check=(max(stop.resume_at, now) if moved else wait.next_check),
         )
     if new_ids or adopted_hour or kind_changed:
-        events.append(_quota_wait_event("quota_wait_update", pid, session.id, turn.id, wait))
+        events.append(
+            _quota_wait_event(
+                "quota_wait_update", pid, newest.session.id, newest.turn.id, wait
+            )
+        )
     return wait, tuple(events)
 
 
@@ -709,31 +707,18 @@ def _quota_wait_event(
     )
 
 
-def _blocking_stop(
-    active: list[tuple[datetime, SessionSnapshot, TurnSnapshot]],
-) -> tuple[ProviderStop | None, SessionSnapshot | None, tuple[datetime, str] | None]:
-    """The failure that names the blocker, and the failure the hour came from."""
-    stop: ProviderStop | None = None
-    stop_session: SessionSnapshot | None = None
-    resume_source: tuple[datetime, str] | None = None
-    newest_unknown: tuple[ProviderStop, SessionSnapshot, tuple[datetime, str]] | None = None
-    for failed_at, session, turn in reversed(active):
-        # Money outranks everything: only David can clear a balance, so an hour
-        # from another provider would promise a return that cannot happen.
-        # Otherwise the newest failure that prints an hour names the reason, and
-        # a spent hour still counts as evidence of which kind it was.
-        candidate = classify_provider_stop(turn.error, failed_at=None)
-        if candidate is None:
-            continue
-        if candidate.kind is ProviderStopKind.BALANCE:
-            return candidate, session, (failed_at, turn.id)
-        if candidate.kind is ProviderStopKind.QUOTA_WITH_TIME:
-            return candidate, session, (failed_at, turn.id)
-        if newest_unknown is None:
-            newest_unknown = (candidate, session, (failed_at, turn.id))
-    if newest_unknown is not None:
-        stop, stop_session, resume_source = newest_unknown
-    return stop, stop_session, resume_source
+def _blocking_stop(active: list[_Failure]) -> _Failure:
+    """The failure that names the blocker: money, then the hour, then the newest unknown.
+
+    `_KIND_RANK` puts a balance above an hour and an hour above an unknown. The
+    `(at, turn.id)` tail keeps today's tie when the same kind failed more than once:
+    `active` is ordered by `(completed_at, turn.id)`, so the largest tail is the
+    newest failure and, on an equal completion, the largest turn id.
+    """
+    return max(
+        active,
+        key=lambda item: (_KIND_RANK[item.stop.kind], item.at, item.turn.id),
+    )
 
 
 def after_probes(
@@ -794,11 +779,15 @@ def ack_notice(book: QuotaBook, project_id: str) -> QuotaBook:
     return QuotaBook(waits, book.answered)
 
 
-def _quota_timeline(
-    foto: Foto,
-) -> dict[str, list[tuple[datetime, SessionSnapshot, TurnSnapshot]]]:
-    """Group dated quota failures and recoveries in completion order."""
-    projects: dict[str, list[tuple[datetime, SessionSnapshot, TurnSnapshot]]] = {}
+def _quota_timeline(foto: Foto) -> dict[str, _Timeline]:
+    """Group dated completions and provider failures in completion order.
+
+    Each failed turn is classified once here, so the blocker is chosen from typed
+    `_Failure`s and no caller classifies the same error again.
+    """
+    completions: dict[str, list[tuple[datetime, TurnSnapshot]]] = {}
+    failures: dict[str, list[_Failure]] = {}
+    order: dict[str, None] = {}
     for session in foto.sessions:
         if session.is_terminated or not session.project_id:
             continue
@@ -806,12 +795,31 @@ def _quota_timeline(
             finished_at = turn.completed_at
             if finished_at is None:
                 continue
-            if turn.state == "failed" and classify_provider_stop(turn.error) is None:
+            if turn.state == "failed":
+                stop = classify_provider_stop(turn.error)
+                if stop is None:
+                    continue
+                failures.setdefault(session.project_id, []).append(
+                    _Failure(finished_at, session, turn, stop)
+                )
+            elif turn.state == "completed":
+                completions.setdefault(session.project_id, []).append((finished_at, turn))
+            else:
                 continue
-            projects.setdefault(session.project_id, []).append((finished_at, session, turn))
-    for turns in projects.values():
-        turns.sort(key=lambda item: (item[0], item[2].id))
-    return projects
+            # The first qualifying turn records the project, so two waits entering
+            # on one tick keep the order their sessions had.
+            order.setdefault(session.project_id, None)
+    for items in completions.values():
+        items.sort(key=lambda item: (item[0], item[1].id))
+    for items in failures.values():
+        items.sort(key=lambda item: (item.at, item.turn.id))
+    return {
+        pid: _Timeline(
+            tuple(completions.get(pid, ())),
+            tuple(failures.get(pid, ())),
+        )
+        for pid in order
+    }
 
 
 def _resumed_after_failure(session: SessionSnapshot, failed_at: datetime) -> bool:
