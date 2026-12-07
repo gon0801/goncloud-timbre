@@ -18,7 +18,7 @@ import unittest
 from timbre import keys as timbre_keys
 from timbre import run_tick
 from timbre.cli import main
-from timbre.ledger import AlertPhase, Ledger, PHASE_BY_KIND, QueuedAlert, WakeCheck
+from timbre.ledger import AlertPhase, Ledger, QueuedAlert, WakeCheck, _phase_of
 from timbre.store import SilenceStore
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -129,7 +129,7 @@ class TestTheThreeAlertPhases(unittest.TestCase):
 
     def test_the_three_phases_send_and_discard_in_order(self) -> None:
         self.assertEqual(
-            (PHASE_BY_KIND["quota_wait"], PHASE_BY_KIND["F5_stalled_2h"]),
+            (_phase_of("quota_wait"), _phase_of("F5_stalled_2h")),
             (AlertPhase.AFTER_FOTO, AlertPhase.AFTER_QUOTA),
         )
         self.assertEqual(AlertPhase.EARLY.value, 1)

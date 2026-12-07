@@ -170,6 +170,11 @@ class TurnSnapshot(JsonModel):
         ("error", text(optional=True, early=True)),
     )
 
+    @property
+    def ended_at(self) -> datetime:
+        """When the turn stopped moving: its completion, or its start if it never did."""
+        return self.completed_at or self.started_at
+
 
 @dataclass(frozen=True, slots=True)
 class ProgressSnapshot(JsonModel):
@@ -506,7 +511,18 @@ class HoldReason(str, Enum):
     F8_COVERED = "f8_covered_by_notice"
 
 
+class AlertPhase(Enum):
+    """When in the tick a queued alert may be tried again."""
+
+    EARLY = 1  # before reading AO: nothing it needs depends on the current state
+    AFTER_FOTO = 2  # quota_wait: only once a live coordinator of the project is known
+    AFTER_QUOTA = 3  # F5: dropped if the project is waiting for a provider
+
+
 EdgeKind = Literal["level", "baseline_sessions", "baseline_ci", "baseline_cut"]
+
+_TO_ORCH: frozenset[FactTarget] = frozenset({"orchestrator"})
+_TO_DAVID: frozenset[FactTarget] = frozenset({"david"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -514,87 +530,53 @@ class KindSpec:
     """Everything that is decided per fact kind, in one row.
 
     - `targets`: who may receive it (`F5_stalled_2h` goes to both).
-    - `edge`: which memory of the past it is measured against; `level` facts are
-      derived again from each Foto and only leave a mark once delivered.
+    - `edge`: the memory a fact of this kind is measured against; `level` facts are
+      derived again from each Foto and leave a mark once delivered, while
+      `baseline_sessions`, `baseline_ci` and `baseline_cut` name the memory that
+      keeps an F9, an F2b and an F7.
     - `counts_toward_streak`: a delivered notice of this kind counts as unanswered.
     - `covers_reports`: an unsent notice of this kind absorbs the same worker's F8.
-    - `covers_idle`: a delivered notice of this kind answers the same worker's F1.
+    - `absorbed_by_cover`: an unsent notice of a `covers_reports` kind absorbs this.
     - `groups_with`: kinds it shares one notice with, for the same worker.
+    - `covers_idle`: a delivered notice of this kind answers the same worker's F1.
     - `sticky`: its delivery mark never expires under `Marks.prune`.
+    - `bypasses_quota`: a project in a provider wait still sounds this kind.
+    - `alert_phase`: the tick phase where its queued Telegram is tried again.
     """
 
     kind: FactKind
-    targets: frozenset[FactTarget]
-    edge: EdgeKind
-    counts_toward_streak: bool
-    covers_reports: bool
+    targets: frozenset[FactTarget] = _TO_ORCH
+    edge: EdgeKind = "level"
+    counts_toward_streak: bool = True
+    covers_reports: bool = False
+    absorbed_by_cover: bool = False
     groups_with: frozenset[FactKind] = frozenset()
     covers_idle: bool = False
     sticky: bool = False
-
-
-_TO_ORCH: frozenset[FactTarget] = frozenset({"orchestrator"})
-_TO_DAVID: frozenset[FactTarget] = frozenset({"david"})
-
-
-def _level(
-    kind: FactKind,
-    *,
-    targets: frozenset[FactTarget] = _TO_ORCH,
-    counts_toward_streak: bool = True,
-    covers_reports: bool = False,
-    groups_with: frozenset[FactKind] = frozenset(),
-    covers_idle: bool = False,
-    sticky: bool = False,
-) -> KindSpec:
-    return KindSpec(
-        kind=kind,
-        targets=targets,
-        edge="level",
-        counts_toward_streak=counts_toward_streak,
-        covers_reports=covers_reports,
-        groups_with=groups_with,
-        covers_idle=covers_idle,
-        sticky=sticky,
-    )
+    bypasses_quota: bool = False
+    alert_phase: AlertPhase = AlertPhase.EARLY
 
 
 KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
     spec.kind: spec
     for spec in (
-        _level("F1_worker_idle", covers_reports=True, groups_with=frozenset({"F2_ci_done"})),
-        _level("F2_pr_approved"),
+        KindSpec("F1_worker_idle", covers_reports=True, groups_with=frozenset({"F2_ci_done"})),
+        KindSpec("F2_pr_approved"),
+        KindSpec("F2_ci_done", edge="baseline_ci", groups_with=frozenset({"F1_worker_idle"})),
+        KindSpec("F3_review_cancelled"),
+        KindSpec("F3_review_stalled"),
+        KindSpec("F4_orch_terminated", targets=_TO_DAVID, bypasses_quota=True),
         KindSpec(
-            kind="F2_ci_done",
-            targets=_TO_ORCH,
-            edge="baseline_ci",
-            counts_toward_streak=True,
-            covers_reports=False,
-            groups_with=frozenset({"F1_worker_idle"}),
+            "F5_stalled_2h",
+            targets=frozenset({"orchestrator", "david"}),
+            alert_phase=AlertPhase.AFTER_QUOTA,
         ),
-        _level("F3_review_cancelled"),
-        _level("F3_review_stalled"),
-        _level("F4_orch_terminated", targets=_TO_DAVID),
-        _level("F5_stalled_2h", targets=frozenset({"orchestrator", "david"})),
-        _level("F6_worker_hung", covers_reports=True),
-        KindSpec(
-            kind="F7_turn_cut",
-            targets=_TO_ORCH,
-            edge="baseline_cut",
-            counts_toward_streak=True,
-            covers_reports=True,
-            covers_idle=True,
-        ),
-        _level("F8_worker_report"),
-        KindSpec(
-            kind="F9_worker_new",
-            targets=_TO_ORCH,
-            edge="baseline_sessions",
-            counts_toward_streak=True,
-            covers_reports=False,
-        ),
-        _level("F10_worker_dead", covers_idle=True),
-        _level("F11_project_closed", targets=_TO_DAVID, sticky=True),
-        _level("Q_quota_back", counts_toward_streak=False),
+        KindSpec("F6_worker_hung", covers_reports=True),
+        KindSpec("F7_turn_cut", edge="baseline_cut", covers_reports=True, covers_idle=True),
+        KindSpec("F8_worker_report", absorbed_by_cover=True),
+        KindSpec("F9_worker_new", edge="baseline_sessions"),
+        KindSpec("F10_worker_dead", covers_idle=True),
+        KindSpec("F11_project_closed", targets=_TO_DAVID, sticky=True),
+        KindSpec("Q_quota_back", counts_toward_streak=False),
     )
 })

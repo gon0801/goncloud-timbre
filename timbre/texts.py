@@ -447,7 +447,7 @@ def f10_summary(project_id: str, session_id: str, turn: TurnSnapshot) -> str:
     trimming. A completed turn without a reply has no flexible part: the notice is
     its fixed text plus the action.
     """
-    ended_at = turn.completed_at or turn.started_at
+    ended_at = turn.ended_at
     when = format_utc_timestamp(ended_at)
     action = _F10_ACTION.format(session=session_id)
     if turn.state == "failed" and turn.error:
