@@ -175,10 +175,14 @@ David.
 
 **PR6 `timbre/aud-06-lectura`: un cliente y una ventana.**
 - `read_foto(client: AoClient, …)`: un solo `AoClient` por tick; se van `runner`/`ao_bin`/
-  `ao_timeout` del lector y `DEFAULT_AO_TIMEOUT`. El binario `ao` ausente deja de detectarse en el
-  lector: la comprobación (`resolve_ao_binary()` vacío → `DaemonOffline("ao binary not found")`)
-  pasa a donde se construye el cliente (`TickEnv.build`), para que `run_tick` siga saliendo offline
-  y en silencio (`tests/test_timbre_state_cli.py:284-304`). `default_provider` usa
+  `ao_timeout` del lector y `DEFAULT_AO_TIMEOUT`. La comprobación del binario `ao` ausente
+  (`resolve_ao_binary()` vacío → `DaemonOffline("ao binary not found")`) queda en tiempo de
+  lectura, no en `TickEnv.build`: un helper compartido (o `read_foto`/`AoClient` al leer) lo
+  devuelve y lo llaman `TickEnv.read()`, `_handle_read`, `_handle_detect` y
+  `rules._fetch_project_rules`. `TickEnv.build` sigue construyendo su `AoClient` (binario resuelto
+  o `"ao"` de respaldo), así `early()`/`outlet_for()` tienen `self.ao.ao_bin` y el orden
+  `lock()`/`load()`/`early()` no cambia; `detect --state-dir --foto` sigue funcionando sin `ao`
+  (build va antes del `--foto` en `cli.py:228/244`). `default_provider` usa
   `self.read(PROJECT_GET_CMD, …, counted=False)` dentro del mismo `try/except LockViolationError`
   de hoy: una base bloqueada deja la cuenta sin nombre, nunca para el tick. Un
   `read_ready_status(client)` compartido con `rules.py`. Se borra `AoClient.contract`.
@@ -219,8 +223,10 @@ de la cabecera copiada; un solo `_utc`. Ninguna aserción se relaja: se mueven c
    **401/403** en una lectura global: AO caído, no se marca nada como perdido. **Respuesta vacía o
    incompleta:** brecha del proyecto o contrato roto según `shape_error`, igual que hoy.
 3. **Pieza apagada:** AO apagado da `daemon_offline`; si falta el binario `ao` sigue dando
-   `DaemonOffline("ao binary not found")`, ahora al construir el cliente; `gh` que falla deja los
-   PRs de ese repo ilegibles por `failed_gh_repos` (única fuente tras borrar `GapScope.PRS`).
+   `DaemonOffline("ao binary not found")` en tiempo de lectura (helper compartido o `read_foto`/
+   `AoClient` al leer, llamado por `TickEnv.read()`, `_handle_read`, `_handle_detect` y
+   `rules._fetch_project_rules`), no en `TickEnv.build`; `gh` que falla deja los PRs de ese repo
+   ilegibles por `failed_gh_repos` (única fuente tras borrar `GapScope.PRS`).
 4. **Reinicio a mitad:** la lectura no escribe nada salvo la caché del repo, por
    `atomic_write_json`; nada queda atorado.
 5. **Pruebas:** `tests/test_ao_client.py::TestOneClassification`, `tests/test_tick_isolation.py`,
