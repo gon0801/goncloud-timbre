@@ -129,7 +129,7 @@ def _wait(**overrides) -> QuotaWait:
         source_turn_id="turn-q",
         resume_at=None,
         next_check=_utc("2026-11-24T10:15:00Z"),
-        seen_turn_ids=["turn-q"],
+        seen_turn_ids=("turn-q",),
         kind=ProviderStopKind.UNKNOWN,
     )
     base.update(overrides)
@@ -165,24 +165,25 @@ class TestQuotaParsing(unittest.TestCase):
     def test_reset_text_is_utc_plus_8_plus_two_minutes(self) -> None:
         # 20:26:24 UTC+8 = 12:26:24Z; the order asks for a 2 minute grace.
         self.assertEqual(
-            classify_provider_stop(REAL_2311, failed_at=_utc("2026-11-23T10:18:17Z")).resume_at,
+            classify_provider_stop(REAL_2311).resume_at,
             _utc("2026-11-23T12:28:24Z"),
         )
         self.assertEqual(
-            classify_provider_stop(REAL_1811, failed_at=_utc("2026-11-18T09:29:23Z")).resume_at,
+            classify_provider_stop(REAL_1811).resume_at,
             _utc("2026-11-18T13:58:24Z"),
         )
         self.assertEqual(QUOTA_GRACE.total_seconds(), 120)
 
-    def test_missing_or_stale_reset_text_probes_instead(self) -> None:
+    def test_missing_reset_text_probes_instead_and_a_printed_hour_is_kept(self) -> None:
         self.assertIsNone(classify_provider_stop("Usage limit reached").resume_at)
         self.assertIsNone(classify_provider_stop(None))
-        # A reset before the failure cannot be the return we are waiting for.
-        self.assertIsNone(
+        # The classifier reads the hour as printed, even one already behind the
+        # failure: the wait machine, not the classifier, decides it is spent.
+        self.assertEqual(
             classify_provider_stop(
-                "Usage limit reached; your limit will reset at 2026-11-23 01:00:00",
-                failed_at=_utc("2026-11-23T10:18:17Z"),
-            ).resume_at
+                "Usage limit reached; your limit will reset at 2026-11-23 01:00:00"
+            ).resume_at,
+            _utc("2026-11-22T17:02:00Z"),
         )
 
     def test_vancouver_is_utc_minus_7_after_the_permanent_change(self) -> None:
@@ -445,7 +446,7 @@ class TestStep(unittest.TestCase):
                     kind=ProviderStopKind.QUOTA_WITH_TIME,
                     resume_at=_utc("2026-11-24T11:06:11Z"),
                     next_check=_utc("2026-11-24T11:06:11Z"),
-                    seen_turn_ids=["turn-z", "turn-q"],
+                    seen_turn_ids=("turn-z", "turn-q"),
                     source_turn_id="turn-q",
                 )
             }
@@ -676,7 +677,7 @@ class TestTheQuotaWaitRoundTrip(unittest.TestCase):
             source_turn_id="turn-1",
             resume_at=datetime(2026, 11, 24, 11, 0, tzinfo=timezone.utc),
             next_check=datetime(2026, 11, 24, 11, 0, tzinfo=timezone.utc),
-            seen_turn_ids=["turn-1", "turn-2"],
+            seen_turn_ids=("turn-1", "turn-2"),
             probe_seq=3,
             resume_source=(
                 datetime(2026, 11, 24, 10, 4, 30, tzinfo=timezone.utc),
@@ -782,8 +783,8 @@ class TestTheQuotaWaitIsImmutable(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):
             wait.seen_turn_ids = ()  # type: ignore[misc]
 
-    def test_a_wait_built_from_a_list_keeps_a_tuple_and_the_saved_shape(self) -> None:
-        wait = _wait(seen_turn_ids=["turn-q", "turn-r"])
+    def test_a_wait_keeps_its_tuple_and_the_saved_shape(self) -> None:
+        wait = _wait(seen_turn_ids=("turn-q", "turn-r"))
         self.assertIsInstance(wait.seen_turn_ids, tuple)
         self.assertEqual(wait.seen_turn_ids, ("turn-q", "turn-r"))
         # The persisted shape stays the list production already stores on disk.

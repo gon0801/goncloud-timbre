@@ -182,9 +182,7 @@ class TestTurnReading(unittest.TestCase):
         self.assertIn("reset at 2026-11-24 19:04:11", session.last_turn.error or "")
         self.assertEqual(
             format_utc_timestamp(
-                classify_provider_stop(
-                    session.last_turn.error, failed_at=session.last_turn.completed_at
-                ).resume_at
+                classify_provider_stop(session.last_turn.error).resume_at
             ),
             "2026-11-24T11:06:11Z",
         )

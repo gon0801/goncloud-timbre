@@ -445,6 +445,121 @@ class TestOnlyAProvenStickyIsDeclared(unittest.TestCase):
         self.assertIsNone(replay_diff.declared_difference(base, unrelated))
 
 
+class TestOnlyAProvenBalancePriorityIsDeclared(unittest.TestCase):
+    """`balance_priority` accepts a balance that dropped an adopted hour and nothing else."""
+
+    QUIET = {"tick": 0, "at": "2026-11-25T11:44:00Z", "status": "ok", "hechos": 0}
+    BASE_WAIT = {
+        "kind": "balance",
+        "source_turn_id": "turn-13",
+        "probe_seq": 0,
+        "next_check": "2026-11-25T12:02:00Z",
+        "resume_at": "2026-11-25T12:02:00Z",
+        "notice_pending": False,
+    }
+    HEAD_WAIT = {
+        **BASE_WAIT,
+        "next_check": "2026-11-20T15:12:40Z",
+        "resume_at": None,
+    }
+
+    def _pair(
+        self,
+        *,
+        at: str = "2026-11-25T11:45:00Z",
+        base_wait: dict | None = None,
+        head_wait: dict | None = None,
+        base_hechos: int = 2,
+        head_hechos: int = 3,
+    ) -> tuple[list[dict], list[dict]]:
+        base = {
+            "tick": 8,
+            "at": at,
+            "status": "ok",
+            "hechos": base_hechos,
+            "state": {
+                "quota": {"proj-2": dict(base_wait or self.BASE_WAIT)},
+                "silence": {"proj-2": "orch_unresponsive_2_alerts"},
+                "streak": {"proj-1": 0, "proj-2": 0},
+            },
+        }
+        head = json.loads(json.dumps(base))
+        head["hechos"] = head_hechos
+        head["state"]["quota"]["proj-2"] = dict(head_wait or self.HEAD_WAIT)
+        return [self.QUIET, base], [self.QUIET, head]
+
+    def test_the_balance_that_dropped_its_hour_is_declared(self) -> None:
+        base, head = self._pair()
+        self.assertEqual(replay_diff.declared_difference(base, head), "saldo-gana")
+        self.assertTrue(replay_diff.balance_priority(base, head))
+
+    def test_a_cadence_that_adds_no_fact_is_the_same_change(self) -> None:
+        base, head = self._pair(at="2026-11-20T15:00:00Z", head_hechos=2)
+        self.assertEqual(replay_diff.declared_difference(base, head), "saldo-gana")
+
+    def test_each_tick_may_move_only_its_quota_and_the_fact_its_cadence_adds(self) -> None:
+        base, head = self._pair()
+        later_base, later_head = self._pair(
+            at="2026-11-25T15:03:00Z", head_hechos=2
+        )
+        for trace in (base, head, later_base, later_head):
+            trace[1]["tick"] = 9
+        self.assertEqual(
+            replay_diff.declared_difference(base + later_base[1:], head + later_head[1:]),
+            "saldo-gana",
+        )
+
+    def test_everything_else_is_not_this(self) -> None:
+        base, head = self._pair()
+        for name, mutate in (
+            ("a send", lambda tick: tick.setdefault("sends", []).append(
+                ["sess-1", "c" * 24, "[TIMBRE] Q_quota_back (proj-2): prueba"])),
+            ("a telegram", lambda tick: tick.setdefault("telegrams", []).append("Timbre en m.")),
+            ("the status", lambda tick: tick.__setitem__("status", "busy")),
+            ("another state field", lambda tick: tick["state"].__setitem__("streak", {"proj-1": 1})),
+            ("one fact too many", lambda tick: tick.__setitem__("hechos", 4)),
+            ("a lost fact", lambda tick: tick.__setitem__("hechos", 1)),
+        ):
+            with self.subTest(name=name):
+                changed = json.loads(json.dumps(head))
+                mutate(changed[1])
+                self.assertFalse(replay_diff.balance_priority(base, changed))
+
+    def test_a_wait_that_is_not_the_same_balance_incident_is_not_this(self) -> None:
+        base, head = self._pair()
+        for name, wait in (
+            ("the head is not a balance", {**self.HEAD_WAIT, "kind": "quota_with_time"}),
+            ("the base kept no hour", {**self.BASE_WAIT, "resume_at": None}),
+            ("another source turn", {**self.HEAD_WAIT, "source_turn_id": "turn-99"}),
+            ("another probe", {**self.HEAD_WAIT, "probe_seq": 1}),
+            ("the same next touch", {**self.HEAD_WAIT, "next_check": self.BASE_WAIT["next_check"]}),
+            ("a later next touch", {**self.HEAD_WAIT, "next_check": "2026-11-25T12:30:00Z"}),
+        ):
+            with self.subTest(name=name):
+                _, changed = self._pair(head_wait=wait)
+                self.assertFalse(replay_diff.balance_priority(base, changed))
+
+    def test_a_project_added_or_removed_is_not_this(self) -> None:
+        base, head = self._pair()
+        changed = json.loads(json.dumps(head))
+        changed[1]["state"]["quota"]["proj-3"] = dict(self.HEAD_WAIT)
+        self.assertFalse(replay_diff.balance_priority(base, changed))
+        removed = json.loads(json.dumps(base))
+        removed[1]["state"]["quota"].clear()
+        self.assertFalse(replay_diff.balance_priority(removed, head))
+
+    def test_a_second_tick_that_moves_something_else_is_not_this(self) -> None:
+        base, head = self._pair()
+        later = {"tick": 9, "at": "2026-11-25T15:03:00Z", "status": "ok", "hechos": 1}
+        base.append(later)
+        head.append({**later, "status": "busy"})
+        self.assertFalse(replay_diff.balance_priority(base, head))
+
+    def test_no_difference_is_not_this(self) -> None:
+        base, _ = self._pair()
+        self.assertFalse(replay_diff.balance_priority(base, json.loads(json.dumps(base))))
+
+
 def _mutated_tree(root: Path, old: str, new: str, count: int = 1, module: str = "tick.py") -> Path:
     """A copy of this checkout's timbre/ with one edit: a head that regresses on purpose."""
     import shutil

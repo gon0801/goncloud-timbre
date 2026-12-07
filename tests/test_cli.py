@@ -20,7 +20,7 @@ from timbre.cli import EXIT_CLI_CONTRACT_ERROR, main
 from timbre.ao import AoClient
 from timbre.ledger import Ledger, Mark
 from timbre.lector import read_foto
-from timbre.quota import ProviderStopKind, QuotaWait
+from timbre.quota import ProviderStopKind, QuotaBook, QuotaWait
 from timbre.store import atomic_write_json
 from timbre.tick import TickEnv
 
@@ -491,17 +491,20 @@ class TestDetectReproducesTheQuotaNotice(_CliCase):
         # The entry notice of that wait still owes its Telegram: a tick cut between the
         # acknowledgment and the send leaves exactly this state.
         ledger = Ledger.load(self.state_dir / "state.json")
-        ledger.quota.put(
-            "proj-a",
-            QuotaWait(
-                since=_utc(9, 30),
-                source_session_id="w-a",
-                source_turn_id="turn-q",
-                resume_at=_utc(12, 0),
-                next_check=_utc(10, 30),
-                notice_pending=True,
-                kind=ProviderStopKind.QUOTA_WITH_TIME,
-            ),
+        ledger.quota = QuotaBook(
+            {
+                **ledger.quota.waits,
+                "proj-a": QuotaWait(
+                    since=_utc(9, 30),
+                    source_session_id="w-a",
+                    source_turn_id="turn-q",
+                    resume_at=_utc(12, 0),
+                    next_check=_utc(10, 30),
+                    notice_pending=True,
+                    kind=ProviderStopKind.QUOTA_WITH_TIME,
+                ),
+            },
+            ledger.quota.answered,
         )
         ledger.save(self.state_dir / "state.json")
 

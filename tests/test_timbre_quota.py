@@ -212,7 +212,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(len(notifier.messages), 1)
             saved_after = Ledger.load(state_dir / "state.json")
             # Delivery is not recovery: the incident stays open until a healthy turn.
-            self.assertIn("goncloud-orbit", saved_after.quota)
+            self.assertIsNotNone(saved_after.quota.get("goncloud-orbit"))
             self.assertEqual(saved_after.quota.get("goncloud-orbit").probe_seq, 1)
             self.assertEqual(
                 saved_after.quota.get("goncloud-orbit").next_check,
@@ -327,7 +327,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
             self.assertEqual(len(world.send_calls), 1)
             self.assertEqual(len(notifier.messages), 1)
             after = Ledger.load(state_dir / "state.json")
-            self.assertIn("proj-shared", after.quota)
+            self.assertIsNotNone(after.quota.get("proj-shared"))
             self.assertEqual(after.quota.get("proj-shared").probe_seq, 1)
             self.assertFalse(after.quota.answered_for("proj-shared"))
 
@@ -514,7 +514,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                         source_turn_id="turn-b",
                         resume_at=None,
                         next_check=_utc(2026, 11, 23, 10, 34, 0),
-                        seen_turn_ids=["turn-b"],
+                        seen_turn_ids=("turn-b",),
                     )
                 },
             )
@@ -540,7 +540,7 @@ class TestQuotaWakeAndReplay(unittest.TestCase):
                 now=lambda: now,
             )
             saved = Ledger.load(state_dir / "state.json")
-            self.assertIn("proj-b", saved.quota)
+            self.assertIsNotNone(saved.quota.get("proj-b"))
             self.assertFalse(saved.quota.to_answered())
 
     def test_quota_without_reset_time_probes_every_15_minutes(self) -> None:
