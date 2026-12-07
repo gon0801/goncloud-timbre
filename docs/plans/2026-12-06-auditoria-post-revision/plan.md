@@ -80,9 +80,12 @@ David.
 
 1. `python -m unittest discover -s tests -q` en verde, local y en CI.
 2. `python3 tools/replay_diff.py --base <commit del que parte el PR> --seeds 500 --state-bytes`
-   con 0 diferencias no declaradas. Solo PR1 y PR2 cambian comportamiento a propósito; cada uno
-   declara su diferencia con una prueba en `tools/replay_proofs.py`, como hoy `dry_run_after_wake`,
-   nunca como máscara.
+   con 0 diferencias en los bloques 0-diff (PR3–PR9). `--state-bytes` no consulta
+   `declared_difference` y sale con código 1 ante cualquier diferencia de traza o de `state.json`,
+   así que en PR1 y PR2, los únicos que cambian comportamiento a propósito, se corre la misma orden
+   sin `--state-bytes` (PR2 además cambia la espera guardada de `quota_with_time` a `balance`).
+   Cada uno declara su diferencia con una prueba en `tools/replay_proofs.py`, como hoy
+   `dry_run_after_wake`, nunca como máscara.
 3. Ningún archivo pasa de 1000 líneas. Los más cerca hoy son `tests/test_timbre.py` (942),
    `tests/test_rules.py` (940) y `tests/test_architecture_boundaries.py` (937): las pruebas
    nuevas van en archivos propios.
@@ -102,7 +105,11 @@ David.
 - Arreglo: `_Delivery` lleva `escalated: set[str]` (como ya lleva `streak_incremented`); B4
   pregunta eso más los silencios del inicio del tick, no al outlet. La supresión de la cuota por
   silencio se decide en `decide` (una nota `suppressed`, como `UnreadableNote`); el outlet solo
-  hace el envío o lo anuncia.
+  hace el envío o lo anuncia. Al mover esa supresión, `_Delivery.quota()` conserva para la nota
+  suprimida el `checkpoint()` + `ack_notice(...)` que hoy ejecuta `RealOutlet.notify_quota`: sin
+  ese ack la espera queda con `notice_pending=True` y el aviso se reintenta. Si alguna semilla
+  dispara la cuota silenciada en ensayo, se cubre en `tools/replay_proofs.py` con su prueba, como
+  la de B4.
 - Diferencia declarada: las semillas de ensayo con B4, con su prueba `b4_dry` en
   `tools/replay_proofs.py`.
 
@@ -112,17 +119,22 @@ David.
   sin hora y la cadencia de 30 min.
 - Arreglo: `_quota_timeline` clasifica una sola vez y devuelve
   `_Failure(at, session, turn, stop: ProviderStop)` con `stop` obligatorio; `_blocking_stop` es
-  `max(active, key=lambda f: (_KIND_RANK[f.stop.kind], f.at))`. Se borran las ramas
-  `stop is None` y `stop_session or session` que esa invariante vuelve imposibles, y el parámetro
-  `failed_at` de `classify_provider_stop`/`_parse_resume`, que solo usan las pruebas.
+  `max(active, key=lambda f: (_KIND_RANK[f.stop.kind], f.at, f.turn.id))`. El `turn.id` final
+  conserva el desempate de hoy: `active` viene ordenada por `(finished_at, turn.id)` y
+  `reversed(active)` prefiere el `turn.id` mayor cuando `completed_at` empata, que es lo que hace
+  el `max` con la misma cola. Se borran las ramas `stop is None` y `stop_session or session` que
+  esa invariante vuelve imposibles, y el parámetro `failed_at` de
+  `classify_provider_stop`/`_parse_resume`, que solo usan las pruebas.
 - Junto: `QuotaBook` congelado, sin `put`/`remove`/`items`/`__len__`/`__contains__`, que
   producción no usa; las pruebas pasan tuplas y se borra `QuotaWait.__post_init__`.
 
 ### Ola B: limpieza sin cambio de comportamiento (0 diferencias en la red de reproducción)
 
 **PR3 `timbre/aud-03-ci-no-entregado`: se conserva lo que no se entregó.**
-- `Baseline.advance`: `kept_ci = held_ci ∪ {ci_edge(h) de los hechos de CI de este tick cuyo
-  fact_key no se entregó}`, como ya hacen F7 y F9.
+- `Plan` conserva `held_ci` (los bordes `(project_id, pr)` que el detector retuvo) y los pares
+  `(edge, fact_key)` de los hechos de CI del tick: `held_events` sigue emitiendo `held_ci_done`
+  desde ahí, y `Baseline.advance` recibe `kept_ci = held_ci ∪ {ci_edge(h) de los hechos de CI de
+  este tick cuyo fact_key no se entregó}`, como ya hacen F7 y F9.
 - Se borran `ci_kept_by`, `keeps_edge_on`, `_EDGE_KEPT_ALWAYS`, `Deferral`, `ci_edges` de las 5
   acciones de `plan.py`, `_Delivery.defer` y sus llamadas, `Retention.ci_kept` y `Outcome.kept_ci`.
 - `tests/test_kinds.py` (`test_ci_kept_by_reads_the_f2b_row_and_nothing_else`,
@@ -134,7 +146,11 @@ David.
 - Un objeto de modo (real o ensayo), elegido una vez en `TickEnv.build`, es dueño del lock, del
   destino de eventos, del marcador, de la caché del repo y de lo que guarda `finish`. `run()` pasa
   `ledger`/`foto`/`outlet` como locales; se van los `Optional` de `TickEnv` y el `captured_at`
-  duplicado. `_contract_error` usa `notify_once`, sin su deduplicación a mano.
+  duplicado. `_contract_error` deja de duplicar el filtro a mano, pero conserva la semántica: en
+  real mira `delivered` y `queued` antes de `ledger.prune(self.now_dt)` y usa `notify_once`; en
+  ensayo usa `notify_david`, que anuncia sin consultar la cola (seed-009 tick 12: el F4 ya está en
+  la cola y aun así se anuncia). Al consolidar el outlet, esa semántica de `notify_david` en seco
+  se mantiene.
 - Outlet: se borran `Meta`, `say_once`, `RealOutlet.notify_david` y el despacho por texto de
   `DryOutlet.notify`; la verificación «ya entregado o en cola» queda en un `Ledger.already_said(key)`;
   `tel` entra por el constructor de `RealOutlet`.
@@ -159,9 +175,13 @@ David.
 
 **PR6 `timbre/aud-06-lectura`: un cliente y una ventana.**
 - `read_foto(client: AoClient, …)`: un solo `AoClient` por tick; se van `runner`/`ao_bin`/
-  `ao_timeout` del lector y `DEFAULT_AO_TIMEOUT`. `default_provider` usa
-  `self.read(PROJECT_GET_CMD, …, counted=False)`. Un `read_ready_status(client)` compartido con
-  `rules.py`. Se borra `AoClient.contract`.
+  `ao_timeout` del lector y `DEFAULT_AO_TIMEOUT`. El binario `ao` ausente deja de detectarse en el
+  lector: la comprobación (`resolve_ao_binary()` vacío → `DaemonOffline("ao binary not found")`)
+  pasa a donde se construye el cliente (`TickEnv.build`), para que `run_tick` siga saliendo offline
+  y en silencio (`tests/test_timbre_state_cli.py:284-304`). `default_provider` usa
+  `self.read(PROJECT_GET_CMD, …, counted=False)` dentro del mismo `try/except LockViolationError`
+  de hoy: una base bloqueada deja la cuenta sin nombre, nunca para el tick. Un
+  `read_ready_status(client)` compartido con `rules.py`. Se borra `AoClient.contract`.
 - `transcripts.py`: `_parse_window` parsea los turnos en la frontera (sin `has_turns`,
   `turns_shape_error`, `payload_error`) y `_read_transcript` es un solo flujo.
 - Se borra `GapScope.PRS`; `failed_gh_repos` queda como única fuente y
@@ -198,12 +218,14 @@ de la cabecera copiada; un solo `_utc`. Ninguna aserción se relaja: se mueven c
 2. **Timeout, 429/5xx, base bloqueada:** TRANSIENT por `classify`, nunca contrato roto.
    **401/403** en una lectura global: AO caído, no se marca nada como perdido. **Respuesta vacía o
    incompleta:** brecha del proyecto o contrato roto según `shape_error`, igual que hoy.
-3. **Pieza apagada:** AO apagado da `daemon_offline`; `gh` que falla deja los PRs de ese repo
-   ilegibles por `failed_gh_repos` (única fuente tras borrar `GapScope.PRS`).
+3. **Pieza apagada:** AO apagado da `daemon_offline`; si falta el binario `ao` sigue dando
+   `DaemonOffline("ao binary not found")`, ahora al construir el cliente; `gh` que falla deja los
+   PRs de ese repo ilegibles por `failed_gh_repos` (única fuente tras borrar `GapScope.PRS`).
 4. **Reinicio a mitad:** la lectura no escribe nada salvo la caché del repo, por
    `atomic_write_json`; nada queda atorado.
 5. **Pruebas:** `tests/test_ao_client.py::TestOneClassification`, `tests/test_tick_isolation.py`,
-   `tests/test_lector.py::TestTheGhPrListLimit` y la red de reproducción con 0 diferencias.
+   `tests/test_lector.py::TestTheGhPrListLimit`, `tests/test_timbre_state_cli.py` y la red de
+   reproducción con 0 diferencias.
 
 ### Frontera 2: escalada, silencio y aviso de cuota (PR1, PR4)
 1. **Nivel:** por proyecto y por tick: una escalada por proyecto (B4); el silencio vale desde que
@@ -211,13 +233,15 @@ de la cabecera copiada; un solo `_utc`. Ninguna aserción se relaja: se mueven c
 2. **Error de envío** (`ao send` con timeout o 5xx): el hecho no se entrega y espera al tick
    siguiente, como hoy. 401/403 de `ao send`: igual que un error de envío; no se marca entregado.
 3. **Coordinador vivo ausente u ocupado:** se aplaza (`DeferAction`), sin escalar dos veces.
-   **Proyecto silenciado:** el aviso de cuota se suprime en real y en ensayo.
+   **Proyecto silenciado:** el aviso de cuota se suprime en real y en ensayo, y la supresión
+   conserva el `ack_notice` (sin dejar `notice_pending=True`), como hoy `RealOutlet.notify_quota`.
 4. **Cambio de modo:** real y ensayo dan las mismas decisiones; el ensayo no escribe
    `silence.json`, `state.json` ni `events.jsonl`. **Reinicio entre la escalada y el resto de los
    avisos:** el silencio ya está en disco y el tick siguiente los retiene como silenciados.
 5. **Pruebas:** `tests/test_dry_matches_real.py` (nueva, por `run_tick`),
    `tests/test_timbre_dispatch.py::TestDispatchFlows::test_one_escalation_per_project_per_tick`,
-   `tests/test_cli.py::TestDetectReproducesAnEscalation`.
+   `tests/test_cli.py::TestDetectReproducesAnEscalation`, y, si alguna semilla dispara la cuota
+   silenciada en ensayo, su prueba en `tools/replay_proofs.py`.
 
 ### Frontera 3: aviso de CI pendiente y línea base (PR3)
 1. **Nivel:** por PR y cabeza (`ci_edge`), por tick.
@@ -249,7 +273,8 @@ de la cabecera copiada; un solo `_utc`. Ninguna aserción se relaja: se mueven c
 3. **Lock tomado:** `busy`; un lock que no se abre lanza error, no `busy`.
 4. **Reinicio a mitad:** todas las escrituras van por `atomic_write_json`/`atomic_write_text`;
    `silence rm` sigue guardando `state.json` antes que `silence.json`. El objeto de modo no cambia
-   ese orden.
+   ese orden. En ensayo `notify_david` no consulta la cola y no escribe nada; en real
+   `_contract_error` conserva `delivered`/`queued` antes de `ledger.prune(self.now_dt)`.
 5. **Pruebas:** `tests/test_ledger_migration.py::TestTheV1StateOnDisk`, `tests/test_store.py::TestOsLock`,
    `tests/test_architecture_boundaries.py::TestStateWritesHaveOneHome`,
    `tests/test_architecture_boundaries.py::TestDryRunIsDecidedInOnePlace`.
@@ -257,9 +282,13 @@ de la cabecera copiada; un solo `_utc`. Ninguna aserción se relaja: se mueven c
 ## 5. Auditoría del conjunto y despliegue
 
 1. Con PR1–PR9 integrados: auditoría de `17a8c65..HEAD` por `claude-code` `opus` en una sesión
-   nueva, con la política de rondas para sus P0/P1, y
-   `python3 tools/replay_diff.py --base 17a8c65 --seeds 500 --state-bytes`, donde solo aparecen
-   las diferencias declaradas de PR1 y PR2.
+   nueva, con la política de rondas para sus P0/P1. La red de reproducción va en dos tramos:
+   `python3 tools/replay_diff.py --base 17a8c65 --seeds 500` (sin `--state-bytes`, para que
+   `declared_difference` explique solo las diferencias de PR1 y PR2) y, sobre la parte 0-diff
+   (desde la cabeza de PR2 hasta `HEAD`), `python3 tools/replay_diff.py --base <cabeza de PR2>
+   --seeds 500 --state-bytes` con 0 diferencias. `--state-bytes` no consulta
+   `declared_difference` y falla ante cualquier diferencia, por eso no se usa sobre el rango que
+   incluye PR1/PR2.
 2. Despliegue sin esperas en las tres máquinas, una tras otra, como dice `AGENTS.md` («Where the
    tick runs»): `git -C <producción> fetch origin && git -C <producción> pull --ff-only`, ensayo
    `timbre tick --dry-run --json` desde producción, y dos ticks con `status=ok` y `commit=<HEAD>`.
