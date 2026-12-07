@@ -38,22 +38,27 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
+from replay.harness import (
+    apply_op,
+    dump_trace,
+    run_scenario,
+)
+from replay.scenarios import generate
+from support.ao_world import (
+    AoWorld,
+    WorldProject,
+    WorldSession,
+)
 
-from replay.harness import apply_op, dump_trace, run_scenario  # noqa: E402
+TESTS_DIR = Path(__file__).resolve().parent
 
 _spec = importlib.util.spec_from_file_location("tool_replay_diff", TESTS_DIR.parent / "tools" / "replay_diff.py")
 replay_diff = importlib.util.module_from_spec(_spec)
 assert _spec.loader is not None
 _spec.loader.exec_module(replay_diff)
-from replay.scenarios import generate  # noqa: E402
-from support.ao_world import AoWorld, WorldProject, WorldSession  # noqa: E402
 
 GOLDEN_DIR = TESTS_DIR / "replay" / "golden"
 # 1-51 but 25, plus the seeds round 1 of the review found catching regressions 1-50 miss

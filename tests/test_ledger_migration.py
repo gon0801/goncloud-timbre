@@ -12,7 +12,6 @@ import json
 from datetime import timedelta
 from pathlib import Path
 import io
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -21,14 +20,22 @@ from timbre import keys
 from timbre.cli import main
 from timbre.ledger import Ledger
 from timbre.models import format_utc_timestamp
-from timbre.store import SilenceStore, atomic_write_json
+from timbre.store import (
+    SilenceStore,
+    atomic_write_json,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ao_world import AoWorld, WorldFault, WorldProject, WorldSession  # noqa: E402
-from support.ledger_fixtures import T0, _run, _world  # noqa: E402
+from support.ao_world import (
+    AoWorld,
+    WorldFault,
+    WorldProject,
+    WorldSession,
+)
+from support.ledger_fixtures import (
+    T0,
+    _run,
+    _world,
+)
 
 
 def _events(report, name: str) -> list[dict]:

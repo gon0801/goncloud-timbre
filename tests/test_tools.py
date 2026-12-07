@@ -19,8 +19,11 @@ TESTS_DIR = ROOT / "tests"
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from replay.harness import Workspace, run_segment  # noqa: E402
-from replay.scenarios import generate  # noqa: E402
+from replay.harness import (
+    Workspace,
+    run_segment,
+)
+from replay.scenarios import generate
 
 
 def _load_tool(name: str):

@@ -2,57 +2,36 @@
 
 from __future__ import annotations
 
-from __future__ import annotations
-
-from datetime import datetime, timedelta, timezone
-import io
+from datetime import datetime
 import json
-import os
 from pathlib import Path
-import plistlib
-import sqlite3
-import subprocess
-import sys
 import tempfile
-import threading
 import unittest
-from unittest import mock
 from typing import Any
 
-from timbre.autostart import (
-    install_autostart,
-    render_macos_plist,
-    render_windows_schtasks_args,
-    render_windows_uninstall_args,
-    uninstall_autostart,
+from timbre.decide import (
+    Notice,
+    format_notice_message,
 )
-from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_OK, main
-from timbre.decide import Notice, fact_client_message_id, format_notice_message
 from timbre.guard import (
     ActionGuard,
     CmdResult,
     LockViolationError,
-    NotifyResult,
-    build_ssh_telegram_argv as _build_ssh_telegram_argv,
 )
-from timbre.models import Hecho, SessionSnapshot, format_utc_timestamp, parse_utc_timestamp
-from timbre.ledger import Ledger, QueuedAlert, WakeCheck
-from timbre.tick import TickConfig, TickReport, run_tick
-from timbre.quota import QuotaWait
-from timbre.store import (
-    OsLock,
-    SilenceStore,
-    atomic_write_json,
-    default_state_dir,
+from timbre.models import (
+    Hecho,
+    SessionSnapshot,
 )
+from timbre.ledger import Ledger
+from timbre.tick import run_tick
 
-import sys
-
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.timbre_fixtures import *  # noqa: E402,F401,F403
+from support import _utc
+from support.timbre_fixtures import (
+    FakeAoWorld,
+    FakeNotifier,
+    _f1_summary,
+    _make_ao_session_json,
+)
 
 
 class TestActionGuard(unittest.TestCase):
@@ -886,6 +865,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 f"f1:{self.project_id}:{self.session_id}:2026-11-24T01:03:06Z",
                 [key for _, mark in recovered.marks.items() for key in mark.spoken_for],
             )
+            self.assertEqual(recovered.marks.status(cut_key), "sent")
 
             # The new spell is still free to sound.
             third = run_tick(

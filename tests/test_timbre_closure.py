@@ -8,27 +8,34 @@ coordinator closing the assignment at 10:02:21Z–10:02:46Z.
 from __future__ import annotations
 
 import copy
-from datetime import datetime, timedelta
+from datetime import (
+    datetime,
+    timedelta,
+)
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from typing import Any
 
 from timbre.cli import main
 from timbre.guard import CmdResult
-from timbre.lector import ao_client, read_foto
-from timbre.models import Foto, format_utc_timestamp, parse_utc_timestamp
+from timbre.lector import (
+    ao_client,
+    read_foto,
+)
+from timbre.models import (
+    Foto,
+    parse_utc_timestamp,
+)
 from timbre.store import SilenceStore
-from timbre.tick import TickConfig, run_tick
+from timbre.tick import (
+    TickConfig,
+    run_tick,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.timbre_fixtures import (  # noqa: E402
+from support.timbre_fixtures import (
     FakeAoWorld,
     FakeNotifier,
     _make_ao_session_json,

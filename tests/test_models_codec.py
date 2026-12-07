@@ -16,8 +16,6 @@ base case live in `tests/support/codec_cases.py`; the aggregate models
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
-import sys
 import unittest
 
 from timbre.models import (
@@ -37,11 +35,7 @@ from timbre.models import (
     TurnSnapshot,
 )
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.codec_cases import (  # noqa: E402
+from support.codec_cases import (
     T0,
     ModelCase,
     foto,

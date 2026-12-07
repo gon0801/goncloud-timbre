@@ -8,11 +8,20 @@ with the field name. An F10 mark is opaque to a build without the rule, but its
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import (
+    datetime,
+    timezone,
+)
 import unittest
 
-from timbre.marks import Mark, Marks
-from timbre.models import Foto, SessionSnapshot
+from timbre.marks import (
+    Mark,
+    Marks,
+)
+from timbre.models import (
+    Foto,
+    SessionSnapshot,
+)
 
 
 def _at(hour: int = 11) -> datetime:

@@ -8,28 +8,31 @@ in all three phases and assert the exact order of the Telegrams and the discards
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import io
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
 from timbre import keys as timbre_keys
 from timbre import run_tick
 from timbre.cli import main
-from timbre.ledger import AlertPhase, Ledger, QueuedAlert, WakeCheck, _phase_of
+from timbre.ledger import (
+    AlertPhase,
+    Ledger,
+    QueuedAlert,
+    WakeCheck,
+    _phase_of,
+)
 from timbre.store import SilenceStore
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ao_world import AoWorld, WorldPr, WorldProject, WorldSession  # noqa: E402
-
-
-def _utc(hour: int, minute: int, second: int = 0) -> datetime:
-    return datetime(2026, 11, 24, hour, minute, second, tzinfo=timezone.utc)
+from support import _utc
+from support.ao_world import (
+    AoWorld,
+    WorldPr,
+    WorldProject,
+    WorldSession,
+)
 
 
 def _stamp(at: datetime) -> str:
@@ -72,7 +75,7 @@ class TestTheThreeAlertPhases(unittest.TestCase):
         )
 
     def at(self, hour: int, minute: int, second: int = 0) -> datetime:
-        return _utc(hour, minute, second)
+        return _utc(2026, 11, 24, hour, minute, second)
 
     def worker(self, session_id: str, *turns: dict[str, object]) -> None:
         self.world.sessions[session_id] = WorldSession(
@@ -224,7 +227,7 @@ class TestEveryRetriedAlertLeavesTheQueueAtOnce(unittest.TestCase):
                     QueuedAlert(
                         fact_key=key,
                         text=text,
-                        queued_at=_utc(8, 50),
+                        queued_at=_utc(2026, 11, 24, 8, 50),
                         kind="cli_contract_error",
                         project_id=None,
                     )
@@ -243,7 +246,7 @@ class TestEveryRetriedAlertLeavesTheQueueAtOnce(unittest.TestCase):
                     runner=world,
                     notifier=crashing,
                     ao_bin="ao",
-                    now=lambda: _utc(9, 0),
+                    now=lambda: _utc(2026, 11, 24, 9, 0),
                 )
             self.assertEqual(crashing.calls, ["primer aviso", "segundo aviso"])
 
@@ -259,7 +262,7 @@ class TestEveryRetriedAlertLeavesTheQueueAtOnce(unittest.TestCase):
                 runner=world,
                 notifier=healthy,
                 ao_bin="ao",
-                now=lambda: _utc(9, 1),
+                now=lambda: _utc(2026, 11, 24, 9, 1),
             )
             self.assertEqual(healthy.calls, ["segundo aviso"], "el primero no se repite")
             after = Ledger.load(state_dir / "state.json")
@@ -291,8 +294,8 @@ class TestAF2bSurvivesASilence(unittest.TestCase):
             project_id="proj-a",
             role="orchestrator",
             activity="idle",
-            last_activity_at=_stamp(_utc(9, 0)),
-            updated_at=_stamp(_utc(9, 0)),
+            last_activity_at=_stamp(_utc(2026, 11, 24, 9, 0)),
+            updated_at=_stamp(_utc(2026, 11, 24, 9, 0)),
         )
         # Settled (idle for 180 s, older than the coordinator) so F1 stays quiet and
         # F2b does not wait for a worker that could still push.
@@ -301,8 +304,8 @@ class TestAF2bSurvivesASilence(unittest.TestCase):
             project_id="proj-a",
             role="worker",
             activity="idle",
-            last_activity_at=_stamp(_utc(8, 57)),
-            updated_at=_stamp(_utc(8, 58)),
+            last_activity_at=_stamp(_utc(2026, 11, 24, 8, 57)),
+            updated_at=_stamp(_utc(2026, 11, 24, 8, 58)),
             prs=[13],
         )
         self.world.prs.append(
@@ -311,7 +314,7 @@ class TestAF2bSurvivesASilence(unittest.TestCase):
                 number=13,
                 head_sha=self.SHA,
                 ci="pending",
-                updated_at=_stamp(_utc(8, 57)),
+                updated_at=_stamp(_utc(2026, 11, 24, 8, 57)),
             )
         )
 
@@ -358,24 +361,24 @@ class TestAF2bSurvivesASilence(unittest.TestCase):
         self.assertTrue(Ledger.load(self.state_dir / "state.json").marks.delivered(self.KEY))
 
     def test_a_ci_done_during_silence_sounds_after_silence_rm(self) -> None:
-        self.tick(_utc(9, 0))  # The PR is pending: the baseline adopts it.
+        self.tick(_utc(2026, 11, 24, 9, 0))  # The PR is pending: the baseline adopts it.
         self.silence("silence", "add", "proj-a", "--reason", "manual")
-        self.finish_ci(_utc(9, 2))
-        self.tick(_utc(9, 2))
+        self.finish_ci(_utc(2026, 11, 24, 9, 2))
+        self.tick(_utc(2026, 11, 24, 9, 2))
         self.assertEqual(self.world.sends, [], "un proyecto silenciado no despierta al coordinador")
 
         self.silence("silence", "rm", "proj-a")
-        self.tick(_utc(9, 4))
+        self.tick(_utc(2026, 11, 24, 9, 4))
         self.assert_one_f2b_send()
 
-        self.tick(_utc(9, 6))  # Once per episode: the same edge never sounds twice.
+        self.tick(_utc(2026, 11, 24, 9, 6))  # Once per episode: the same edge never sounds twice.
         self.assertEqual(len(self.world.sends), 1)
 
     def test_a_ci_done_in_the_escalation_tick_sounds_after_silence_rm(self) -> None:
-        self.tick(_utc(9, 0))  # The PR is pending: the baseline adopts it.
+        self.tick(_utc(2026, 11, 24, 9, 0))  # The PR is pending: the baseline adopts it.
         self.streak(2)
-        self.finish_ci(_utc(9, 2))
-        report = self.tick(_utc(9, 2))
+        self.finish_ci(_utc(2026, 11, 24, 9, 2))
+        report = self.tick(_utc(2026, 11, 24, 9, 2))
         self.assertEqual(self.world.sends, [], "la escalada silencia el tick, no lo entrega")
         self.assertIn("escalated_unresponsive", [a["event"] for a in report.actions])
         self.assertEqual(len(self.world.telegrams), 1)
@@ -385,7 +388,7 @@ class TestAF2bSurvivesASilence(unittest.TestCase):
         )
 
         self.silence("silence", "rm", "proj-a")
-        self.tick(_utc(9, 4))
+        self.tick(_utc(2026, 11, 24, 9, 4))
         self.assert_one_f2b_send()
 
 

@@ -10,7 +10,13 @@ from __future__ import annotations
 
 import unittest
 
-from timbre.models import Foto, Hecho, ReadGap, SessionSnapshot, TurnSnapshot
+from timbre.models import (
+    Foto,
+    Hecho,
+    ReadGap,
+    SessionSnapshot,
+    TurnSnapshot,
+)
 
 FOTO = {
     "schema_version": 1,

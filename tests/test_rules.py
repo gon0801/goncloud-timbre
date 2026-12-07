@@ -17,7 +17,10 @@ from timbre.cli import (
     main,
 )
 from timbre.guard import CmdResult
-from timbre.models import CliContractError, DaemonOffline
+from timbre.models import (
+    CliContractError,
+    DaemonOffline,
+)
 from timbre.rules import (
     BLOCK_BEGIN,
     BLOCK_END,

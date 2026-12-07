@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
-import copy
 import json
 from pathlib import Path
-import sys
 import unittest
 from typing import Any
 
 from timbre.guard import CmdResult
-from timbre.lector import ao_client, read_foto
-from timbre.models import FotoOk, parse_utc_timestamp
+from timbre.lector import (
+    ao_client,
+    read_foto,
+)
+from timbre.models import (
+    FotoOk,
+    parse_utc_timestamp,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.lector_fixtures import FakeRunner, _ao_status_ready, _ok  # noqa: E402
+from support.lector_fixtures import (
+    FakeRunner,
+    _ao_status_ready,
+    _ok,
+)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ao_0159_session_get_60_orch_closed.json"
 PROJECT = "proj-10"

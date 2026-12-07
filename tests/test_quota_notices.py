@@ -7,10 +7,12 @@ second one pending: the next tick sends it, and never repeats the first.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import (
+    datetime,
+    timezone,
+)
 from pathlib import Path
 import json
-import sys
 import tempfile
 import unittest
 
@@ -19,11 +21,12 @@ from timbre.guard import NotifyResult
 from timbre.tick import run_tick
 from timbre.ledger import Ledger
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ao_world import AoWorld, WorldFault, WorldProject, WorldSession  # noqa: E402
+from support.ao_world import (
+    AoWorld,
+    WorldFault,
+    WorldProject,
+    WorldSession,
+)
 
 # Real text of the failed turn of 2026-11-24: reset at 19:04:11 UTC+8 -> 11:06:11Z.
 QUOTA_ERROR_2411 = (

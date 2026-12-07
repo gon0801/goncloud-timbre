@@ -12,7 +12,11 @@ import tempfile
 import unittest
 
 from timbre.ledger import Ledger
-from timbre.store import SilenceStore, StateCorruptionError, read_json_object
+from timbre.store import (
+    SilenceStore,
+    StateCorruptionError,
+    read_json_object,
+)
 
 
 def _truncated_detail(path: Path) -> str:

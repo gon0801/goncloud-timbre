@@ -11,22 +11,31 @@ lo que cada uno decidió: el evento sin el prefijo `dry_run_`, el proyecto y la 
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import (
+    datetime,
+    timedelta,
+)
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
 from timbre.ledger import Ledger
 from timbre.store import SilenceStore
-from timbre.tick import TickConfig, TickReport, run_tick
+from timbre.tick import (
+    TickConfig,
+    TickReport,
+    run_tick,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ao_world import AoWorld, WorldProject, WorldSession  # noqa: E402
-from support.timbre_fixtures import _seed_state, _utc  # noqa: E402
+from support.ao_world import (
+    AoWorld,
+    WorldProject,
+    WorldSession,
+)
+from support.timbre_fixtures import (
+    _seed_state,
+    _utc,
+)
 
 ORCH_AT = _utc(2026, 11, 22, 10, 0, 0)
 TICK_AT = _utc(2026, 11, 22, 10, 10, 0)

@@ -307,7 +307,6 @@ def direct_tick_owners(root: Path = PACKAGE) -> list[str]:
     return sorted(found, key=lambda item: int(item.split(":")[1]))
 
 
-
 def run_tick_problems(root: Path = PACKAGE) -> list[str]:
     """Everything wrong with where `run_tick` lives and how long it is.
 

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
-import sys
 import unittest
 
 from timbre.detector import detect
-from timbre.ledger import Baseline, CutMemo
+from timbre.ledger import (
+    Baseline,
+    CutMemo,
+)
 from timbre.models import (
     Hecho,
     PendingReport,
@@ -22,11 +23,11 @@ from timbre.models import (
     parse_utc_timestamp,
 )
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.detector_fixtures import _make_foto, _session, _sha  # noqa: E402
+from support.detector_fixtures import (
+    _make_foto,
+    _session,
+    _sha,
+)
 
 PROJECT = "proj-10"
 ORCH = "sess-1"

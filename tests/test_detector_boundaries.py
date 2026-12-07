@@ -2,43 +2,24 @@
 
 from __future__ import annotations
 
-from __future__ import annotations
-
-from dataclasses import replace
-from datetime import datetime, timedelta, timezone
-import io
-import json
-from pathlib import Path
-import tempfile
+from datetime import timedelta
 import unittest
 
 from timbre import (
-    SCHEMA_VERSION,
-    DetectorConfig,
     Foto,
     Hecho,
-    PendingReport,
     ProjectInfo,
     PrSnapshot,
     ReviewSnapshot,
-    SessionSnapshot,
-    TurnSnapshot,
     detect,
-    parse_utc_timestamp,
 )
-from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
 from timbre.ledger import Baseline
-from timbre.decide import fact_client_message_id, plan_notices as _plan_notices
-from timbre.guard import CmdResult
-from timbre.models import KINDS
 
-import sys
-
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.detector_fixtures import *  # noqa: E402,F401,F403
+from support.detector_fixtures import (
+    _make_foto,
+    _session,
+    _ts,
+)
 
 
 class TestDetectorNegativesAndBoundaries(unittest.TestCase):

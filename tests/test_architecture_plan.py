@@ -9,35 +9,37 @@ live in their own file to keep every test module under the 1000-line cap.
 from __future__ import annotations
 
 import ast
-from datetime import datetime, timedelta, timezone
+from datetime import (
+    datetime,
+    timedelta,
+)
 import io
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import timbre.tick as tick_mod
 from timbre.cli import main
-from timbre.tick import TickEnv, run_tick
+from timbre.tick import (
+    TickEnv,
+    run_tick,
+)
+
+from support import _utc
+from support.timbre_fixtures import (
+    FakeAoWorld,
+    FakeNotifier,
+    _make_ao_session_json,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "timbre"
 
-TESTS_DIR = ROOT / "tests"
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.timbre_fixtures import FakeAoWorld, FakeNotifier, _make_ao_session_json  # noqa: E402
-
-
-def _utc(hour: int, minute: int) -> datetime:
-    return datetime(2026, 11, 22, hour, minute, tzinfo=timezone.utc)
-
 
 def _idle_world() -> tuple[FakeAoWorld, datetime]:
-    t_orch = _utc(10, 0)
-    t_tick = _utc(10, 5)
+    t_orch = _utc(2026, 11, 22, 10, 0)
+    t_tick = _utc(2026, 11, 22, 10, 5)
     world = FakeAoWorld(
         sessions=[
             _make_ao_session_json(

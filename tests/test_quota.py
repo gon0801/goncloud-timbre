@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
-from datetime import datetime, timezone
+from datetime import (
+    datetime,
+    timezone,
+)
 import unittest
 
 from timbre import keys as timbre_keys
 from timbre import quota as quota_module
-from timbre.models import Foto, SessionSnapshot, TurnSnapshot
+from timbre.models import (
+    Foto,
+    SessionSnapshot,
+    TurnSnapshot,
+)
 from timbre.quota import (
     NO_HOUR_LABEL,
     QUOTA_GRACE,
@@ -25,7 +32,13 @@ from timbre.quota import (
     step,
     supersedes,
 )
-from timbre.texts import entry_text, format_vancouver_hhmm, probe_summary
+from timbre.texts import (
+    entry_text,
+    format_vancouver_hhmm,
+    probe_summary,
+)
+
+from support import _utc
 
 REAL_2311 = (
     'ACP session/prompt: {"code":-32603,"message":"Internal error: Usage limit reached '
@@ -55,10 +68,6 @@ DEEPSEEK_402 = (
 )
 
 NO_HOUR_QUOTA = 'ACP session/prompt: {"code":-32603,"message":"Internal error: Usage limit reached for 5 hour."}'
-
-
-def _utc(raw: str) -> datetime:
-    return datetime.fromisoformat(raw.replace("Z", "+00:00"))
 
 
 # The real text of 2026-11-24: reset at 19:04:11 UTC+8, so 11:06:11Z plus the grace.
@@ -152,7 +161,6 @@ def _step(
         machine="Gon-PC",
         default_provider=lookup or (lambda pid, role: None),
     )
-
 
 
 class TestQuotaParsing(unittest.TestCase):
