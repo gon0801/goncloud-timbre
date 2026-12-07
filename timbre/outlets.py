@@ -25,10 +25,11 @@ from timbre.ledger import AlertPhase, Ledger, QueuedAlert, RetryAction, RetryCon
 from timbre.plan import (
     DavidAlert,
     EscalateNoticeAction,
+    QuotaNotice,
     Remigrated,
     SendNoticeAction,
 )
-from timbre.quota import EntryNotice, ack_notice
+from timbre.quota import ack_notice
 from timbre.store import SilenceStore, Telemetry
 
 
@@ -116,7 +117,7 @@ class Outlet(Protocol):
     ) -> NotifyOutcome | None: ...
 
     def notify_quota(
-        self, notice: EntryNotice, at: datetime, tel: Telemetry, ts: str
+        self, notice: QuotaNotice, at: datetime
     ) -> NotifyOutcome | None: ...
 
     def escalate(self, action: EscalateNoticeAction, at: datetime) -> NotifyOutcome | None: ...
@@ -128,8 +129,6 @@ class Outlet(Protocol):
     def retry_alerts(
         self, phase: AlertPhase, ctx: RetryContext, tel: Telemetry
     ) -> None: ...
-
-    def silenced(self, project_id: str) -> bool: ...
 
     def silenced_projects(self) -> frozenset[str]: ...
 
@@ -147,9 +146,6 @@ class _Channel:
         self.guard = guard
         self.ao_bin = ao_bin
         self.silence_store = silence
-
-    def silenced(self, project_id: str) -> bool:
-        return self.silence_store.is_silenced(project_id)
 
     def silenced_projects(self) -> frozenset[str]:
         return frozenset(self.silence_store.entries)
@@ -284,21 +280,13 @@ class RealOutlet(_Channel):
         )
 
     def notify_quota(
-        self, notice: EntryNotice, at: datetime, tel: Telemetry, ts: str
+        self, notice: QuotaNotice, at: datetime
     ) -> NotifyOutcome | None:
         # The ledger must be writable before the Telegram goes out (note 24). The
         # acknowledgment goes into the book only after that, so the save that follows
         # the send is the one that remembers it.
         self.checkpoint()
         self.ledger.quota = ack_notice(self.ledger.quota, notice.project_id)
-        if self.silenced(notice.project_id):
-            tel.emit(
-                "quota_notice_silenced",
-                ts=ts,
-                project_id=notice.project_id,
-                kind="quota_wait",
-            )
-            return None
         return self.notify_once(
             DavidAlert(notice.fact_key, notice.text, "quota_wait", notice.project_id),
             at,
@@ -521,7 +509,7 @@ class DryOutlet(_Channel):
         )
 
     def notify_quota(
-        self, notice: EntryNotice, at: datetime, tel: Telemetry, ts: str
+        self, notice: QuotaNotice, at: datetime
     ) -> NotifyOutcome | None:
         self.ledger.quota = ack_notice(self.ledger.quota, notice.project_id)
         return self.notify(

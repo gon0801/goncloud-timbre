@@ -607,8 +607,14 @@ class TestDetectReproducesAnEscalation(_CliCase):
         escalated = self.events(both["detect"], "dry_run_escalated_unresponsive")
         self.assertEqual(
             [(action["project_id"], action["reason"]) for action in escalated],
-            [("proj-a", "orch_unresponsive_2_alerts"), ("proj-a", "orch_unresponsive_2_alerts")],
-            "a rehearsal escalates each notice it would have sent, as the tick always did",
+            [("proj-a", "orch_unresponsive_2_alerts")],
+            "one escalation per project and tick (B4), in the rehearsal as in the tick",
+        )
+        suppressed = self.events(both["detect"], "suppressed_silenced")
+        self.assertEqual(
+            [(action["project_id"], action["kind"]) for action in suppressed],
+            [("proj-a", "F5_stalled_2h"), ("proj-a", "F5_stalled_2h")],
+            "the notices left behind wait like any silenced fact, in both modes",
         )
         self.assertEqual(self.events(both["detect"], "dry_run_ao_send"), [])
 

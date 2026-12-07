@@ -1,10 +1,10 @@
 """The proofs that explain a difference between two replay traces.
 
 `tools/replay_diff.py` compares the ticks and owns the CLI; this module owns the
-proofs themselves — B4, textos, dry_run_after_wake, F2b-silencio and sticky — so the
-CLI and its `state.json` comparison stay together. Nothing here starts a checkout or
-runs a scenario: every function reads two traces and, when the proof needs one, the
-evidence that travels beside them.
+proofs themselves — B4, B4-dry, cuota-dry, textos, dry_run_after_wake, F2b-silencio
+and sticky — so the CLI and its `state.json` comparison stay together. Nothing here
+starts a checkout or runs a scenario: every function reads two traces and, when the
+proof needs one, the evidence that travels beside them.
 """
 
 from __future__ import annotations
@@ -43,6 +43,120 @@ def _escalations(tick: dict[str, Any]) -> Counter[str]:
 def _key_project(key: str) -> str | None:
     parts = key.split(":")
     return parts[1] if len(parts) > 1 else None
+
+
+def _removed(old: Any, new: Any) -> list[Any] | None:
+    """The entries the head dropped, keeping the base's order; None when one was added."""
+    old_items = old if isinstance(old, list) else []
+    new_items = new if isinstance(new, list) else []
+    dropped: list[Any] = []
+    index = 0
+    for item in old_items:
+        if index < len(new_items) and item == new_items[index]:
+            index += 1
+        else:
+            dropped.append(item)
+    if index != len(new_items):
+        return None
+    return dropped
+
+
+def _dry_only(b: dict[str, Any], h: dict[str, Any], field: str) -> tuple[dict, dict] | None:
+    """Both ticks rehearse and only `dry.<field>` differs: their two dry maps, or None."""
+    if not b.get("dry_run") or not h.get("dry_run"):
+        return None
+    if any(b.get(name) != h.get(name) for name in (set(b) | set(h)) - {"dry"}):
+        return None
+    b_dry, h_dry = b.get("dry") or {}, h.get("dry") or {}
+    if any(b_dry.get(name) != h_dry.get(name) for name in (set(b_dry) | set(h_dry))
+           if name != field):
+        return None
+    return b_dry, h_dry
+
+
+def b4_dry(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
+    """True only when B4 explains every rehearsal that escalated a project twice.
+
+    The base decided B4 inside the outlet, with the silence the real one writes, so a
+    rehearsal (`_Channel.silence` writes nothing) escalated every notice of a project
+    it had already escalated, tick after tick. The head remembers the escalation for
+    the tick, so both modes escalate once. Every differing tick is a rehearsal in both
+    traces, and only its `dry.escalations` changes: the base names some projects twice
+    or more and the head names each of them exactly once, dropping nothing but the
+    repeats. Every other field of those ticks and every other tick is identical.
+    """
+    if base == head or len(base) != len(head):
+        return False
+    explained = False
+    for b, h in zip(base, head):
+        if b == h:
+            continue
+        dry = _dry_only(b, h, "escalations")
+        if dry is None:
+            return False
+        b_dry, h_dry = dry
+        old = b_dry.get("escalations") or []
+        new = h_dry.get("escalations") or []
+        if not isinstance(old, list) or not isinstance(new, list):
+            return False
+        doubled = {project for project, count in Counter(old).items() if count >= 2}
+        if not doubled or any(Counter(new)[project] != 1 for project in doubled):
+            return False
+        dropped = _removed(old, new)
+        if dropped is None or not dropped:
+            return False
+        if not all(project in doubled for project in dropped):
+            return False
+        explained = True
+    return explained
+
+
+# The three entry notices a provider wait sends (`texts.entry_text`), by first line.
+PROVIDER_NOTICE_MARKS = (
+    "Se acabó la cuota en ",
+    "Se acabó el saldo en ",
+    "Se paró el proveedor en ",
+)
+
+
+def quota_silenced_dry(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
+    """True only when every rehearsal difference is the provider notice of a silenced project.
+
+    The base decided the silence inside `RealOutlet.notify_quota`, so a rehearsal
+    announced the entry notice of a silenced project that the real tick dropped, once
+    per dry tick until the wait ended. The head decides it in `decide`, so neither mode
+    says it. Every differing tick is a rehearsal in both traces, and only its
+    `dry.telegrams` changes: the head drops one or more provider entry notices, adds
+    none and keeps the rest in order, and each one it drops names a project the tick
+    opened silenced. Every other field of those ticks and every other tick is identical.
+    """
+    if base == head or len(base) != len(head):
+        return False
+    explained = False
+    for b, h in zip(base, head):
+        if b == h:
+            continue
+        dry = _dry_only(b, h, "telegrams")
+        if dry is None:
+            return False
+        b_dry, h_dry = dry
+        old = b_dry.get("telegrams") or []
+        new = h_dry.get("telegrams") or []
+        if not isinstance(old, list) or not isinstance(new, list):
+            return False
+        silenced = set((b.get("state") or {}).get("silence") or {})
+        dropped = _removed(old, new)
+        if dropped is None or not dropped or not silenced:
+            return False
+        if not all(
+            isinstance(text, str)
+            and text.startswith(PROVIDER_NOTICE_MARKS)
+            and any(_mentions(text, project) for project in silenced)
+            for text in dropped
+        ):
+            return False
+        explained = True
+    return explained
 
 
 def b4_difference(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
@@ -568,9 +682,12 @@ def declared_difference(
     marks the base pruned after the 7-day TTL (PR11); `dry_run_after_wake` when the
     one differing tick is a rehearsal that now announces the send the tick makes
     instead of the escalation the base's rehearsal showed, with the confirmed wake of
-    that tick as evidence (plan §3.3); `F2b-silencio` when every difference is an F2b
-    notice whose edge outlived a silence or an escalation, with the F2b edges each run
-    kept as evidence (§11 #5).
+    that tick as evidence (plan §3.3); `B4-dry` when the one differing tick is a
+    rehearsal that now escalates once, like the real tick (§0.1 of the post-audit
+    plan); `cuota-dry` when the one differing rehearsal no longer announces the
+    provider notice of a silenced project; `F2b-silencio` when every difference is an
+    F2b notice whose edge outlived a silence or an escalation, with the F2b edges each
+    run kept as evidence (§11 #5).
     """
     if base == head:
         return None
@@ -584,6 +701,10 @@ def declared_difference(
         return "sticky"
     if dry_run_after_wake(base, restored, wake_evidence):
         return "dry_run_after_wake"
+    if b4_dry(base, restored):
+        return "B4-dry"
+    if quota_silenced_dry(base, restored):
+        return "cuota-dry"
     if f2b_silence(base, restored, ci_evidence):
         return "F2b-silencio+textos" if texts else "F2b-silencio"
     return None

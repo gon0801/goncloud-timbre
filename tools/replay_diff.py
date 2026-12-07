@@ -28,7 +28,8 @@ here:
   commit) that carries `expected_diff` passes only if the head trace equals its
   recorded `head_ticks`, as `tests/test_replay_golden.py` requires;
 - any other seed passes only through `declared_difference`: B4, textos
-  (PR-ES), B4+textos, dry_run_after_wake (PR8), F2b-silencio (PR-F2b) and sticky,
+  (PR-ES), B4+textos, dry_run_after_wake (PR8), B4-dry (§0.1 of the post-audit
+  plan), cuota-dry (the silenced provider notice), F2b-silencio (PR-F2b) and sticky,
   each proven by its function over the two traces and, where it applies, the wake or
   kept-edge evidence that travels beside them. `--strict` turns all of them off.
 
@@ -87,9 +88,11 @@ ESCALATION_MARK = _proofs.ESCALATION_MARK
 REHEARSAL_NOTICE = _proofs.REHEARSAL_NOTICE
 first_difference = _proofs.first_difference
 b4_difference = _proofs.b4_difference
+b4_dry = _proofs.b4_dry
 text_only_change = _proofs.text_only_change
 restore_texts = _proofs.restore_texts
 dry_run_after_wake = _proofs.dry_run_after_wake
+quota_silenced_dry = _proofs.quota_silenced_dry
 f2b_silence = _proofs.f2b_silence
 sticky_difference = _proofs.sticky_difference
 declared_difference = _proofs.declared_difference

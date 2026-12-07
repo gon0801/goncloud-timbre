@@ -53,6 +53,7 @@ from timbre.plan import (
     Notice,
     NoticeAction,
     NotifyDavidAction,
+    QuotaNotice,
     RecoverNoticeAction,
     Remigrated,
     Retention,
@@ -371,6 +372,7 @@ class Plan:
 
     view: View
     quota: QuotaStep
+    quota_notices: tuple[QuotaNotice, ...]
     quota_scope: frozenset[str]
     wake: tuple[WakeEvent, ...]
     nonstandard: NonstandardPlan
@@ -789,6 +791,17 @@ def decide(
         if event.name == "quota_wait_enter"
     )
     blocked = quota.blocked
+    # A silenced project gets no provider notice; the decision is made here, like every
+    # other hold, so a rehearsal and a real tick answer the same.
+    quota_notices = tuple(
+        QuotaNotice(
+            project_id=notice.project_id,
+            fact_key=notice.fact_key,
+            text=notice.text,
+            suppressed=silence.is_silenced(notice.project_id),
+        )
+        for notice in quota.notices
+    )
 
     drift = plan_gaps(foto, ledger)
     unreadable = plan_unreadable(foto, ledger, silence, view)
@@ -819,6 +832,7 @@ def decide(
     return Plan(
         view=view,
         quota=quota,
+        quota_notices=quota_notices,
         quota_scope=scope,
         wake=wake,
         nonstandard=nonstandard,

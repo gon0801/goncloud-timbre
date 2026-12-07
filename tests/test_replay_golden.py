@@ -25,6 +25,12 @@ difference can be read in review. There is no mask. The labels:
 - `sticky` (PR11): the sticky nonstandard marks the base pruned after the 7-day TTL
   (`sticky_difference`). The mark survives, so the head's `sent-` does not list it;
   every other field of that tick and every other tick is identical.
+- `B4-dry` (PR1): a rehearsal escalated a project twice, as the base's real tick never
+  did, because B4 read the silence only the real outlet writes; now both modes
+  escalate once (`b4_dry`).
+- `cuota-dry` (PR1): a rehearsal announced the provider entry notice of a silenced
+  project, which the real tick dropped; now `decide` suppresses it in both modes
+  (`quota_silenced_dry`). Seed 37 carries it.
 """
 
 from __future__ import annotations
@@ -59,7 +65,16 @@ EXTRA_SEEDS = (114, 118, 147, 184, 190, 216, 293, 319, 335, 366)
 # waiting, the pruning of a later tick, so `b4_difference` cannot prove it and
 # `--write-golden` refuses it. Seed 51 takes its place.
 SEEDS = (*range(1, 25), *range(26, 52), *EXTRA_SEEDS)
-DECLARED_DIFFS = {"B4", "textos", "B4+textos", "F2b-silencio", "F2b-silencio+textos", "sticky"}
+DECLARED_DIFFS = {
+    "B4",
+    "textos",
+    "B4+textos",
+    "F2b-silencio",
+    "F2b-silencio+textos",
+    "sticky",
+    "B4-dry",
+    "cuota-dry",
+}
 RECORD_HINT = (
     "python3 tools/replay_diff.py --base c46fabe --base-label c46fabe "
     "--seed-list 1-24,26-51,114,118,147,184,190,216,293,319,335,366 --write-golden tests/replay/golden"

@@ -531,11 +531,14 @@ class TestReplayDiffSeesRegressions(unittest.TestCase):
             )
             delivery = leak / "timbre" / "delivery.py"
             text = delivery.read_text(encoding="utf-8")
-            old = 'if self.outlet.silenced(pid or ""):'
+            old = "if pid in self.escalated or pid in self.silenced_at_start:"
             self.assertEqual(text.count(old), 1)
             delivery.write_text(
-                text.replace(old, 'if self.outlet.silenced(pid or "") '
-                                  'and "F2_ci_done" not in kind_label:'),
+                text.replace(
+                    old,
+                    'if (pid in self.escalated or pid in self.silenced_at_start) '
+                    'and "F2_ci_done" not in action.kind_label:',
+                ),
                 encoding="utf-8",
             )
             out = io.StringIO()
@@ -715,6 +718,112 @@ class TestOnlyAProvenDryRunAfterWakeIsDeclared(unittest.TestCase):
     def test_a_real_tick_that_gained_a_send_is_not_this(self) -> None:
         base, head = self._pair(head=self._dry(dry={"sends": [self.SEND]}, status="busy"))
         self.assertIsNone(replay_diff.declared_difference(base, head, self._evidence()))
+
+
+class TestOnlyAProvenRehearsalDifferenceIsDeclared(unittest.TestCase):
+    """`B4-dry` and `cuota-dry` accept the two PR1 rehearsals and nothing else."""
+
+    QUIET = {"tick": 0, "at": "2026-12-06T10:00:00Z", "status": "ok", "hechos": 0}
+    CUOTA = (
+        "Se acabó la cuota en proj-1 (Timbre en m).\n"
+        "Retomo solo a las 11:06 Vancouver. No necesitas hacer nada."
+    )
+    F1 = "[TIMBRE] F1_worker_idle (proj-1): 700s sin actividad. Lee el último reporte."
+
+    def _tick(self, **fields: object) -> dict:
+        tick: dict = {
+            "tick": 1,
+            "at": "2026-12-06T10:10:00Z",
+            "dry_run": True,
+            "status": "ok",
+            "hechos": 2,
+            "state": {"silence": {"proj-1": "manual"}},
+        }
+        tick.update(fields)
+        return tick
+
+    def _pair(self, base: dict, head: dict) -> tuple[list, list]:
+        return [self.QUIET, base], [self.QUIET, head]
+
+    def test_the_rehearsal_that_escalates_once_is_b4_dry(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"escalations": ["proj-1", "proj-1"]}),
+            self._tick(dry={"escalations": ["proj-1"]}),
+        )
+        self.assertEqual(replay_diff.declared_difference(base, head), "B4-dry")
+
+    def test_a_second_rehearsal_that_escalates_once_is_the_same_change(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"escalations": ["proj-1", "proj-1"]}),
+            self._tick(dry={"escalations": ["proj-1"]}),
+        )
+        later = {"tick": 2, "at": "2026-12-06T10:11:00Z", "status": "ok", "hechos": 2}
+        base.append({**later, "dry_run": True, "dry": {"escalations": ["proj-2", "proj-2"]}})
+        head.append({**later, "dry_run": True, "dry": {"escalations": ["proj-2"]}})
+        self.assertEqual(replay_diff.declared_difference(base, head), "B4-dry")
+
+    def test_a_rehearsal_that_still_escalates_twice_is_not_b4_dry(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"escalations": ["proj-1", "proj-1"]}),
+            self._tick(dry={"escalations": ["proj-1", "proj-1"]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_rehearsal_that_escalates_a_third_project_is_not_b4_dry(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"escalations": ["proj-1", "proj-1"]}),
+            self._tick(dry={"escalations": ["proj-1", "proj-2"]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_real_tick_that_escalates_once_is_not_b4_dry(self) -> None:
+        base, head = self._pair(
+            {**self._tick(), "dry_run": False, "telegrams": ["uno", "uno"]},
+            {**self._tick(), "dry_run": False, "telegrams": ["uno"]},
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_b4_dry_that_also_loses_a_telegram_is_not_this(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"escalations": ["proj-1", "proj-1"], "telegrams": [self.CUOTA]}),
+            self._tick(dry={"escalations": ["proj-1"]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_the_rehearsal_that_drops_the_silenced_provider_notice_is_cuota_dry(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"telegrams": [self.CUOTA]}),
+            self._tick(),
+        )
+        self.assertEqual(replay_diff.declared_difference(base, head), "cuota-dry")
+
+    def test_a_provider_notice_of_a_project_that_was_not_silenced_is_not_cuota_dry(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"telegrams": [self.CUOTA]}, state={"silence": {"proj-2": "manual"}}),
+            self._tick(state={"silence": {"proj-2": "manual"}}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_dropped_notice_that_is_not_a_provider_entry_is_not_cuota_dry(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"telegrams": [self.F1]}),
+            self._tick(),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_an_announcement_the_head_added_is_not_cuota_dry(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"telegrams": [self.CUOTA]}),
+            self._tick(dry={"telegrams": [self.F1]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_real_telegram_lost_is_not_cuota_dry(self) -> None:
+        base, head = self._pair(
+            {**self._tick(), "dry_run": False, "telegrams": [self.CUOTA]},
+            {**self._tick(), "dry_run": False},
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
 
 
 if __name__ == "__main__":
