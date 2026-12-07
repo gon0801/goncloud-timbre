@@ -2,25 +2,34 @@
 
 from __future__ import annotations
 
-import json
-import sys
 import tempfile
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import (
+    datetime,
+    timedelta,
+    timezone,
+)
 from pathlib import Path
 import unittest
 from unittest import mock
 
-from timbre import TickConfig, run_tick
-from timbre.ledger import Baseline, CutMemo
-from timbre.models import ProjectInfo, PrSnapshot
+from timbre import run_tick
+from timbre.ledger import (
+    Baseline,
+    CutMemo,
+)
+from timbre.models import (
+    ProjectInfo,
+    PrSnapshot,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ao_world import AoWorld, WorldPr, WorldProject, WorldSession  # noqa: E402
-from support.detector_fixtures import _make_foto  # noqa: E402
+from support.ao_world import (
+    AoWorld,
+    WorldPr,
+    WorldProject,
+    WorldSession,
+)
+from support.detector_fixtures import _make_foto
 
 T0 = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
 REPO = "git@github.com:owner/repo-1.git"
@@ -112,7 +121,6 @@ class TestTheNewWorkerEdge(unittest.TestCase):
         # got a previous Foto that `_merge_last_foto` had already altered (it removed a
         # worker whose F9 had not been delivered).
         from timbre.ledger import Baseline
-
         import timbre.decide as decide_mod
         import timbre.tick as tick_mod
 

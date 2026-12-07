@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
@@ -11,11 +10,7 @@ from timbre.ledger import Ledger
 from timbre.quota import ProviderStopKind
 from timbre.tick import run_tick
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.timbre_fixtures import (  # noqa: E402
+from support.timbre_fixtures import (
     BALANCE_ERROR_1745,
     QUOTA_ERROR_2411,
     FakeAoWorld,

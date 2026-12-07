@@ -30,11 +30,7 @@ import timbre.store as store
 from timbre.cli import main
 from timbre.tick import run_tick
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ao_world import AoWorld  # noqa: E402
+from support.ao_world import AoWorld
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK_NAME = "timbre.tick.lock"

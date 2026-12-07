@@ -10,18 +10,24 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import sys
 import unittest
 
 from timbre.guard import CmdResult
-from timbre.lector import ao_client, read_foto
-from timbre.models import FotoOk, format_utc_timestamp
+from timbre.lector import (
+    ao_client,
+    read_foto,
+)
+from timbre.models import (
+    FotoOk,
+    format_utc_timestamp,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.lector_fixtures import FakeRunner, _ao_status_ready, _ao_version_ok, _ok  # noqa: E402
+from support.lector_fixtures import (
+    FakeRunner,
+    _ao_status_ready,
+    _ao_version_ok,
+    _ok,
+)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ao_0158_session_get_60_dead_turn.json"
 

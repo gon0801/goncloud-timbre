@@ -5,18 +5,24 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
 from timbre import keys
-from timbre.ledger import Baseline, CutMemo, F1Anchor, Ledger, Mark
+from timbre.ledger import (
+    Baseline,
+    CutMemo,
+    F1Anchor,
+    Ledger,
+    Mark,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ledger_fixtures import T0, _dump, _run, _world  # noqa: E402
+from support.ledger_fixtures import (
+    T0,
+    _dump,
+    _run,
+    _world,
+)
 
 
 class TestTolerantLoading(unittest.TestCase):

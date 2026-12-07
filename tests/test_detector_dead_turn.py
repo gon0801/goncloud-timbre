@@ -10,12 +10,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
-import sys
 import unittest
 
 from timbre import (
-    DetectorConfig,
     Hecho,
     PendingReport,
     ProjectInfo,
@@ -25,11 +22,10 @@ from timbre import (
     parse_utc_timestamp,
 )
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.detector_fixtures import _make_foto, _session  # noqa: E402
+from support.detector_fixtures import (
+    _make_foto,
+    _session,
+)
 
 PROJECT = "proj-caso"
 ORCH = "proj-caso-1"

@@ -2,31 +2,22 @@
 
 from __future__ import annotations
 
-from __future__ import annotations
-
-from datetime import datetime, timedelta, timezone
-import io
+from datetime import (
+    datetime,
+    timedelta,
+    timezone,
+)
 import json
 import os
 from pathlib import Path
-import sqlite3
 import tempfile
 import unittest
 
-from timbre.cli import EXIT_CLI_CONTRACT_ERROR, EXIT_DAEMON_OFFLINE, EXIT_OK, main
-from timbre.detector import detect
-from timbre.ledger import Baseline
 from timbre.lector import (
-    MACOS_AO_FALLBACK,
     ao_client,
-    parse_github_repo,
-    parse_utc_timestamp,
     read_foto,
-    resolve_ao_binary,
-    resolve_gh_binary,
 )
 from timbre.guard import CmdResult
-from timbre.prs import reduce_ci_rollup
 from timbre.models import (
     SCHEMA_VERSION,
     CliContractError,
@@ -35,17 +26,15 @@ from timbre.models import (
     FotoOk,
     GapScope,
     ReadGap,
-    format_utc_timestamp,
 )
-from timbre.quota import classify_provider_stop
 
-import sys
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.lector_fixtures import *  # noqa: E402,F401,F403
+from support.lector_fixtures import (
+    FakeRunner,
+    _ao_status_ready,
+    _ao_version_ok,
+    _ok,
+)
 
 
 class TestReadFoto(unittest.TestCase):

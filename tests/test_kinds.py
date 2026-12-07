@@ -13,19 +13,28 @@ the real tick, one hold per case (Frontera 3).
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import (
+    datetime,
+    timedelta,
+)
 import io
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
 from timbre import keys as timbre_keys
 from timbre import run_tick
 from timbre.cli import main
-from timbre.decide import Notice, ci_edge as _ci_edge, plan_notices as _plan_notices
+from timbre.decide import (
+    Notice,
+    ci_edge as _ci_edge,
+    plan_notices as _plan_notices,
+)
 from timbre.detector import detect
-from timbre.ledger import Ledger, WakeCheck
+from timbre.ledger import (
+    Ledger,
+    WakeCheck,
+)
 from timbre.models import (
     KINDS,
     SCHEMA_VERSION,
@@ -36,14 +45,20 @@ from timbre.models import (
     SessionSnapshot,
     parse_utc_timestamp,
 )
-from timbre.quota import ProviderStopKind, QuotaBook, QuotaWait
+from timbre.quota import (
+    ProviderStopKind,
+    QuotaBook,
+    QuotaWait,
+)
 from timbre.store import SilenceStore
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ao_world import AoWorld, WorldPr, WorldProject, WorldSession  # noqa: E402
+from support import _utc
+from support.ao_world import (
+    AoWorld,
+    WorldPr,
+    WorldProject,
+    WorldSession,
+)
 
 T0 = parse_utc_timestamp("2026-11-29T10:00:00Z")
 ORCH = frozenset({"orchestrator"})
@@ -188,10 +203,6 @@ class TestTheCodeReadsTheTable(unittest.TestCase):
             self.assertIn(hecho.target, KINDS[hecho.kind].targets)
 
 
-def _utc(hour: int, minute: int, second: int = 0) -> datetime:
-    return datetime(2026, 11, 24, hour, minute, second, tzinfo=timezone.utc)
-
-
 def _stamp(at: datetime) -> str:
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -221,8 +232,8 @@ class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
             project_id="proj-a",
             role="orchestrator",
             activity="idle",
-            last_activity_at=_stamp(_utc(9, 0)),
-            updated_at=_stamp(_utc(9, 0)),
+            last_activity_at=_stamp(_utc(2026, 11, 24, 9, 0)),
+            updated_at=_stamp(_utc(2026, 11, 24, 9, 0)),
         )
         # Settled (idle for 180 s, older than the coordinator): F1 stays quiet and F2b
         # does not wait for a worker that could still push.
@@ -231,8 +242,8 @@ class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
             project_id="proj-a",
             role="worker",
             activity="idle",
-            last_activity_at=_stamp(_utc(8, 57)),
-            updated_at=_stamp(_utc(8, 58)),
+            last_activity_at=_stamp(_utc(2026, 11, 24, 8, 57)),
+            updated_at=_stamp(_utc(2026, 11, 24, 8, 58)),
             prs=[13],
         )
         self.world.prs.append(
@@ -241,7 +252,7 @@ class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
                 number=13,
                 head_sha=self.SHA,
                 ci="pending",
-                updated_at=_stamp(_utc(8, 57)),
+                updated_at=_stamp(_utc(2026, 11, 24, 8, 57)),
             )
         )
 
@@ -308,23 +319,23 @@ class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
         self.assertTrue(Ledger.load(self.state_dir / "state.json").marks.delivered(self.KEY))
 
     def test_after_a_silence(self) -> None:
-        self.tick(_utc(9, 0))  # The PR is pending: the baseline adopts it.
+        self.tick(_utc(2026, 11, 24, 9, 0))  # The PR is pending: the baseline adopts it.
         self.silence("silence", "add", "proj-a", "--reason", "manual")
-        self.finish_ci(_utc(9, 2))
-        self.tick(_utc(9, 2))
+        self.finish_ci(_utc(2026, 11, 24, 9, 2))
+        self.tick(_utc(2026, 11, 24, 9, 2))
         self.assertEqual(self.world.sends, [], "un proyecto silenciado no despierta al coordinador")
 
         self.silence("silence", "rm", "proj-a")
-        self.tick(_utc(9, 4))
+        self.tick(_utc(2026, 11, 24, 9, 4))
         self.assert_sounds_once()
-        self.tick(_utc(9, 6))  # Once per episode: the same edge never sounds twice.
+        self.tick(_utc(2026, 11, 24, 9, 6))  # Once per episode: the same edge never sounds twice.
         self.assertEqual(len(self.world.sends), 1)
 
     def test_after_a_quota(self) -> None:
-        self.tick(_utc(9, 0))
-        self.hold_in_quota(_utc(9, 1))
-        self.finish_ci(_utc(9, 2))
-        report = self.tick(_utc(9, 2))
+        self.tick(_utc(2026, 11, 24, 9, 0))
+        self.hold_in_quota(_utc(2026, 11, 24, 9, 1))
+        self.finish_ci(_utc(2026, 11, 24, 9, 2))
+        report = self.tick(_utc(2026, 11, 24, 9, 2))
         self.assertEqual(self.world.sends, [], "una cuota retiene el F2b")
         self.assertIn(
             ("held_ci_done", "proj-a", 13),
@@ -333,37 +344,37 @@ class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
         self.assertFalse(Ledger.load(self.state_dir / "state.json").marks.delivered(self.KEY))
 
         self.release_quota()
-        self.tick(_utc(9, 4))
+        self.tick(_utc(2026, 11, 24, 9, 4))
         self.assert_sounds_once()
 
     def test_after_a_busy_coordinator(self) -> None:
-        self.tick(_utc(9, 0))
-        self.finish_ci(_utc(9, 2))
+        self.tick(_utc(2026, 11, 24, 9, 0))
+        self.finish_ci(_utc(2026, 11, 24, 9, 2))
         self.world.sessions["orch-a"].activity = "active"
-        report = self.tick(_utc(9, 2))
+        report = self.tick(_utc(2026, 11, 24, 9, 2))
         self.assertEqual(self.world.sends, [], "un coordinador ocupado no recibe el aviso")
         self.assertIn("deferred_active", [a["event"] for a in report.actions])
 
         self.world.sessions["orch-a"].activity = "idle"
-        self.tick(_utc(9, 4))
+        self.tick(_utc(2026, 11, 24, 9, 4))
         self.assert_sounds_once()
 
     def test_after_a_send_error(self) -> None:
-        self.tick(_utc(9, 0))
-        self.finish_ci(_utc(9, 2))
+        self.tick(_utc(2026, 11, 24, 9, 0))
+        self.finish_ci(_utc(2026, 11, 24, 9, 2))
         self.world.send_outcomes = ["fail"]
-        self.tick(_utc(9, 2))
+        self.tick(_utc(2026, 11, 24, 9, 2))
         self.assertEqual(len(self.world.sends), 1, f"sends: {self.world.sends}")
         self.assertFalse(Ledger.load(self.state_dir / "state.json").marks.delivered(self.KEY))
 
-        self.tick(_utc(9, 4))
+        self.tick(_utc(2026, 11, 24, 9, 4))
         self.assert_sounds_once()
 
     def test_after_an_escalation(self) -> None:
-        self.tick(_utc(9, 0))
+        self.tick(_utc(2026, 11, 24, 9, 0))
         self.streak(2)
-        self.finish_ci(_utc(9, 2))
-        report = self.tick(_utc(9, 2))
+        self.finish_ci(_utc(2026, 11, 24, 9, 2))
+        report = self.tick(_utc(2026, 11, 24, 9, 2))
         self.assertEqual(self.world.sends, [], "la escalada silencia el tick, no lo entrega")
         self.assertIn("escalated_unresponsive", [a["event"] for a in report.actions])
         self.assertTrue(
@@ -372,7 +383,7 @@ class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
         )
 
         self.silence("silence", "rm", "proj-a")
-        self.tick(_utc(9, 4))
+        self.tick(_utc(2026, 11, 24, 9, 4))
         self.assert_sounds_once()
 
 
@@ -383,17 +394,17 @@ class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
         silence holds it. That hold keeps the baseline pending, so a head first seen
         already terminal after the silence is news.
         """
-        self.tick(_utc(9, 0))
-        self.finish_ci(_utc(9, 2))
-        self.tick(_utc(9, 2))
+        self.tick(_utc(2026, 11, 24, 9, 0))
+        self.finish_ci(_utc(2026, 11, 24, 9, 2))
+        self.tick(_utc(2026, 11, 24, 9, 2))
         self.assertEqual(len(self.world.sends), 1, "el aviso de sha-13 se entrega")
 
         self.silence("silence", "add", "proj-a", "--reason", "manual")
         pr = self.world.prs[0]
-        pr.ci, pr.updated_at = "pending", _stamp(_utc(9, 3))  # a rerun on the same head
-        self.tick(_utc(9, 3))
-        pr.ci, pr.updated_at = "passing", _stamp(_utc(9, 4))  # it finishes, same key
-        report = self.tick(_utc(9, 4))
+        pr.ci, pr.updated_at = "pending", _stamp(_utc(2026, 11, 24, 9, 3))  # a rerun on the same head
+        self.tick(_utc(2026, 11, 24, 9, 3))
+        pr.ci, pr.updated_at = "passing", _stamp(_utc(2026, 11, 24, 9, 4))  # it finishes, same key
+        report = self.tick(_utc(2026, 11, 24, 9, 4))
         self.assertEqual(len(self.world.sends), 1, "una clave ya entregada no se repite")
         self.assertIn(
             ("held_ci_done", "proj-a", 13),
@@ -402,8 +413,8 @@ class TestAnUndeliveredF2bSoundsAgain(unittest.TestCase):
         )
 
         self.silence("silence", "rm", "proj-a")
-        pr.head_sha, pr.ci, pr.updated_at = "sha-14", "failing", _stamp(_utc(9, 5))
-        self.tick(_utc(9, 5))
+        pr.head_sha, pr.ci, pr.updated_at = "sha-14", "failing", _stamp(_utc(2026, 11, 24, 9, 5))
+        self.tick(_utc(2026, 11, 24, 9, 5))
         self.assertEqual(len(self.world.sends), 2, f"sends: {self.world.sends}")
         message = self.world.sends[-1][self.world.sends[-1].index("--message") + 1]
         self.assertIn("[TIMBRE] F2_ci_done (proj-a): PR #13 en sha-14: CI terminó con fallo", message)

@@ -7,8 +7,6 @@ base case live in `tests/support/codec_cases.py`, the leaf models in
 
 from __future__ import annotations
 
-from pathlib import Path
-import sys
 import unittest
 
 from timbre.models import (
@@ -21,11 +19,7 @@ from timbre.models import (
     SessionSnapshot,
 )
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.codec_cases import (  # noqa: E402
+from support.codec_cases import (
     ModelCase,
     foto,
     gap,

@@ -7,34 +7,45 @@ escalation included (plan §3.2, §5 #9, §7 PR8).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from timbre.cli import EXIT_CLI_CONTRACT_ERROR, main
+from timbre.cli import (
+    EXIT_CLI_CONTRACT_ERROR,
+    main,
+)
 from timbre.ao import AoClient
-from timbre.ledger import Ledger, Mark
-from timbre.lector import ao_client, read_foto
-from timbre.quota import ProviderStopKind, QuotaBook, QuotaWait
+from timbre.ledger import (
+    Ledger,
+    Mark,
+)
+from timbre.lector import (
+    ao_client,
+    read_foto,
+)
+from timbre.quota import (
+    ProviderStopKind,
+    QuotaBook,
+    QuotaWait,
+)
 from timbre.store import atomic_write_json
 from timbre.tick import TickEnv
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ao_world import AoWorld, WorldFault, WorldPr, WorldProject, WorldSession  # noqa: E402
+from support import _utc
+from support.ao_world import (
+    AoWorld,
+    WorldFault,
+    WorldPr,
+    WorldProject,
+    WorldSession,
+)
 
 REPO = "owner/repo-1"
-
-
-def _utc(hour: int, minute: int, second: int = 0) -> datetime:
-    return datetime(2026, 11, 29, hour, minute, second, tzinfo=timezone.utc)
 
 
 def _stamp(at: datetime) -> str:
@@ -50,7 +61,7 @@ def _turn(turn_id: str, state: str, started: datetime, completed: datetime | Non
 
 # Pinned clock for CLI ticks and previews: past the 2-hour F5 threshold from 10:48
 # and within the 7-day Marks.prune TTL of every fixture timestamp.
-NOW = _utc(13, 0)
+NOW = _utc(2026, 11, 29, 13, 0)
 
 
 class _CliCase(unittest.TestCase):
@@ -123,38 +134,38 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
             project_id="proj-a",
             role="orchestrator",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 40)),
-            updated_at=_stamp(_utc(10, 40)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 40)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 40)),
         )
         world.sessions["w-a"] = WorldSession(
             id="w-a",
             project_id="proj-a",
             role="worker",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 30)),
-            updated_at=_stamp(_utc(10, 41)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 30)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 41)),
             prs=[12],
-            turns=[_turn("t-a", "completed", _utc(10, 20), _utc(10, 30))],
+            turns=[_turn("t-a", "completed", _utc(2026, 11, 29, 10, 20), _utc(2026, 11, 29, 10, 30))],
         )
         world.sessions["orch-b"] = WorldSession(
             id="orch-b",
             project_id="proj-b",
             role="orchestrator",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 40)),
-            updated_at=_stamp(_utc(10, 40)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 40)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 40)),
         )
         world.sessions["w-b"] = WorldSession(
             id="w-b",
             project_id="proj-b",
             role="worker",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 20)),
-            updated_at=_stamp(_utc(10, 41)),
-            turns=[_turn("t-b", "completed", _utc(10, 10), _utc(10, 20))],
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 20)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 41)),
+            turns=[_turn("t-b", "completed", _utc(2026, 11, 29, 10, 10), _utc(2026, 11, 29, 10, 20))],
         )
-        world.prs.append(WorldPr(REPO, 12, "sha-12", "pending", _stamp(_utc(10, 35))))
-        world.prs.append(WorldPr(REPO, 13, "sha-13", "pending", _stamp(_utc(10, 35))))
+        world.prs.append(WorldPr(REPO, 12, "sha-12", "pending", _stamp(_utc(2026, 11, 29, 10, 35))))
+        world.prs.append(WorldPr(REPO, 13, "sha-13", "pending", _stamp(_utc(2026, 11, 29, 10, 35))))
 
         # One real tick proves the F1 of `w-a`, so the next tick has a delivered fact to
         # dedupe and a CI edge pending -> done to group with a fresh F1.
@@ -162,15 +173,15 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
         # A new idle spell of `w-a`: its F1 has a fresh key, and the CI edge that finished
         # in this tick goes with it in one notice. `w-b` gets a fresh spell too, which
         # `proj-b`'s silence has to hold.
-        world.sessions["w-a"].last_activity_at = _stamp(_utc(10, 48))
-        world.sessions["w-a"].updated_at = _stamp(_utc(10, 49))
+        world.sessions["w-a"].last_activity_at = _stamp(_utc(2026, 11, 29, 10, 48))
+        world.sessions["w-a"].updated_at = _stamp(_utc(2026, 11, 29, 10, 49))
         world.sessions["w-a"].prs = [12, 13]
-        world.sessions["w-b"].last_activity_at = _stamp(_utc(10, 48))
-        world.sessions["w-b"].updated_at = _stamp(_utc(10, 49))
-        world.prs[1] = WorldPr(REPO, 13, "sha-13", "passing", _stamp(_utc(10, 48)))
+        world.sessions["w-b"].last_activity_at = _stamp(_utc(2026, 11, 29, 10, 48))
+        world.sessions["w-b"].updated_at = _stamp(_utc(2026, 11, 29, 10, 49))
+        world.prs[1] = WorldPr(REPO, 13, "sha-13", "passing", _stamp(_utc(2026, 11, 29, 10, 48)))
         atomic_write_json(
             self.state_dir / "silence.json",
-            {"version": 1, "entries": {"proj-b": {"reason": "manual", "at": _stamp(_utc(10, 49))}}},
+            {"version": 1, "entries": {"proj-b": {"reason": "manual", "at": _stamp(_utc(2026, 11, 29, 10, 49))}}},
         )
 
     def test_detect_reproduces_the_dry_run_tick(self) -> None:
@@ -302,7 +313,7 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
             ao_client(self.world, "ao"),
             machine="gon-pc",
             gh_bin="gh",
-            now=lambda: _utc(10, 50),
+            now=lambda: _utc(2026, 11, 29, 10, 50),
         )
         foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
         self.world.calls.clear()
@@ -326,7 +337,7 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
             ao_client(self.world, "ao"),
             machine="gon-pc",
             gh_bin="gh",
-            now=lambda: _utc(10, 50),
+            now=lambda: _utc(2026, 11, 29, 10, 50),
         )
         foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
         self.world.calls.clear()
@@ -362,7 +373,7 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
             ao_client(self.world, "ao"),
             machine="gon-pc",
             gh_bin="gh",
-            now=lambda: _utc(10, 50),
+            now=lambda: _utc(2026, 11, 29, 10, 50),
         )
         foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
         buf = io.StringIO()
@@ -408,7 +419,7 @@ class TestDetectReproducesTheDryRunTick(_CliCase):
         self.assertTrue(all(isinstance(mark, Mark) for _, mark in ledger.marks.items()))
 
         ledger.marks.record_david(
-            "f1:proj-a:w-a:2026-11-29T10:48:00Z", kind="F1_worker_idle", at=_utc(10, 49)
+            "f1:proj-a:w-a:2026-11-29T10:48:00Z", kind="F1_worker_idle", at=_utc(2026, 11, 29, 10, 49)
         )
         ledger.save(self.state_dir / "state.json")
 
@@ -435,8 +446,8 @@ class TestDetectReproducesAContractStop(_CliCase):
             project_id="proj-a",
             role="orchestrator",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 40)),
-            updated_at=_stamp(_utc(10, 40)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 40)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 40)),
         )
         self.world.faults.append(
             WorldFault(prefix=["project", "ls"], returncode=0, stdout='{"projects": 3}', count=9)
@@ -520,16 +531,16 @@ class TestDetectReproducesTheQuotaNotice(_CliCase):
             project_id="proj-a",
             role="orchestrator",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 0)),
-            updated_at=_stamp(_utc(10, 0)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 0)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 0)),
         )
         self.world.sessions["w-a"] = WorldSession(
             id="w-a",
             project_id="proj-a",
             role="worker",
             activity="idle",
-            last_activity_at=_stamp(_utc(9, 30)),
-            updated_at=_stamp(_utc(9, 31)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 9, 30)),
+            updated_at=_stamp(_utc(2026, 11, 29, 9, 31)),
         )
         self.real_tick()
         # The entry notice of that wait still owes its Telegram: a tick cut between the
@@ -539,11 +550,11 @@ class TestDetectReproducesTheQuotaNotice(_CliCase):
             {
                 **ledger.quota.waits,
                 "proj-a": QuotaWait(
-                    since=_utc(9, 30),
+                    since=_utc(2026, 11, 29, 9, 30),
                     source_session_id="w-a",
                     source_turn_id="turn-q",
-                    resume_at=_utc(12, 0),
-                    next_check=_utc(10, 30),
+                    resume_at=_utc(2026, 11, 29, 12, 0),
+                    next_check=_utc(2026, 11, 29, 10, 30),
                     notice_pending=True,
                     kind=ProviderStopKind.QUOTA_WITH_TIME,
                 ),
@@ -591,21 +602,21 @@ class TestDetectReproducesABusyCoordinator(_CliCase):
             project_id="proj-a",
             role="orchestrator",
             activity="active",
-            last_activity_at=_stamp(_utc(10, 40)),
-            updated_at=_stamp(_utc(10, 40)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 40)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 40)),
         )
         self.world.sessions["w-a"] = WorldSession(
             id="w-a",
             project_id="proj-a",
             role="worker",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 20)),
-            updated_at=_stamp(_utc(10, 41)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 20)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 41)),
         )
         self.real_tick()
         # A fresh idle spell: the F1 of the first tick was already delivered.
-        self.world.sessions["w-a"].last_activity_at = _stamp(_utc(10, 48))
-        self.world.sessions["w-a"].updated_at = _stamp(_utc(10, 49))
+        self.world.sessions["w-a"].last_activity_at = _stamp(_utc(2026, 11, 29, 10, 48))
+        self.world.sessions["w-a"].updated_at = _stamp(_utc(2026, 11, 29, 10, 49))
 
     def test_detect_reproduces_a_busy_coordinator(self) -> None:
         both = self.assert_same_plan()
@@ -628,21 +639,21 @@ class TestDetectReproducesAnEscalation(_CliCase):
             project_id="proj-a",
             role="orchestrator",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 40)),
-            updated_at=_stamp(_utc(10, 40)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 40)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 40)),
         )
         self.world.sessions["w-a"] = WorldSession(
             id="w-a",
             project_id="proj-a",
             role="worker",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 20)),
-            updated_at=_stamp(_utc(10, 41)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 20)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 41)),
         )
         self.real_tick()
         # A fresh idle spell, and two notices already unanswered: the next one escalates.
-        self.world.sessions["w-a"].last_activity_at = _stamp(_utc(10, 48))
-        self.world.sessions["w-a"].updated_at = _stamp(_utc(10, 49))
+        self.world.sessions["w-a"].last_activity_at = _stamp(_utc(2026, 11, 29, 10, 48))
+        self.world.sessions["w-a"].updated_at = _stamp(_utc(2026, 11, 29, 10, 49))
         atomic_write_json(
             self.state_dir / "state.json",
             {**json.loads((self.state_dir / "state.json").read_text(encoding="utf-8")),
@@ -677,16 +688,16 @@ class TestBothCommandsRunTheSameTick(_CliCase):
             project_id="proj-a",
             role="orchestrator",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 40)),
-            updated_at=_stamp(_utc(10, 40)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 40)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 40)),
         )
         self.world.sessions["w-a"] = WorldSession(
             id="w-a",
             project_id="proj-a",
             role="worker",
             activity="idle",
-            last_activity_at=_stamp(_utc(10, 20)),
-            updated_at=_stamp(_utc(10, 41)),
+            last_activity_at=_stamp(_utc(2026, 11, 29, 10, 20)),
+            updated_at=_stamp(_utc(2026, 11, 29, 10, 41)),
         )
 
     def test_both_commands_run_tick_env_run_once(self) -> None:
@@ -733,7 +744,7 @@ class TestBothCommandsRunTheSameTick(_CliCase):
             ao_client(self.world, "ao"),
             machine="gon-pc",
             gh_bin="gh",
-            now=lambda: _utc(10, 50),
+            now=lambda: _utc(2026, 11, 29, 10, 50),
         )
         foto_path.write_text(json.dumps(read.foto.to_dict()), encoding="utf-8")
         self.world.calls.clear()

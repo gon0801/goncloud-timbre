@@ -9,15 +9,28 @@ point (`read_foto` or `run_tick`) and asserts literal values.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import (
+    datetime,
+    timedelta,
+    timezone,
+)
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from timbre import CmdResult, NotifyResult, TickConfig, read_foto, run_tick
+from timbre import (
+    CmdResult,
+    NotifyResult,
+    TickConfig,
+    read_foto,
+    run_tick,
+)
 from timbre.lector import ao_client
-from timbre.models import DaemonOffline, FotoOk
+from timbre.models import (
+    DaemonOffline,
+    FotoOk,
+)
 from timbre.store import SilenceStore
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)

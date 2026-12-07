@@ -11,25 +11,29 @@ from datetime import datetime
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from typing import Any
 
 from timbre.cli import main
-from timbre.lector import ao_client, read_foto
-from timbre.models import Foto, format_utc_timestamp, parse_utc_timestamp
-from timbre.tick import TickConfig, run_tick
+from timbre.lector import (
+    ao_client,
+    read_foto,
+)
+from timbre.models import (
+    Foto,
+    format_utc_timestamp,
+    parse_utc_timestamp,
+)
+from timbre.tick import (
+    TickConfig,
+    run_tick,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.timbre_fixtures import (  # noqa: E402
+from support.timbre_fixtures import (
     FakeAoWorld,
     FakeNotifier,
     _make_ao_session_json,
-    _utc,
     _write_reports_db,
 )
 

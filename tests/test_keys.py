@@ -16,7 +16,10 @@ import re
 import unittest
 
 from timbre import keys
-from timbre.models import SessionSnapshot, parse_utc_timestamp
+from timbre.models import (
+    SessionSnapshot,
+    parse_utc_timestamp,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE_FIXTURES = ROOT / "tests" / "fixtures" / "state"

@@ -2,23 +2,45 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import (
+    datetime,
+    timezone,
+)
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-from timbre import CmdResult, read_foto
+from timbre import (
+    CmdResult,
+    read_foto,
+)
 from timbre.lector import ao_client
-from timbre.ao import TRANSIENT_ITEM_LIMIT, AoClient, AoError, AoFault, as_stop, classify
-from timbre.models import CliContractError, DaemonOffline, FotoOk, GapScope, ReadGap
-from timbre.rules import check_project_rules, sync_project_rules
+from timbre.ao import (
+    TRANSIENT_ITEM_LIMIT,
+    AoClient,
+    AoError,
+    AoFault,
+    as_stop,
+    classify,
+)
+from timbre.models import (
+    CliContractError,
+    DaemonOffline,
+    FotoOk,
+    GapScope,
+    ReadGap,
+)
+from timbre.rules import (
+    check_project_rules,
+    sync_project_rules,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.ao_world import AoWorld, WorldFault, WorldProject, WorldSession  # noqa: E402
+from support.ao_world import (
+    AoWorld,
+    WorldFault,
+    WorldProject,
+    WorldSession,
+)
 
 AT = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
 

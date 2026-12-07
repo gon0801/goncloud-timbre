@@ -11,7 +11,6 @@ from datetime import timedelta
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -20,9 +19,18 @@ from timbre import keys as timbre_keys
 from timbre.cli import main
 from timbre.decide import decide
 from timbre.guard import CmdResult
-from timbre.ledger import Ledger, WakeCheck
-from timbre.lector import ao_client, read_foto
-from timbre.models import FotoOk, format_utc_timestamp
+from timbre.ledger import (
+    Ledger,
+    WakeCheck,
+)
+from timbre.lector import (
+    ao_client,
+    read_foto,
+)
+from timbre.models import (
+    FotoOk,
+    format_utc_timestamp,
+)
 from timbre.plan import (
     DeferNoticeAction,
     EscalateNoticeAction,
@@ -31,13 +39,13 @@ from timbre.plan import (
     SendNoticeAction,
 )
 from timbre.store import SilenceStore
-from timbre.tick import TickConfig, TickEnv, run_tick
+from timbre.tick import (
+    TickConfig,
+    TickEnv,
+    run_tick,
+)
 
-TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-from support.timbre_fixtures import (  # noqa: E402
+from support.timbre_fixtures import (
     FakeAoWorld,
     FakeNotifier,
     _make_ao_session_json,

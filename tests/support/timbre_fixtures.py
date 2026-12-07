@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import io
 import json
 import os
@@ -44,9 +44,7 @@ from timbre.store import (
     default_state_dir,
 )
 
-
-def _utc(year: int, month: int, day: int, hour: int, minute: int, second: int = 0) -> datetime:
-    return datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
+from support import _utc
 
 
 def _seed_state(state_dir: Path, **fields: Any) -> None:
