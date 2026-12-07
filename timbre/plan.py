@@ -6,24 +6,80 @@ one of five closed dataclasses, so the delivery dispatches it without an
 outlet it was given is the only difference between acting and announcing.
 
 These types are re-exported from `timbre.decide`, where the rest of the judgement
-lives, so every existing import keeps working. `View` and `Plan` stay there because
-`Plan` names the `View` this tick read.
+lives, so every existing import keeps working. `View` lives here because the queue
+carries it (`RetryContext`) and because `Plan`, which stays in `decide`, names the
+`View` this tick read.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from timbre.baseline import F1Anchor
 from timbre.models import (
     KINDS,
     ActivityState,
     FactTarget,
+    Foto,
     Hecho,
     HoldReason,
 )
+
+if TYPE_CHECKING:  # no runtime import: the tick owns the config and imports this module
+    from timbre.tick import TickConfig
+
+
+@dataclass(frozen=True, slots=True)
+class View:
+    """The part of the Foto this tick may act on.
+
+    - `processed`: every project inside `--only-project` (when given) that was read
+      whole. `detect` and `Baseline.advance` take exactly this set.
+    - `pr_frozen`: the projects whose PRs are unknown this tick (a `gh` gap or a
+      `PRS` gap), so nobody concludes a PR closed.
+    - `only` and `unread` are kept so `allows` can answer for a project that is not
+      in the Foto at all, such as one with a quota wait left from an earlier tick.
+    """
+
+    foto: Foto | None
+    processed: frozenset[str]
+    pr_frozen: frozenset[str]
+    only: Container[str] | None = None
+    unread: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, foto: Foto | None, config: "TickConfig") -> View:
+        """Build the View; `foto=None` is the pre-read View that only knows the filter."""
+        only = config.only_projects
+        if foto is None:
+            return cls(foto=None, processed=frozenset(), pr_frozen=frozenset(), only=only)
+        unread = foto.unread_projects()
+        every = {project.id for project in foto.projects} | {
+            session.project_id for session in foto.sessions
+        }
+        processed = frozenset(
+            pid for pid in every if pid not in unread and (only is None or pid in only)
+        )
+        pr_frozen = foto.pr_unreadable_projects()
+        return cls(
+            foto=foto,
+            processed=processed,
+            pr_frozen=pr_frozen,
+            only=only,
+            unread=unread,
+        )
+
+    def allows(self, project_id: str) -> bool:
+        """Whether this tick may act on the project, the way `--only-project` did."""
+        return project_id not in self.unread and (
+            self.only is None or project_id in self.only
+        )
+
+    def scoped(self, project_id: str) -> bool:
+        """Whether the project is inside `--only-project`, before any read is known."""
+        return self.only is None or project_id in self.only
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,5 +378,6 @@ __all__ = [
     "SendNoticeAction",
     "UnreadableNote",
     "UnreadablePlan",
+    "View",
     "WakeEvent",
 ]

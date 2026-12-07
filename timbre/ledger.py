@@ -13,7 +13,7 @@ fingerprint. A version this code does not know is still a `state_error`.
 
 from __future__ import annotations
 
-from collections.abc import Container, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
@@ -33,6 +33,7 @@ from timbre.models import (
     KINDS,
     format_utc_timestamp,
 )
+from timbre.plan import View
 from timbre.quota import QuotaBook, QuotaWait
 from timbre.store import (
     StateCorruptionError,
@@ -108,18 +109,19 @@ PHASE_BY_KIND: dict[str, AlertPhase] = {
 
 @dataclass(frozen=True, slots=True)
 class RetryContext:
-    """What the tick knows when it reaches one phase of the queue."""
+    """What the tick knows when it reaches one phase of the queue.
 
-    only: Container[str] | None = None
-    unread: frozenset[str] = frozenset()
+    The `View` answers for a project the Foto may or may not name, the way
+    `--only-project` and a project left unread have always been handled.
+    """
+
+    view: View
     silenced: frozenset[str] = frozenset()
     blocked: frozenset[str] = frozenset()
     live_orchestrators: frozenset[str] = frozenset()
 
     def allows(self, project_id: str) -> bool:
-        return project_id not in self.unread and (
-            self.only is None or project_id in self.only
-        )
+        return self.view.allows(project_id)
 
 
 class RetryAction(str, Enum):
@@ -492,6 +494,10 @@ class Ledger:
 
     def prune(self, now: datetime) -> None:
         self.marks.prune(now)
+
+    def already_said(self, fact_key: str) -> bool:
+        """Whether this Telegram's key went out already or waits in the queue."""
+        return self.marks.delivered(fact_key) or self.alerts.queued(fact_key)
 
     def record_david_alert(self, key: str, *, kind: str, at: datetime, sticky: bool = False) -> None:
         self.marks.record_david(key, kind=kind, at=at, sticky=sticky)

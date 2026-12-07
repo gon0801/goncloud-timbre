@@ -372,6 +372,7 @@ class QuotaStep:
 
     book: QuotaBook
     blocked: frozenset[str]
+    entered: frozenset[str]
     probes: tuple[Hecho, ...]
     notices: tuple[EntryNotice, ...]
     events: tuple[Event, ...]
@@ -481,9 +482,19 @@ def step(
     return QuotaStep(
         book=QuotaBook(waits, answered),
         blocked=frozenset(blocked),
+        entered=_entered(events),
         probes=tuple(probes),
         notices=tuple(notices),
         events=tuple(events),
+    )
+
+
+def _entered(events: list[Event]) -> frozenset[str]:
+    """The projects that opened their wait this tick, read once for both consumers."""
+    return frozenset(
+        event.fields["project_id"]
+        for event in events
+        if event.name == "quota_wait_enter"
     )
 
 

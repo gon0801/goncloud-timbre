@@ -21,14 +21,13 @@ the queue: a key already delivered or queued is never said twice.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from timbre.decide import Plan
 from timbre.ledger import AlertPhase, Ledger, RetryContext, WakeCheck
 from timbre.models import HoldReason, format_utc_timestamp
-from timbre.outlets import Meta, NotifyOutcome, Outlet
+from timbre.outlets import NotifyOutcome, Outlet
 from timbre.plan import (
     DavidAlert,
     DeferNoticeAction,
@@ -42,38 +41,8 @@ from timbre.plan import (
 from timbre.quota import ack_notice
 from timbre.store import Telemetry
 
-if TYPE_CHECKING:  # the tick owns the config and imports this module
-    from timbre.tick import TickConfig
 
-# -- the outcome of one delivery ----------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class Outcome:
-    """How much the delivery sent, for the tick's report and its spies."""
-
-    sent_count: int = 0
-
-
-def say_once(
-    outlet: Outlet,
-    alert: DavidAlert | None,
-    at: datetime,
-    *,
-    action: str = "notify",
-    precheck: bool = True,
-    once: bool = True,
-) -> NotifyOutcome | None:
-    """Send one Telegram, unless its key is already delivered or queued.
-
-    It is the filtering half of the old in-place `say_once`: the outlet checks the
-    mark and the queue again before speaking, so a key an earlier phase of this
-    same tick already delivered (or queued) is never said twice (§17 note 16). With
-    `precheck`, the ledger is checked writable first, so a full disk stops the
-    Telegram instead of repeating it every tick (§17 note 24). `once=False` is the
-    quota entry notice, whose episode is closed by `quota.ack_notice`, not by a mark.
-    """
-    return outlet.notify_once(alert, at, action=action, precheck=precheck, once=once)
+# -- the early warning ---------------------------------------------------------------
 
 
 def deliver_remigrated(
@@ -117,7 +86,6 @@ class _Delivery:
         self.now = tel.now()
         self.at = self.foto.captured_at if self.foto is not None else self.now
         self.ts = format_utc_timestamp(self.at)
-        self.sent = 0
         self.streak_incremented: set[str] = set()
         self.escalated: set[str] = set()
         # The silences the tick opened with, read once: B4 adds the projects it
@@ -128,17 +96,11 @@ class _Delivery:
 
     def _say(self, alert: DavidAlert | None, at: datetime) -> NotifyOutcome | None:
         """A Telegram that filters the mark and the queue, in either mode."""
-        out = say_once(self.outlet, alert, at)
-        if out is not None and out.ok:
-            self.sent += 1
-        return out
+        return self.outlet.notify_once(alert, at)
 
     def _notify_david(self, alert: DavidAlert | None, at: datetime) -> NotifyOutcome | None:
         """A Telegram that a rehearsal announces without consulting the queue."""
-        out = self.outlet.notify_david(alert, at)
-        if out is not None and out.ok:
-            self.sent += 1
-        return out
+        return self.outlet.notify_david(alert, at)
 
     def david_event(
         self, out: NotifyOutcome | None, project_id: str | None, kind: str, fact_key: str | None
@@ -215,12 +177,11 @@ class _Delivery:
         # resets the count it never applied. A wait already on disk without the reset
         # would never reset again, and the stale count could silence the project.
         self.ledger.quota = self.plan.quota.book
-        for event in self.plan.quota.events:
-            self.tel.emit_all((event.to_dict(self.ts),))
-            if event.name == "quota_wait_enter":
-                # A project entering a wait starts its escalation count over, exactly
-                # where the old in-place machine used to reset it.
-                self.ledger.attention.reset(event.fields["project_id"])
+        # A project entering a wait starts its escalation count over, exactly where the
+        # old in-place machine used to reset it.
+        for pid in self.plan.quota.entered:
+            self.ledger.attention.reset(pid)
+        self.tel.emit_all(event.to_dict(self.ts) for event in self.plan.quota.events)
         for notice in self.plan.quota_notices:
             if notice.suppressed:
                 # The project is silenced: its wait is acknowledged without a Telegram,
@@ -237,8 +198,6 @@ class _Delivery:
                 )
                 continue
             out = self.outlet.notify_quota(notice, self.at)
-            if out is not None and out.ok:
-                self.sent += 1
             self.david_event(out, notice.project_id, "quota_wait", notice.fact_key)
         for pid in sorted(self.plan.quota.blocked):
             held = self.plan.quota.book.get(pid)
@@ -362,18 +321,8 @@ class _Delivery:
         """Try `--recover-only`; either finish, wait for the next tick, or run the fallback."""
         cid = action.cid
         covered = self.ledger.marks.covered(action.keys[0], action.keys)
-        meta = Meta(
-            action="recover",
-            fact_key=action.fact_key,
-            kind=action.kind_label,
-            project_id=action.project_id,
-            orch_id=action.orch_id,
-            client_message_id=cid,
-        )
         self.outlet.checkpoint()
-        out = self.outlet.send(
-            action.orch_id, "", client_message_id=cid, recover_only=True, meta=meta
-        )
+        out = self.outlet.recover(action, self.at)
         if out.status == "dry":
             return
         if out.ok:
@@ -418,8 +367,6 @@ class _Delivery:
         if out is not None and out.status == "dry":
             return
         notified = bool(out is not None and out.ok)
-        if notified:
-            self.sent += 1
         self.notice_event(
             "escalated_unresponsive",
             action.project_id,
@@ -491,7 +438,6 @@ class _Delivery:
         if counts:
             self.streak_incremented.add(pid)
         self.outlet.checkpoint()
-        self.sent += 1
 
 
 def execute(
@@ -499,8 +445,7 @@ def execute(
     ledger: Ledger,
     outlet: Outlet,
     tel: Telemetry,
-    config: "TickConfig",
-) -> Outcome:
+) -> None:
     """Deliver the plan in the tick's order, writing the ledger through the outlet."""
     delivery = _Delivery(plan, ledger, outlet, tel)
     # The baseline and the anchors are already decided; the quota book is not installed
@@ -517,8 +462,7 @@ def execute(
     outlet.retry_alerts(
         AlertPhase.AFTER_FOTO,
         RetryContext(
-            only=plan.view.only,
-            unread=plan.view.unread,
+            view=plan.view,
             silenced=outlet.silenced_projects(),
             live_orchestrators=frozenset(
                 session.project_id
@@ -532,8 +476,7 @@ def execute(
     outlet.retry_alerts(
         AlertPhase.AFTER_QUOTA,
         RetryContext(
-            only=plan.view.only,
-            unread=plan.view.unread,
+            view=plan.view,
             silenced=outlet.silenced_projects(),
             blocked=frozenset(plan.quota.blocked),
         ),
@@ -543,4 +486,3 @@ def execute(
     tel.emit_all(plan.cut_events)
     delivery.held_events()
     delivery.notices()
-    return Outcome(sent_count=delivery.sent)
