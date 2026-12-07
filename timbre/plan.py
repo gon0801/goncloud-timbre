@@ -168,6 +168,20 @@ class Remigrated:
     fingerprint: str
 
 
+@dataclass(frozen=True, slots=True)
+class QuotaNotice:
+    """One provider wait entry notice, and the silence that suppresses it.
+
+    The suppression is decided here, like every other hold, so a rehearsal and a real
+    tick answer the same; the outlet only sends it or announces it.
+    """
+
+    project_id: str
+    fact_key: str
+    text: str
+    suppressed: bool = False
+
+
 # -- the five notice actions ---------------------------------------------------------
 
 
@@ -312,6 +326,7 @@ __all__ = [
     "Notice",
     "NoticeAction",
     "NotifyDavidAction",
+    "QuotaNotice",
     "RecoverNoticeAction",
     "Remigrated",
     "Retention",

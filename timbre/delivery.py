@@ -39,6 +39,7 @@ from timbre.plan import (
     Remigrated,
     SendNoticeAction,
 )
+from timbre.quota import ack_notice
 from timbre.store import Telemetry
 
 if TYPE_CHECKING:  # the tick owns the config and imports this module
@@ -120,6 +121,10 @@ class _Delivery:
         self.kept_ci: set[tuple[str, int]] = set(plan.kept_ci)
         self.sent = 0
         self.streak_incremented: set[str] = set()
+        self.escalated: set[str] = set()
+        # The silences the tick opened with, read once: B4 adds the projects it
+        # escalates to them and never asks the outlet, which only writes the silence.
+        self.silenced_at_start = outlet.silenced_projects()
 
     # -- David ---------------------------------------------------------------------
 
@@ -218,8 +223,22 @@ class _Delivery:
                 # A project entering a wait starts its escalation count over, exactly
                 # where the old in-place machine used to reset it.
                 self.ledger.attention.reset(event.fields["project_id"])
-        for notice in self.plan.quota.notices:
-            out = self.outlet.notify_quota(notice, self.at, self.tel, self.ts)
+        for notice in self.plan.quota_notices:
+            if notice.suppressed:
+                # The project is silenced: its wait is acknowledged without a Telegram,
+                # with the write-ahead save and the ack the real outlet used to do
+                # before dropping the notice, so it is not left pending.
+                self.outlet.checkpoint()
+                self.ledger.quota = ack_notice(self.ledger.quota, notice.project_id)
+                self.tel.emit(
+                    "quota_notice_silenced",
+                    ts=self.ts,
+                    project_id=notice.project_id,
+                    kind="quota_wait",
+                    fact_key=notice.fact_key,
+                )
+                continue
+            out = self.outlet.notify_quota(notice, self.at)
             if out is not None and out.ok:
                 self.sent += 1
             self.david_event(out, notice.project_id, "quota_wait", notice.fact_key)
@@ -301,12 +320,13 @@ class _Delivery:
 
     def notices(self) -> None:
         for action in self.plan.notices:
-            pid = action.project_id
-            if self.outlet.silenced(pid or ""):
-                # Silenced earlier in this same tick by an escalation: one escalation per
-                # project, and its remaining notices wait like any silenced fact (B4).
+            pid = action.project_id or ""
+            if pid in self.escalated or pid in self.silenced_at_start:
+                # Silenced earlier in this same tick by an escalation, or already
+                # silenced when the tick opened: one escalation per project, and its
+                # remaining notices wait like any silenced fact (B4).
                 self.defer(action, HoldReason.SILENCED)
-                self.suppressed(pid or "", action.kind_label, action.fact_key)
+                self.suppressed(pid, action.kind_label, action.fact_key)
                 continue
             match action:
                 case NotifyDavidAction():
@@ -395,6 +415,9 @@ class _Delivery:
             # escalation would be the double one B4 forbids, so the send replaces it.
             self.send_notice(action.send_if_streak_moved)
             return
+        # B4's memory for the rest of the tick. A real outlet writes the silence too;
+        # a rehearsal does not, and must not need that write to decide the same.
+        self.escalated.add(action.project_id)
         out = self.outlet.escalate(action, self.at)
         if out is not None and out.status == "dry":
             return
