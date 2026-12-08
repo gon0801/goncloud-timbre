@@ -192,6 +192,18 @@ class TestBinaryResolution(unittest.TestCase):
         )
         self.assertEqual(resolved, win_expected)
 
+    def test_resolve_ao_binary_windows_skips_cmd_shim_on_path(self) -> None:
+        win_expected = (
+            r"C:\Users\Gon\AppData\Local\Programs\agent-orchestrator\resources\daemon\ao.exe"
+        )
+        resolved = resolve_ao_binary(
+            env={"LOCALAPPDATA": r"C:\Users\Gon\AppData\Local"},
+            which=lambda _name: r"C:\Users\Gon\.local\bin\ao.CMD",
+            platform="win32",
+            exists=lambda p: p == win_expected,
+        )
+        self.assertEqual(resolved, win_expected)
+
     def test_resolve_ao_binary_env_override_wins(self) -> None:
         resolved = resolve_ao_binary(
             env={"TIMBRE_AO_BIN": "/custom/bin/ao"},
