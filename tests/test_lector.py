@@ -204,23 +204,31 @@ class TestBinaryResolution(unittest.TestCase):
         )
         self.assertEqual(resolved, win_expected)
 
-    def test_resolve_skips_shim_for_exe_later_on_path_or_none(self) -> None:
+    def test_resolve_skips_shim_for_exe_later_on_path(self) -> None:
         later_exe = r"D:\tools\gh.exe"
         on_path = {"gh": r"C:\shims\gh.bat", "gh.exe": later_exe}
-        self.assertEqual(
-            resolve_gh_binary(
-                env={}, which=on_path.get, platform="win32", exists=lambda _p: False
-            ),
-            later_exe,
+        resolved = resolve_gh_binary(
+            env={}, which=on_path.get, platform="win32", exists=lambda _p: False
         )
-        self.assertIsNone(
-            resolve_ao_binary(
-                env={},
-                which={"ao": r"C:\shims\ao.cmd"}.get,
-                platform="win32",
-                exists=lambda _p: False,
-            )
+        self.assertEqual(resolved, later_exe)
+
+    def test_resolve_shim_alone_without_candidate_is_none(self) -> None:
+        resolved = resolve_ao_binary(
+            env={},
+            which={"ao": r"C:\shims\ao.cmd"}.get,
+            platform="win32",
+            exists=lambda _p: False,
         )
+        self.assertIsNone(resolved)
+
+    def test_resolve_exe_query_only_on_windows(self) -> None:
+        resolved = resolve_ao_binary(
+            env={},
+            which={"ao.exe": "/stray/ao.exe"}.get,
+            platform="darwin",
+            exists=lambda _p: False,
+        )
+        self.assertIsNone(resolved)
 
     def test_resolve_ao_binary_env_override_wins(self) -> None:
         resolved = resolve_ao_binary(
