@@ -81,16 +81,23 @@ def _first_binary(
     which: Callable[[str], str | None] | None,
     exists: Callable[[str], bool] | None,
 ) -> str | None:
-    """The override, else the binary on PATH, else the first candidate that exists."""
+    """The override, else the binary on PATH, else the first candidate that exists.
+
+    Only a hit the guard can run counts: no extension or `.exe`. A `.cmd`/`.bat`
+    shim runs through cmd.exe, which would read `&`, `|` and `%` inside a message,
+    so the guard refuses it. On 2026-12-08 an `ao.cmd` added to the PC's PATH
+    stopped every tick until the real `ao.exe` was used.
+    """
     active_env = os.environ if env is None else env
     active_which = shutil.which if which is None else which
     active_exists = os.path.isfile if exists is None else exists
     override = active_env.get(override_key, "").strip()
     if override:
         return override
-    on_path = active_which(name)
-    if on_path:
-        return on_path
+    for query in (name, f"{name}.exe"):
+        on_path = active_which(query)
+        if on_path and ntpath.splitext(on_path)[1].lower() in {"", ".exe"}:
+            return on_path
     return next((candidate for candidate in candidates if active_exists(candidate)), None)
 
 

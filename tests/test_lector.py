@@ -192,6 +192,36 @@ class TestBinaryResolution(unittest.TestCase):
         )
         self.assertEqual(resolved, win_expected)
 
+    def test_resolve_ao_binary_windows_skips_cmd_shim_on_path(self) -> None:
+        win_expected = (
+            r"C:\Users\Gon\AppData\Local\Programs\agent-orchestrator\resources\daemon\ao.exe"
+        )
+        resolved = resolve_ao_binary(
+            env={"LOCALAPPDATA": r"C:\Users\Gon\AppData\Local"},
+            which=lambda _name: r"C:\Users\Gon\.local\bin\ao.CMD",
+            platform="win32",
+            exists=lambda p: p == win_expected,
+        )
+        self.assertEqual(resolved, win_expected)
+
+    def test_resolve_skips_shim_for_exe_later_on_path_or_none(self) -> None:
+        later_exe = r"D:\tools\gh.exe"
+        on_path = {"gh": r"C:\shims\gh.bat", "gh.exe": later_exe}
+        self.assertEqual(
+            resolve_gh_binary(
+                env={}, which=on_path.get, platform="win32", exists=lambda _p: False
+            ),
+            later_exe,
+        )
+        self.assertIsNone(
+            resolve_ao_binary(
+                env={},
+                which={"ao": r"C:\shims\ao.cmd"}.get,
+                platform="win32",
+                exists=lambda _p: False,
+            )
+        )
+
     def test_resolve_ao_binary_env_override_wins(self) -> None:
         resolved = resolve_ao_binary(
             env={"TIMBRE_AO_BIN": "/custom/bin/ao"},
