@@ -80,6 +80,7 @@ def _first_binary(
     env: Mapping[str, str] | None,
     which: Callable[[str], str | None] | None,
     exists: Callable[[str], bool] | None,
+    windows: bool,
 ) -> str | None:
     """The override, else the binary on PATH, else the first candidate that exists.
 
@@ -94,7 +95,7 @@ def _first_binary(
     override = active_env.get(override_key, "").strip()
     if override:
         return override
-    for query in (name, f"{name}.exe"):
+    for query in (name, f"{name}.exe") if windows else (name,):
         on_path = active_which(query)
         if on_path and ntpath.splitext(on_path)[1].lower() in {"", ".exe"}:
             return on_path
@@ -122,7 +123,14 @@ def resolve_ao_binary(
                     local_app_data, "Programs", "agent-orchestrator", "resources", "daemon", "ao.exe"
                 )
             )
-    return _first_binary("TIMBRE_AO_BIN", "ao", candidates, env=env, which=which, exists=exists)
+    return _first_binary(
+        "TIMBRE_AO_BIN", "ao",
+        candidates,
+        env=env,
+        which=which,
+        exists=exists,
+        windows=active_platform.startswith("win"),
+    )
 
 
 def resolve_ao(ao_bin: str | None) -> str | None:
@@ -173,7 +181,14 @@ def resolve_gh_binary(
         candidates.extend(
             ["/opt/homebrew/bin/gh", os.path.join(home, ".local", "bin", "gh"), "/usr/local/bin/gh"]
         )
-    return _first_binary("TIMBRE_GH_BIN", "gh", candidates, env=env, which=which, exists=exists)
+    return _first_binary(
+        "TIMBRE_GH_BIN", "gh",
+        candidates,
+        env=env,
+        which=which,
+        exists=exists,
+        windows=active_platform.startswith("win"),
+    )
 
 
 def parse_github_repo(repo_url: str | None) -> str | None:
