@@ -674,6 +674,11 @@ class NotifyResult:
 Notifier = Callable[[str], NotifyResult]
 
 
+# The remote Telegram script waits up to 10s on `urlopen` on top of SSH's `ConnectTimeout`,
+# plus process startup overhead under Windows CPU load; keep the outer process timeout above both.
+SSH_TELEGRAM_PROCESS_MARGIN_SECONDS = 15.0
+
+
 def make_ssh_telegram_notifier(
     ssh_host: str = "goncloud",
     timeout: float = 10.0,
@@ -689,7 +694,7 @@ def make_ssh_telegram_notifier(
         cmd = build_ssh_telegram_argv(ssh_host, timeout)
         completed = execute_guarded(
             cmd,
-            timeout + 5.0,
+            timeout + SSH_TELEGRAM_PROCESS_MARGIN_SECONDS,
             scope="notify",
             stdin_text=json.dumps({"text": text}, ensure_ascii=False),
         )

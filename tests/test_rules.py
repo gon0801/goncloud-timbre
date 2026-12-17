@@ -33,7 +33,7 @@ from timbre.rules import (
     sync_project_rules,
 )
 
-from support.ao_world import AoWorld
+from support.ao_world import AoWorld, WorldProject
 
 
 def _ok(payload: object) -> CmdResult:
@@ -843,6 +843,74 @@ class TestEveryRulesChangeReachesTheCoordinator(unittest.TestCase):
         self.assertIsInstance(checked, RulesCheckResult)
         assert isinstance(checked, RulesCheckResult)
         self.assertTrue(checked.in_sync)
+
+    def test_cli_rules_check_and_sync_all_projects(self) -> None:
+        bundle = load_rules_bundle()
+        world = AoWorld()
+        world.projects["proj-synced"] = WorldProject(
+            id="proj-synced",
+            orchestrator_rules=merge_managed_block("", bundle.orchestrator_rules),
+            agent_rules=merge_managed_block("", bundle.agent_rules),
+        )
+        world.projects["proj-new"] = WorldProject(
+            id="proj-new",
+            orchestrator_rules="",
+            agent_rules="",
+        )
+
+        out_check = io.StringIO()
+        rc_check = main(
+            ["rules", "check", "--all", "--json"],
+            runner=world,
+            ao_bin="/bin/ao",
+            stdout=out_check,
+        )
+        self.assertEqual(rc_check, EXIT_RULES_OUT_OF_SYNC)
+        payload_check = json.loads(out_check.getvalue())
+        self.assertFalse(payload_check["in_sync"])
+        by_id = {item["project_id"]: item for item in payload_check["projects"]}
+        self.assertTrue(by_id["proj-synced"]["in_sync"])
+        self.assertFalse(by_id["proj-new"]["in_sync"])
+
+        out_sync = io.StringIO()
+        rc_sync = main(
+            ["rules", "sync", "--all", "--json"],
+            runner=world,
+            ao_bin="/bin/ao",
+            stdout=out_sync,
+        )
+        self.assertEqual(rc_sync, EXIT_OK)
+        payload_sync = json.loads(out_sync.getvalue())
+        self.assertTrue(payload_sync["changed"])
+        sync_by_id = {item["project_id"]: item for item in payload_sync["projects"]}
+        self.assertFalse(sync_by_id["proj-synced"]["changed"])
+        self.assertTrue(sync_by_id["proj-new"]["changed"])
+        set_calls = [c for c in world.calls if "set-config" in c]
+        self.assertEqual(len(set_calls), 1)
+        self.assertEqual(set_calls[0][3], "proj-new")
+
+        out_after = io.StringIO()
+        rc_after = main(
+            ["rules", "check", "--all", "--json"],
+            runner=world,
+            ao_bin="/bin/ao",
+            stdout=out_after,
+        )
+        self.assertEqual(rc_after, EXIT_OK)
+        self.assertTrue(json.loads(out_after.getvalue())["in_sync"])
+
+        # Neither project_id nor --all (or both) fails cleanly
+        with self.assertRaises(SystemExit) as missing_exc:
+            main(["rules", "check"], runner=world, ao_bin="/bin/ao", stdout=io.StringIO())
+        self.assertNotEqual(missing_exc.exception.code, 0)
+        with self.assertRaises(SystemExit) as both_exc:
+            main(
+                ["rules", "sync", "proj-new", "--all"],
+                runner=world,
+                ao_bin="/bin/ao",
+                stdout=io.StringIO(),
+            )
+        self.assertNotEqual(both_exc.exception.code, 0)
 
 
 if __name__ == "__main__":

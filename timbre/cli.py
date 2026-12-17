@@ -39,8 +39,10 @@ from timbre.models import (
 from timbre.rules import (
     RulesCheckResult,
     RulesSyncResult,
+    check_all_project_rules,
     check_project_rules,
     load_rules_bundle,
+    sync_all_project_rules,
     sync_project_rules,
 )
 from timbre.ledger import Baseline
@@ -168,11 +170,13 @@ def _silence_rm_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _rules_check_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("project_id", help="AO project ID.")
+    parser.add_argument("project_id", nargs="?", default=None, help="AO project ID.")
+    parser.add_argument("--all", action="store_true", default=False, help="Check every AO project on this machine.")
 
 
 def _rules_sync_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("project_id", help="AO project ID.")
+    parser.add_argument("project_id", nargs="?", default=None, help="AO project ID.")
+    parser.add_argument("--all", action="store_true", default=False, help="Sync every AO project on this machine.")
     parser.add_argument("--dry-run", action="store_true", default=False, help="Preview the exact set-config argv without applying changes.")
     parser.add_argument("--notify-live", action="store_true", default=False, help="Tell live coordinators to reread their rules even if AO was already in sync.")
 
@@ -499,6 +503,64 @@ def _handle_rules(ctx: _Ctx) -> int:
 
     if args.rules_cmd not in ("check", "sync"):
         return 1
+
+    if bool(args.all) == (args.project_id is not None):
+        sys.stderr.write(
+            f"timbre rules {args.rules_cmd}: error: pass either project_id or --all\n"
+        )
+        raise SystemExit(2)
+
+    if args.all:
+        try:
+            if args.rules_cmd == "check":
+                outcomes: Any = check_all_project_rules(
+                    rules_dir=rules_dir,
+                    replace_all=args.replace,
+                    runner=ctx.runner,
+                    ao_bin=ctx.ao_bin,
+                )
+            else:
+                outcomes = sync_all_project_rules(
+                    rules_dir=rules_dir,
+                    replace_all=args.replace,
+                    dry_run=args.dry_run,
+                    notify_live=args.notify_live,
+                    state_dir=Path(args.state_dir) if args.state_dir is not None else None,
+                    runner=ctx.runner,
+                    ao_bin=ctx.ao_bin,
+                )
+        except (OSError, ValueError) as exc:
+            _emit_rules_error(out, exc)
+            return 1
+
+        if isinstance(outcomes, (DaemonOffline, CliContractError)):
+            return _emit_read_error(outcomes, out)
+
+        if args.as_json:
+            if args.rules_cmd == "check":
+                payload = {
+                    "in_sync": all(item.in_sync for item in outcomes),
+                    "projects": [item.to_dict() for item in outcomes],
+                }
+            else:
+                payload = {
+                    "changed": any(item.changed for item in outcomes),
+                    "dry_run": args.dry_run,
+                    "projects": [item.to_dict() for item in outcomes],
+                }
+            _write_json(out, payload, indent=2)
+        else:
+            formatter = (
+                _format_rules_check_human
+                if args.rules_cmd == "check"
+                else _format_rules_sync_human
+            )
+            for item in outcomes:
+                out.write(formatter(item))
+                out.write("\n")
+        if args.rules_cmd == "sync":
+            return EXIT_OK
+        return EXIT_OK if all(item.in_sync for item in outcomes) else EXIT_RULES_OUT_OF_SYNC
 
     try:
         if args.rules_cmd == "check":

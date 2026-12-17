@@ -26,8 +26,10 @@ from timbre.guard import (
 from timbre.models import CliContractError, DaemonOffline
 
 # The two timeouts the tick uses for AO: sending a notice and reading an object.
-AO_SEND_TIMEOUT_SECONDS = 15.0
-AO_READ_TIMEOUT_SECONDS = 10.0
+# Windows hosts under heavy CPU load (e.g. Blender renders) with hundreds of terminated
+# sessions routinely push `ao.exe` past 10s; 25s stays well inside the 60s tick cadence.
+AO_SEND_TIMEOUT_SECONDS = 25.0
+AO_READ_TIMEOUT_SECONDS = 25.0
 
 
 # A model id names its provider before the slash: `deepseek/deepseek-flash` bills to

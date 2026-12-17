@@ -552,6 +552,19 @@ class TestGuardAllowlistAndExecution(unittest.TestCase):
         self.assertNotIn("creationflags", m_run.call_args.kwargs)
 
 
+    def test_ssh_telegram_process_timeout_exceeds_connect_plus_remote_http(self) -> None:
+        notifier = guard_mod.make_ssh_telegram_notifier(ssh_host="goncloud", timeout=10.0)
+        with mock.patch(
+            "timbre.guard.execute_guarded",
+            return_value=CmdResult(returncode=0, stdout="ok\n", stderr=""),
+        ) as m_exec:
+            res = notifier("prueba de timeout")
+        self.assertTrue(res.ok)
+        passed_timeout = m_exec.call_args.args[1]
+        # ConnectTimeout (10s) + remote urlopen (10s) + ssh/python startup margin
+        self.assertGreaterEqual(passed_timeout, 25.0)
+
+
 class TestStaticSubprocessAudit(unittest.TestCase):
     """Pedido 06 Prueba (b): ONLY timbre/guard.py may import or call subprocess."""
 
