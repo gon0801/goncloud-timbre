@@ -555,13 +555,79 @@ def sync_project_rules(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ProjectRulesError:
+    """One project that could not be checked or synced during a `--all` sweep."""
+
+    project_id: str
+    status: str
+    detail: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "project_id": self.project_id,
+            "status": self.status,
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AllRulesCheckResult:
+    projects: tuple[RulesCheckResult, ...]
+    errors: tuple[ProjectRulesError, ...] = ()
+
+    @property
+    def in_sync(self) -> bool:
+        return not self.errors and all(item.in_sync for item in self.projects)
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "in_sync": self.in_sync,
+            "projects": [item.to_dict() for item in self.projects],
+        }
+        if self.errors:
+            payload["errors"] = [err.to_dict() for err in self.errors]
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class AllRulesSyncResult:
+    dry_run: bool
+    projects: tuple[RulesSyncResult, ...]
+    errors: tuple[ProjectRulesError, ...] = ()
+
+    @property
+    def changed(self) -> bool:
+        return any(item.changed for item in self.projects)
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "changed": self.changed,
+            "dry_run": self.dry_run,
+            "projects": [item.to_dict() for item in self.projects],
+        }
+        if self.errors:
+            payload["errors"] = [err.to_dict() for err in self.errors]
+        return payload
+
+
+def _project_error(
+    project_id: str, err: DaemonOffline | CliContractError | ValueError | OSError
+) -> ProjectRulesError:
+    if isinstance(err, DaemonOffline):
+        return ProjectRulesError(project_id, "daemon_offline", err.reason)
+    if isinstance(err, CliContractError):
+        return ProjectRulesError(project_id, "cli_contract_error", err.detail)
+    return ProjectRulesError(project_id, "rules_error", str(err))
+
+
 def check_all_project_rules(
     *,
     rules_dir: Path | None = None,
     replace_all: bool = False,
     runner: CommandRunner | None = None,
     ao_bin: str | None = None,
-) -> list[RulesCheckResult] | DaemonOffline | CliContractError:
+) -> AllRulesCheckResult | DaemonOffline | CliContractError:
     """Check versioned Timbre rules across every project registered in AO."""
     bundle = load_rules_bundle(rules_dir)
     client = _ready_client(runner=runner, ao_bin=ao_bin)
@@ -571,17 +637,23 @@ def check_all_project_rules(
     if isinstance(project_ids, (DaemonOffline, CliContractError)):
         return project_ids
     results: list[RulesCheckResult] = []
+    errors: list[ProjectRulesError] = []
     for project_id in project_ids:
-        outcome = check_project_rules(
-            project_id,
-            replace_all=replace_all,
-            _client=client,
-            _bundle=bundle,
-        )
+        try:
+            outcome = check_project_rules(
+                project_id,
+                replace_all=replace_all,
+                _client=client,
+                _bundle=bundle,
+            )
+        except (OSError, ValueError) as exc:
+            errors.append(_project_error(project_id, exc))
+            continue
         if isinstance(outcome, (DaemonOffline, CliContractError)):
-            return outcome
+            errors.append(_project_error(project_id, outcome))
+            continue
         results.append(outcome)
-    return results
+    return AllRulesCheckResult(projects=tuple(results), errors=tuple(errors))
 
 
 def sync_all_project_rules(
@@ -593,7 +665,7 @@ def sync_all_project_rules(
     state_dir: Path | None = None,
     runner: CommandRunner | None = None,
     ao_bin: str | None = None,
-) -> list[RulesSyncResult] | DaemonOffline | CliContractError:
+) -> AllRulesSyncResult | DaemonOffline | CliContractError:
     """Sync versioned Timbre rules across every project registered in AO."""
     bundle = load_rules_bundle(rules_dir)
     client = _ready_client(runner=runner, ao_bin=ao_bin)
@@ -603,17 +675,23 @@ def sync_all_project_rules(
     if isinstance(project_ids, (DaemonOffline, CliContractError)):
         return project_ids
     results: list[RulesSyncResult] = []
+    errors: list[ProjectRulesError] = []
     for project_id in project_ids:
-        outcome = sync_project_rules(
-            project_id,
-            replace_all=replace_all,
-            dry_run=dry_run,
-            notify_live=notify_live,
-            state_dir=state_dir,
-            _client=client,
-            _bundle=bundle,
-        )
+        try:
+            outcome = sync_project_rules(
+                project_id,
+                replace_all=replace_all,
+                dry_run=dry_run,
+                notify_live=notify_live,
+                state_dir=state_dir,
+                _client=client,
+                _bundle=bundle,
+            )
+        except (OSError, ValueError) as exc:
+            errors.append(_project_error(project_id, exc))
+            continue
         if isinstance(outcome, (DaemonOffline, CliContractError)):
-            return outcome
+            errors.append(_project_error(project_id, outcome))
+            continue
         results.append(outcome)
-    return results
+    return AllRulesSyncResult(dry_run=dry_run, projects=tuple(results), errors=tuple(errors))

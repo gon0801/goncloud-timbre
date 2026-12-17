@@ -912,6 +912,45 @@ class TestEveryRulesChangeReachesTheCoordinator(unittest.TestCase):
             )
         self.assertNotEqual(both_exc.exception.code, 0)
 
+    def test_cli_rules_all_isolates_per_project_errors_and_keeps_syncing(self) -> None:
+        world = AoWorld()
+        world.projects["proj-bad"] = WorldProject(
+            id="proj-bad",
+            orchestrator_rules=f"{BLOCK_BEGIN}\nunclosed",
+            agent_rules="",
+        )
+        world.projects["proj-ok"] = WorldProject(
+            id="proj-ok",
+            orchestrator_rules="",
+            agent_rules="",
+        )
+
+        out_sync = io.StringIO()
+        rc_sync = main(
+            ["rules", "sync", "--all", "--json"],
+            runner=world,
+            ao_bin="/bin/ao",
+            stdout=out_sync,
+        )
+        self.assertEqual(rc_sync, 1)
+        data = json.loads(out_sync.getvalue())
+        self.assertTrue(data["changed"])
+        self.assertEqual([p["project_id"] for p in data["projects"]], ["proj-ok"])
+        self.assertEqual(data["errors"][0]["project_id"], "proj-bad")
+        self.assertEqual(data["errors"][0]["status"], "rules_error")
+
+        # Invalid project list payload returns CLI contract error (exit 3)
+        bad_world = AoWorld()
+        bad_world.responses[("/bin/ao", "project", "ls", "--json")] = _ok({"projects": [{"id": "-bad"}]})
+        out_bad = io.StringIO()
+        rc_bad = main(
+            ["rules", "check", "--all", "--json"],
+            runner=bad_world,
+            ao_bin="/bin/ao",
+            stdout=out_bad,
+        )
+        self.assertEqual(rc_bad, EXIT_CLI_CONTRACT_ERROR)
+
 
 if __name__ == "__main__":
     unittest.main()

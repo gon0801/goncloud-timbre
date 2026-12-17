@@ -27,7 +27,8 @@ from timbre.models import CliContractError, DaemonOffline
 
 # The two timeouts the tick uses for AO: sending a notice and reading an object.
 # Windows hosts under heavy CPU load (e.g. Blender renders) with hundreds of terminated
-# sessions routinely push `ao.exe` past 10s; 25s stays well inside the 60s tick cadence.
+# sessions routinely push `ao.exe` past 10s; 25s gives each call room while OsLock skips
+# overlapping ticks safely if a slow tick runs past 60s.
 AO_SEND_TIMEOUT_SECONDS = 25.0
 AO_READ_TIMEOUT_SECONDS = 25.0
 

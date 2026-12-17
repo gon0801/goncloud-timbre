@@ -537,30 +537,23 @@ def _handle_rules(ctx: _Ctx) -> int:
             return _emit_read_error(outcomes, out)
 
         if args.as_json:
-            if args.rules_cmd == "check":
-                payload = {
-                    "in_sync": all(item.in_sync for item in outcomes),
-                    "projects": [item.to_dict() for item in outcomes],
-                }
-            else:
-                payload = {
-                    "changed": any(item.changed for item in outcomes),
-                    "dry_run": args.dry_run,
-                    "projects": [item.to_dict() for item in outcomes],
-                }
-            _write_json(out, payload, indent=2)
+            _write_json(out, outcomes.to_dict(), indent=2)
         else:
             formatter = (
                 _format_rules_check_human
                 if args.rules_cmd == "check"
                 else _format_rules_sync_human
             )
-            for item in outcomes:
+            for item in outcomes.projects:
                 out.write(formatter(item))
                 out.write("\n")
+            for err in outcomes.errors:
+                out.write(f"project={err.project_id} status={err.status} detail={err.detail}\n")
+        if outcomes.errors:
+            return 1
         if args.rules_cmd == "sync":
             return EXIT_OK
-        return EXIT_OK if all(item.in_sync for item in outcomes) else EXIT_RULES_OUT_OF_SYNC
+        return EXIT_OK if outcomes.in_sync else EXIT_RULES_OUT_OF_SYNC
 
     try:
         if args.rules_cmd == "check":
