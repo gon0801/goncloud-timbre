@@ -16,6 +16,8 @@ from timbre import (
 )
 from timbre.lector import ao_client
 from timbre.ao import (
+    AO_READ_TIMEOUT_SECONDS,
+    AO_SEND_TIMEOUT_SECONDS,
     TRANSIENT_ITEM_LIMIT,
     AoClient,
     AoError,
@@ -288,6 +290,23 @@ class TestAoClient(unittest.TestCase):
                 world.calls.clear()
                 self.assertEqual(call(world), DaemonOffline(reason="connection refused: daemon is not running"))
                 self.assertNotIn(["ao", "--version"], world.calls)
+
+    def test_default_ao_timeouts_cover_cpu_load_spikes(self) -> None:
+        self.assertGreaterEqual(AO_READ_TIMEOUT_SECONDS, 25.0)
+        self.assertGreaterEqual(AO_SEND_TIMEOUT_SECONDS, 25.0)
+        seen_timeouts: list[float] = []
+        world = _world()
+
+        def spy_runner(cmd: list[str], timeout: float) -> CmdResult:
+            seen_timeouts.append(timeout)
+            return world(cmd, timeout)
+
+        client = ao_client(spy_runner, "ao")
+        assert isinstance(client, AoClient)
+        self.assertEqual(client.timeout, AO_READ_TIMEOUT_SECONDS)
+        read_foto(client, machine="machine-test", gh_bin="gh", now=lambda: AT)
+        self.assertTrue(seen_timeouts)
+        self.assertTrue(all(t >= 25.0 for t in seen_timeouts))
 
 
 if __name__ == "__main__":

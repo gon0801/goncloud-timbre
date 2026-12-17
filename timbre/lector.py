@@ -55,7 +55,7 @@ MACOS_AO_FALLBACK = "/Applications/Agent Orchestrator.app/Contents/Resources/dae
 WINDOWS_GH_FALLBACK = r"C:\Program Files\GitHub CLI\gh.exe"
 REPO_CACHE_VERSION = 1
 DEFAULT_CACHE_TTL_SECONDS = 900.0
-DEFAULT_GH_TIMEOUT = 15.0
+DEFAULT_GH_TIMEOUT = 25.0
 # What a read says when this machine has no `ao` at all: the tick stops, nothing is marked.
 AO_BINARY_MISSING_REASON = "ao binary not found"
 # Measured 2026-11-24: one message or activity expands to several entries, and a
