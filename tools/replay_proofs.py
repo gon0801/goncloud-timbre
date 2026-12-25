@@ -61,15 +61,17 @@ def _removed(old: Any, new: Any) -> list[Any] | None:
     return dropped
 
 
-def _dry_only(b: dict[str, Any], h: dict[str, Any], field: str) -> tuple[dict, dict] | None:
-    """Both ticks rehearse and only `dry.<field>` differs: their two dry maps, or None."""
+def _dry_only(
+    b: dict[str, Any], h: dict[str, Any], fields: frozenset[str]
+) -> tuple[dict, dict] | None:
+    """Both ticks rehearse and only the given `dry` fields differ: their two dry maps."""
     if not b.get("dry_run") or not h.get("dry_run"):
         return None
     if any(b.get(name) != h.get(name) for name in (set(b) | set(h)) - {"dry"}):
         return None
     b_dry, h_dry = b.get("dry") or {}, h.get("dry") or {}
     if any(b_dry.get(name) != h_dry.get(name) for name in (set(b_dry) | set(h_dry))
-           if name != field):
+           if name not in fields):
         return None
     return b_dry, h_dry
 
@@ -80,10 +82,13 @@ def b4_dry(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
     The base decided B4 inside the outlet, with the silence the real one writes, so a
     rehearsal (`_Channel.silence` writes nothing) escalated every notice of a project
     it had already escalated, tick after tick. The head remembers the escalation for
-    the tick, so both modes escalate once. Every differing tick is a rehearsal in both
-    traces, and only its `dry.escalations` changes: the base names some projects twice
-    or more and the head names each of them exactly once, dropping nothing but the
-    repeats. Every other field of those ticks and every other tick is identical.
+    the tick, so both modes escalate once and the notices left behind wait as silenced,
+    exactly like the real tick. Every differing tick is a rehearsal in both traces, and
+    only its `dry.escalations` and `dry.telegrams` change: the base names some projects
+    twice or more, the head names each of them exactly once dropping nothing but the
+    repeats, and the Telegrams the head drops are previews that name one of those
+    projects. Nothing is added, the order is kept, and every other field of those ticks
+    and every other tick is identical.
     """
     if base == head or len(base) != len(head):
         return False
@@ -91,7 +96,7 @@ def b4_dry(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
     for b, h in zip(base, head):
         if b == h:
             continue
-        dry = _dry_only(b, h, "escalations")
+        dry = _dry_only(b, h, frozenset({"escalations", "telegrams"}))
         if dry is None:
             return False
         b_dry, h_dry = dry
@@ -102,10 +107,18 @@ def b4_dry(base: list[dict[str, Any]], head: list[dict[str, Any]]) -> bool:
         doubled = {project for project, count in Counter(old).items() if count >= 2}
         if not doubled or any(Counter(new)[project] != 1 for project in doubled):
             return False
-        dropped = _removed(old, new)
-        if dropped is None or not dropped:
+        repeats = _removed(old, new)
+        if repeats is None or not repeats:
             return False
-        if not all(project in doubled for project in dropped):
+        if not all(project in doubled for project in repeats):
+            return False
+        dropped = _removed(b_dry.get("telegrams") or [], h_dry.get("telegrams") or [])
+        if dropped is None:
+            return False
+        if not all(
+            isinstance(text, str) and any(_mentions(text, project) for project in doubled)
+            for text in dropped
+        ):
             return False
         explained = True
     return explained
@@ -136,7 +149,7 @@ def quota_silenced_dry(base: list[dict[str, Any]], head: list[dict[str, Any]]) -
     for b, h in zip(base, head):
         if b == h:
             continue
-        dry = _dry_only(b, h, "telegrams")
+        dry = _dry_only(b, h, frozenset({"telegrams"}))
         if dry is None:
             return False
         b_dry, h_dry = dry

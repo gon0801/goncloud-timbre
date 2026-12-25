@@ -729,6 +729,8 @@ class TestOnlyAProvenRehearsalDifferenceIsDeclared(unittest.TestCase):
         "Retomo solo a las 11:06 Vancouver. No necesitas hacer nada."
     )
     F1 = "[TIMBRE] F1_worker_idle (proj-1): 700s sin actividad. Lee el último reporte."
+    STALLED_1 = "Timbre en m, proyecto proj-1.\nEl proyecto lleva más de 2 horas sin avance."
+    STALLED_2 = "Timbre en m, proyecto proj-2.\nEl proyecto lleva más de 2 horas sin avance."
 
     def _tick(self, **fields: object) -> dict:
         tick: dict = {
@@ -751,6 +753,37 @@ class TestOnlyAProvenRehearsalDifferenceIsDeclared(unittest.TestCase):
             self._tick(dry={"escalations": ["proj-1"]}),
         )
         self.assertEqual(replay_diff.declared_difference(base, head), "B4-dry")
+
+    def test_the_previews_of_the_notices_it_leaves_waiting_are_b4_dry(self) -> None:
+        # Seed 567: three notices of each escalated project; the F5 preview of each one
+        # that escalates goes with the extra escalations, and `proj-3` keeps its own.
+        other = "Timbre en m, proyecto proj-3.\nEl proyecto lleva más de 2 horas sin avance."
+        base, head = self._pair(
+            self._tick(
+                dry={
+                    "escalations": ["proj-1", "proj-1", "proj-1", "proj-2", "proj-2", "proj-2"],
+                    "telegrams": [self.STALLED_1, self.STALLED_2, other],
+                }
+            ),
+            self._tick(dry={"escalations": ["proj-1", "proj-2"], "telegrams": [other]}),
+        )
+        self.assertEqual(replay_diff.declared_difference(base, head), "B4-dry")
+
+    def test_a_dropped_preview_of_a_project_it_did_not_escalate_is_not_b4_dry(self) -> None:
+        base, head = self._pair(
+            self._tick(
+                dry={"escalations": ["proj-1", "proj-1"], "telegrams": [self.STALLED_2]}
+            ),
+            self._tick(dry={"escalations": ["proj-1"]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
+
+    def test_a_preview_the_head_added_is_not_b4_dry(self) -> None:
+        base, head = self._pair(
+            self._tick(dry={"escalations": ["proj-1", "proj-1"]}),
+            self._tick(dry={"escalations": ["proj-1"], "telegrams": [self.STALLED_1]}),
+        )
+        self.assertIsNone(replay_diff.declared_difference(base, head))
 
     def test_a_second_rehearsal_that_escalates_once_is_the_same_change(self) -> None:
         base, head = self._pair(
@@ -780,13 +813,6 @@ class TestOnlyAProvenRehearsalDifferenceIsDeclared(unittest.TestCase):
         base, head = self._pair(
             {**self._tick(), "dry_run": False, "telegrams": ["uno", "uno"]},
             {**self._tick(), "dry_run": False, "telegrams": ["uno"]},
-        )
-        self.assertIsNone(replay_diff.declared_difference(base, head))
-
-    def test_a_b4_dry_that_also_loses_a_telegram_is_not_this(self) -> None:
-        base, head = self._pair(
-            self._tick(dry={"escalations": ["proj-1", "proj-1"], "telegrams": [self.CUOTA]}),
-            self._tick(dry={"escalations": ["proj-1"]}),
         )
         self.assertIsNone(replay_diff.declared_difference(base, head))
 
