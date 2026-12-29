@@ -188,6 +188,9 @@ class TestLoadRulesBundle(unittest.TestCase):
             "ao spawn",
             "ao automation",
             "approved",
+            "## Temporales y borrados",
+            ".tmp-ao/",
+            "Nunca uses `rm -rf` con una variable",
         ):
             self.assertIn(token, worker)
 
