@@ -19,6 +19,12 @@
 - Antes de cerrar el turno, mata lo que hayas dejado corriendo y comprueba que no queda ningún proceso hijo esperando.
 - Si un comando se quedó esperando y ya no lo necesitas, mátalo y sigue; no cierres el turno dejándolo vivo.
 
+## Temporales y borrados
+
+- Tus temporales van en `.tmp-ao/`, dentro de tu worktree, nunca en `%TEMP%`, `$TEMP`, `/tmp` ni `mktemp`. Créala así, para que git la ignore sola: `mkdir -p .tmp-ao && echo '*' > .tmp-ao/.gitignore`.
+- Nunca uses `rm -rf` con una variable (`"$T"`, `"$TEMP/x"`) ni con una ruta fuera de tu worktree: Claude Code pide confirmación aunque la sesión esté en `bypass-permissions` y te quedas esperando. Borra desde la raíz del worktree con la ruta escrita completa, por ejemplo `rm -rf .tmp-ao/prueba`.
+- Si una herramienta exige un temporal fuera del worktree, no lo borres con `rm -rf`: déjalo y dilo en tu reporte.
+
 ## Continuidad y relevo
 
 - Si el plan tiene bloques siguientes autorizados por el coordinador, encadena el siguiente bloque sin esperar orden manual.
