@@ -33,6 +33,9 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
         '{"ao.promptStalled":true}}}'
     )
 
+    # The real turn is 56 minutes old; F12 has its own tests in `test_detector_no_push.py`.
+    ONLY_SILENCE = DetectorConfig(worker_no_push_seconds=10**9)
+
     def _progress(self, at: datetime):
         from timbre.models import ProgressSnapshot
 
@@ -71,7 +74,7 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
             projects=(ProjectInfo(id="goncloud-orbit", github_repo=None),),
             sessions=(orch, worker),
         )
-        return detect(foto).hechos
+        return detect(foto, config=self.ONLY_SILENCE).hechos
 
     def test_open_turn_with_no_new_entry_is_hung_after_the_threshold(self) -> None:
         orch, worker = self._pair()
@@ -103,8 +106,8 @@ class TestHungTurnAndCutTurn(unittest.TestCase):
             projects=(ProjectInfo(id="goncloud-orbit", github_repo=None),),
             sessions=(orch, worker),
         )
-        self.assertEqual(detect(foto).hechos, ())
-        hechos = detect(foto, config=DetectorConfig(worker_stall_seconds=60)).hechos
+        self.assertEqual(detect(foto, config=self.ONLY_SILENCE).hechos, ())
+        hechos = detect(foto, config=replace(self.ONLY_SILENCE, worker_stall_seconds=60)).hechos
         self.assertEqual([h.kind for h in hechos], ["F6_worker_hung"])
 
     def test_each_stop_point_gets_its_own_key(self) -> None:

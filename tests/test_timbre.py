@@ -19,11 +19,12 @@ from timbre.guard import (
     LockViolationError,
 )
 from timbre.models import (
+    DetectorConfig,
     Hecho,
     SessionSnapshot,
 )
 from timbre.ledger import Ledger
-from timbre.tick import run_tick
+from timbre.tick import TickConfig, run_tick
 
 from support import _utc
 from support.timbre_fixtures import (
@@ -201,6 +202,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
 
     FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ao_0153_session_get_20_hung_turn.json"
     TICK_AT = _utc(2026, 11, 24, 0, 58, 0)
+    ONLY_SILENCE = TickConfig(detector=DetectorConfig(worker_no_push_seconds=10**9))
 
     def setUp(self) -> None:
         self.payload = json.loads(self.FIXTURE.read_text(encoding="utf-8"))
@@ -289,6 +291,7 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                         notifier=FakeTelegram(),
                         ao_bin="ao",
                         now=lambda: tick_at,
+                        config=self.ONLY_SILENCE,
                     )
                     self.assertEqual(report.status, "ok")
                     self.assertEqual(len(world.send_calls), expected)
@@ -312,10 +315,38 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
                 notifier=FakeTelegram(),
                 ao_bin="ao",
                 now=lambda: self.TICK_AT,
+                config=self.ONLY_SILENCE,
             )
             self.assertEqual(report.status, "ok")
             self.assertEqual(world.send_calls, [])
             self.assertEqual(report.hechos_count, 0)
+
+    def test_a_worker_busy_for_45_minutes_without_a_push_wakes_the_coordinator_once(self) -> None:
+        """The same turn, still writing: no silence to report, and nothing new on GitHub."""
+        payload = json.loads(json.dumps(self.payload))
+        payload["transcript"]["entries"].append(
+            {"kind": "activity", "activityKind": "command", "createdAt": "2026-11-24T00:57:40Z"}
+        )
+        with tempfile.TemporaryDirectory() as td:
+            world = self._world(payload)
+            for minute in (58, 59):
+                run_tick(state_dir=Path(td), machine="Gon-PC", runner=world, notifier=FakeTelegram(),
+                         ao_bin="ao", now=lambda: _utc(2026, 11, 24, 0, minute, 0))
+            (call,) = world.send_calls
+        self.assertIn("goncloud-orbit-32", call)
+        self.assertIn(f"{self.session_id} lleva 55 min activo sin subir nada", call[call.index("--message") + 1])
+
+    def test_a_busy_worker_notice_never_silences_a_project_at_the_streak_limit(self) -> None:
+        payload = json.loads(json.dumps(self.payload))
+        payload["transcript"]["entries"].append(
+            {"kind": "activity", "activityKind": "command", "createdAt": "2026-11-24T00:57:40Z"}
+        )
+        with tempfile.TemporaryDirectory() as td:
+            world, notifier = self._world(payload), FakeTelegram()
+            run_tick(state_dir=Path(td), machine="Gon-PC", runner=world, notifier=notifier, ao_bin="ao",
+                     now=lambda: self.TICK_AT, config=TickConfig(max_unanswered_alerts=0))
+        self.assertEqual(len(world.send_calls), 1)
+        self.assertEqual(notifier.messages, [])
 
     def test_hung_notice_fits_the_message_cap_with_the_longest_ids(self) -> None:
         payload = json.loads(json.dumps(self.payload))

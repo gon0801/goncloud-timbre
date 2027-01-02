@@ -39,6 +39,7 @@ from timbre.texts import (
     f9_summary,
     f10_summary,
     f11_summary,
+    f12_summary,
 )
 
 # A turn AO itself gave up on: the ACP host failed the prompt after minutes of
@@ -741,10 +742,45 @@ def _f11(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
     ]
 
 
+def _f12(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
+    """F12: a worker that keeps producing output in one turn without moving its PR.
+
+    F6 sees silence; this sees the opposite, a worker busy going in circles. It counts
+    from the newest of the open turn's start and the last move of its open PRs, and sounds
+    once per turn: a PR that closes moves the count back, never the key. It cannot tell a
+    long test from a loop, and the notice says so, which is why it never counts as an
+    unanswered alert. Without the repo's PRs a push would go unseen: no fact.
+    """
+    if p.id in t.pr_unreadable:
+        return []
+    emitted: list[Hecho] = []
+    for session in p.sessions:
+        if session.id in flagged or session.role != "worker" or session.is_terminated:
+            continue
+        if session.activity != "active" or session.status == "merged" or session.open_turn is None:
+            continue
+        moves = [p.open_prs[num].updated_at for num in session.pr_numbers if num in p.open_prs]
+        since = max([session.open_turn.started_at, *moves])
+        seconds = (p.captured_at - since).total_seconds()
+        if seconds < t.config.worker_no_push_seconds:
+            continue
+        emitted.append(
+            _fact(
+                "F12_worker_no_push",
+                p,
+                keys.f12(p.id, session.id, session.open_turn.id),
+                f12_summary(session.id, seconds, since),
+                session_id=session.id,
+                event_at=since,
+            )
+        )
+    return emitted
+
+
 # The rules of a project whose coordinator is alive, in order: F6/F7 mark the
-# sessions they spoke for before F1 looks at them, and F10 adds a dead worker the
+# sessions they spoke for before F1 and F12 look at them, and F10 adds a dead worker the
 # same way. A terminated coordinator gets only `_f4`; a closed project gets `_f11`.
-_RULES: tuple[_Rule, ...] = (_f6_f7, _f10, _f1, _f8, _f9, _reviews, _f2b, _f5)
+_RULES: tuple[_Rule, ...] = (_f6_f7, _f10, _f1, _f8, _f9, _f12, _reviews, _f2b, _f5)
 
 
 def _remembered_cuts(

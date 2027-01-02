@@ -344,6 +344,11 @@ _F10_ACTION = (
     "Reanúdalo con ao send o lanza su relevo con ao spawn, sin cambiar de modelo."
 )
 
+_F12_ACTION = (
+    "Lee en qué anda: ao session get {session} --transcript 40. Si avanza o espera una "
+    "prueba larga, no hagas nada; si da vueltas en lo mismo, cámbiale el enfoque con ao send."
+)
+
 _REVIEW_ACTION = "Lanza otra con ao review trigger {worker} --rerun o con otro revisor."
 
 # F2a carries `passing` or `none`, F2b `passing` or `failing`, F3a `cancelled` or
@@ -464,6 +469,13 @@ def f10_summary(project_id: str, session_id: str, turn: TurnSnapshot) -> str:
     if turn.state == "failed":
         return f"El último turno de {session_id} falló ({when}) sin respuesta. {action}"
     return f"El último turno de {session_id} terminó sin respuesta propia ({when}). {action}"
+
+
+def f12_summary(session_id: str, seconds: float, since: datetime) -> str:
+    return (
+        f"{session_id} lleva {int(seconds // 60)} min activo sin subir nada "
+        f"(desde {format_utc_timestamp(since)}). " + _F12_ACTION.format(session=session_id)
+    )
 
 
 def f2a_summary(pr_number: int, head_sha: str, ci_state: str) -> str:

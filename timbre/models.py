@@ -56,6 +56,7 @@ FactKind = Literal[
     "F9_worker_new",
     "F10_worker_dead",
     "F11_project_closed",
+    "F12_worker_no_push",
     "Q_quota_back",
 ]
 FactTarget = Literal["orchestrator", "david"]
@@ -493,6 +494,7 @@ class DetectorConfig:
     project_stalled_seconds: int = 7200
     worker_stall_seconds: int = 600
     cut_turn_fresh_seconds: int = 900
+    worker_no_push_seconds: int = 2700
 
 
 class HoldReason(str, Enum):
@@ -570,6 +572,7 @@ KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
         KindSpec("F9_worker_new", edge="baseline_sessions"),
         KindSpec("F10_worker_dead", covers_idle=True),
         KindSpec("F11_project_closed", targets=_TO_DAVID, sticky=True),
+        KindSpec("F12_worker_no_push", counts_toward_streak=False),
         KindSpec("Q_quota_back", counts_toward_streak=False),
     )
 })

@@ -87,6 +87,11 @@ def f11(project_id: str, orch_id: str, entry_id: str) -> str:
     return f"f11:{project_id}:{orch_id}:{entry_id}"
 
 
+def f12(project_id: str, session_id: str, turn_id: str) -> str:
+    """A turn that went too long with nothing new on GitHub, keyed by the turn."""
+    return f"f12:{project_id}:{session_id}:{turn_id}"
+
+
 def quota_probe(project_id: str, source_turn_id: str, probe_seq: int) -> str:
     """One probe of a quota wait; the source turn identifies the incident."""
     return f"qback:{project_id}:{source_turn_id}:{probe_seq}"

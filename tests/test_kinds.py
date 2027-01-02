@@ -79,6 +79,7 @@ EXPECTED: dict[str, tuple] = {
     "F9_worker_new": (ORCH, "baseline_sessions", True, False, NONE),
     "F10_worker_dead": (ORCH, "level", True, False, NONE),
     "F11_project_closed": (frozenset({"david"}), "level", True, False, NONE),
+    "F12_worker_no_push": (ORCH, "level", False, False, NONE),
     "Q_quota_back": (ORCH, "level", False, False, NONE),
 }
 
@@ -101,7 +102,7 @@ def _hecho(kind: str, key: str, *, session: str | None = "w1", pr: int | None = 
 class TestEveryRowAsMeasured(unittest.TestCase):
     def test_one_row_per_fact_kind(self) -> None:
         self.assertEqual(set(KINDS), VALID_FACT_KINDS)
-        self.assertEqual(len(KINDS), 14)
+        self.assertEqual(len(KINDS), 15)
         for kind, spec in KINDS.items():
             self.assertIsInstance(spec, KindSpec)
             self.assertEqual(spec.kind, kind)
@@ -117,7 +118,8 @@ class TestEveryRowAsMeasured(unittest.TestCase):
                 )
 
     def test_the_rows_give_back_the_three_scattered_rules(self) -> None:
-        self.assertEqual({k for k, s in KINDS.items() if not s.counts_toward_streak}, {"Q_quota_back"})
+        self.assertEqual({k for k, s in KINDS.items() if not s.counts_toward_streak},
+                         {"F12_worker_no_push", "Q_quota_back"})
         self.assertEqual({k for k, s in KINDS.items() if s.groups_with}, {"F1_worker_idle", "F2_ci_done"})
         self.assertEqual(
             {k for k, s in KINDS.items() if s.covers_reports},
@@ -175,8 +177,9 @@ class TestTheCodeReadsTheTable(unittest.TestCase):
         )
 
     def test_only_a_notice_made_only_of_quota_probes_is_exempt_from_the_streak(self) -> None:
+        self.assertFalse(Notice(facts=(_hecho("F12_worker_no_push", "f12:p:w1:t"),)).counts_toward_streak)
         self.assertFalse(Notice(facts=(_hecho("Q_quota_back", "qback:p:t:0", session=None),)).counts_toward_streak)
-        for kind in sorted(VALID_FACT_KINDS - {"Q_quota_back"}):
+        for kind in sorted(VALID_FACT_KINDS - {"F12_worker_no_push", "Q_quota_back"}):
             with self.subTest(kind=kind):
                 self.assertTrue(Notice(facts=(_hecho(kind, f"{kind}:k"),)).counts_toward_streak)
 
