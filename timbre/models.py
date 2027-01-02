@@ -572,7 +572,7 @@ KINDS: Mapping[FactKind, KindSpec] = MappingProxyType({
         KindSpec("F9_worker_new", edge="baseline_sessions"),
         KindSpec("F10_worker_dead", covers_idle=True),
         KindSpec("F11_project_closed", targets=_TO_DAVID, sticky=True),
-        KindSpec("F12_worker_no_push"),
+        KindSpec("F12_worker_no_push", counts_toward_streak=False),
         KindSpec("Q_quota_back", counts_toward_streak=False),
     )
 })

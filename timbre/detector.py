@@ -748,7 +748,9 @@ def _f12(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
     F6 sees silence; this sees the opposite, a worker busy going in circles. The stretch
     starts at the newest of the open turn's start and the last move of its open PRs, so a
     push or a new request starts another one. It cannot tell a long test from a loop, and
-    the notice says so. Without the repo's PRs a push would go unseen: no fact.
+    the notice says so, which is why it never counts as an unanswered alert. When the last
+    move of any of its PRs is unknown (unreadable repo, or a PR already closed or merged)
+    there is no fact: the stretch would start too early and sound twice.
     """
     if p.id in t.pr_unreadable:
         return []
@@ -758,7 +760,9 @@ def _f12(p: _Project, t: _Tick, flagged: set[str]) -> list[Hecho]:
             continue
         if session.activity != "active" or session.status == "merged" or session.open_turn is None:
             continue
-        moves = [p.open_prs[num].updated_at for num in session.pr_numbers if num in p.open_prs]
+        if any(num not in p.open_prs for num in session.pr_numbers):
+            continue
+        moves = [p.open_prs[num].updated_at for num in session.pr_numbers]
         since = max([session.open_turn.started_at, *moves])
         seconds = (p.captured_at - since).total_seconds()
         if seconds < t.config.worker_no_push_seconds:

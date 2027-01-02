@@ -80,6 +80,7 @@ class TestActiveWithoutAPush(unittest.TestCase):
             "waiting for a person": self._foto(now, activity="waiting_input"),
             "no open turn": self._foto(now, open_turn=None),
             "terminated": self._foto(now, is_terminated=True),
+            "a PR already closed or merged": self._foto(now, pr_numbers=(490, 491)),
             "merged": self._foto(now, status="merged"),
         }
         for name, foto in cases.items():

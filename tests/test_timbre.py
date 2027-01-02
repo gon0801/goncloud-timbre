@@ -336,6 +336,18 @@ class TestHungTurnFromTheRealStop(unittest.TestCase):
         self.assertIn("goncloud-orbit-32", call)
         self.assertIn(f"{self.session_id} lleva 55 min activo sin subir nada", call[call.index("--message") + 1])
 
+    def test_a_busy_worker_notice_never_silences_a_project_at_the_streak_limit(self) -> None:
+        payload = json.loads(json.dumps(self.payload))
+        payload["transcript"]["entries"].append(
+            {"kind": "activity", "activityKind": "command", "createdAt": "2026-11-24T00:57:40Z"}
+        )
+        with tempfile.TemporaryDirectory() as td:
+            world, notifier = self._world(payload), FakeTelegram()
+            run_tick(state_dir=Path(td), machine="Gon-PC", runner=world, notifier=notifier, ao_bin="ao",
+                     now=lambda: self.TICK_AT, config=TickConfig(max_unanswered_alerts=0))
+        self.assertEqual(len(world.send_calls), 1)
+        self.assertEqual(notifier.messages, [])
+
     def test_hung_notice_fits_the_message_cap_with_the_longest_ids(self) -> None:
         payload = json.loads(json.dumps(self.payload))
         payload["session"]["id"] = "comparativa-encargos-1g3jgj4r-3"
