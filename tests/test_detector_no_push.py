@@ -50,24 +50,38 @@ class TestActiveWithoutAPush(unittest.TestCase):
         return [(h.kind, h.fact_key) for h in detect(foto).hechos]
 
     def test_it_sounds_at_45_minutes_and_keeps_its_key(self) -> None:
-        expected = [("F12_worker_no_push", "f12:proj:w-1:2027-01-01T23:26:00Z")]
+        expected = [("F12_worker_no_push", "f12:proj:w-1:t-1")]
         self.assertEqual(self._facts(self._foto("2027-01-02T00:10:59Z")), [])
         self.assertEqual(self._facts(self._foto("2027-01-02T00:11:00Z")), expected)
         self.assertEqual(self._facts(self._foto("2027-01-02T00:56:00Z")), expected)
 
-    def test_a_push_starts_another_stretch(self) -> None:
+    def test_a_push_restarts_the_count(self) -> None:
         push = "2027-01-02T00:05:00Z"
         self.assertEqual(self._facts(self._foto("2027-01-02T00:49:59Z", push_at=push)), [])
         self.assertEqual(
             self._facts(self._foto("2027-01-02T00:50:00Z", push_at=push)),
-            [("F12_worker_no_push", "f12:proj:w-1:2027-01-02T00:05:00Z")],
+            [("F12_worker_no_push", "f12:proj:w-1:t-1")],
         )
 
     def test_a_worker_without_a_pr_counts_from_its_turn(self) -> None:
         self.assertEqual(
             self._facts(self._foto("2027-01-02T00:11:00Z", pr_numbers=())),
-            [("F12_worker_no_push", "f12:proj:w-1:2027-01-01T23:26:00Z")],
+            [("F12_worker_no_push", "f12:proj:w-1:t-1")],
         )
+
+    def test_closing_a_pr_never_sounds_the_turn_twice(self) -> None:
+        both = self._foto("2027-01-02T00:56:00Z", pr_numbers=(490, 491))
+        other = PrSnapshot("proj", 491, "OPEN", "b" * 40, "passing", _ts("2027-01-02T00:10:00Z"))
+        before = self._facts(replace(both, open_prs=(*both.open_prs, other)))
+        self.assertEqual(before, [("F12_worker_no_push", "f12:proj:w-1:t-1")])
+        self.assertEqual(self._facts(both), before)
+        self.assertEqual(self._facts(self._foto("2027-01-02T00:56:00Z")), before)
+
+    def test_a_later_turn_sounds_again_even_with_an_old_closed_pr(self) -> None:
+        turn = TurnSnapshot(id="t-2", state="running", started_at=_ts("2027-01-02T02:00:00Z"),
+                            completed_at=None, error=None)
+        foto = self._foto("2027-01-02T02:45:00Z", pr_numbers=(490, 491), open_turn=turn)
+        self.assertEqual(self._facts(foto), [("F12_worker_no_push", "f12:proj:w-1:t-2")])
 
     def test_a_silent_worker_gets_only_the_f6(self) -> None:
         foto = self._foto("2027-01-02T00:30:00Z", progress_at="2027-01-02T00:10:00Z")
@@ -80,7 +94,6 @@ class TestActiveWithoutAPush(unittest.TestCase):
             "waiting for a person": self._foto(now, activity="waiting_input"),
             "no open turn": self._foto(now, open_turn=None),
             "terminated": self._foto(now, is_terminated=True),
-            "a PR already closed or merged": self._foto(now, pr_numbers=(490, 491)),
             "merged": self._foto(now, status="merged"),
         }
         for name, foto in cases.items():
