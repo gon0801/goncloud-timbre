@@ -28,6 +28,17 @@ from support.ao_world import AoWorld, WorldFault, WorldPr, WorldProject, WorldSe
 MACHINE = "machine-replay"
 
 
+def _rules_of_c46fabe(timbre: Any) -> dict[str, Any]:
+    """Switch off F12, a rule added after c46fabe: the net compares the old ones.
+
+    The scenarios keep turns open for hours without a push, so F12 is right to sound in
+    them and would bury a regression. A tree older than the rule has nothing to set.
+    """
+    if not hasattr(timbre.DetectorConfig(), "worker_no_push_seconds"):
+        return {}
+    return {"detector": timbre.DetectorConfig(worker_no_push_seconds=10**9)}
+
+
 @dataclass(frozen=True)
 class Workspace:
     root: Path
@@ -292,6 +303,7 @@ def run_segment(
                 config=timbre.TickConfig(
                     dry_run=step["tick"]["dry_run"],
                     only_projects=frozenset(only) if only else None,
+                    **_rules_of_c46fabe(timbre),
                 ),
                 now=lambda at=_parse(step["at"]): at,
             )

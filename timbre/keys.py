@@ -87,6 +87,11 @@ def f11(project_id: str, orch_id: str, entry_id: str) -> str:
     return f"f11:{project_id}:{orch_id}:{entry_id}"
 
 
+def f12(project_id: str, session_id: str, since: datetime) -> str:
+    """One stretch of work with nothing new on GitHub, keyed by where it starts."""
+    return f"f12:{project_id}:{session_id}:{format_utc_timestamp(since)}"
+
+
 def quota_probe(project_id: str, source_turn_id: str, probe_seq: int) -> str:
     """One probe of a quota wait; the source turn identifies the incident."""
     return f"qback:{project_id}:{source_turn_id}:{probe_seq}"

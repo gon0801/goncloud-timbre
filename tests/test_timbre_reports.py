@@ -10,9 +10,10 @@ import tempfile
 import unittest
 from typing import Any
 
-from timbre.models import parse_utc_timestamp
+from timbre.models import DetectorConfig, parse_utc_timestamp
 from timbre.ledger import Ledger
 from timbre.tick import (
+    TickConfig,
     TickReport,
     run_tick,
 )
@@ -77,6 +78,8 @@ class TestTheFalseSilenceOf20261124(unittest.TestCase):
                 notifier=notifier,
                 ao_bin="ao",
                 now=lambda: self.TICK_AT,
+                # Its turn is 81 minutes old: F12 is another rule, off here.
+                config=TickConfig(detector=DetectorConfig(worker_no_push_seconds=10**9)),
             )
             self.assertEqual(report.status, "ok")
             self.assertEqual(world.send_calls, [])

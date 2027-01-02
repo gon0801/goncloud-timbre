@@ -92,6 +92,18 @@ class TestTheRedactorKnowsTheF10Key(unittest.TestCase):
         self.assertTrue(redact_state.is_neutral("f10:proj-1:sess-1:turn-1"))
 
 
+class TestTheRedactorKnowsTheF12Key(unittest.TestCase):
+    def test_the_redactor_knows_the_f12_key(self) -> None:
+        redactor = redact_state.Redactor("machine-pc")
+        redactor.alias("proj", "proj-9")
+        redactor.alias("sess", "sess-26")
+        self.assertEqual(
+            redactor.key("f12:proj-9:sess-26:2027-01-01T23:26:00Z"), "f12:proj-1:sess-1:2027-01-01T23:26:00Z"
+        )
+        self.assertIn("F12_worker_no_push", redact_state.ENUM_VALUES)
+        self.assertTrue(redact_state.is_neutral("f12:proj-1:sess-1:2027-01-01T23:26:00Z"))
+
+
 class TestTheRedactorKnowsTheF11KeyAndClosure(unittest.TestCase):
     def test_the_redactor_knows_the_f11_key_and_closure(self) -> None:
         import tempfile

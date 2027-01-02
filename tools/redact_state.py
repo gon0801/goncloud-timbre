@@ -46,6 +46,7 @@ KEY_LAYOUT: dict[str, tuple[str | None, ...]] = {
     "f7": (None, "proj", "sess", "turn"), "f8": (None, "proj", "sess", "rpt"),
     "f9": (None, "proj", "sess"), "f4": (None, "proj", "sess", None),
     "f10": (None, "proj", "sess", "turn"), "f11": (None, "proj", "sess", "id"),
+    "f12": (None, "proj", "sess", None),
     "f2a": (None, "proj", None, "sha"), "f2b": (None, "proj", None, "sha", None),
     "f3a": (None, "proj", None, "run"), "f3b": (None, "proj", None, "run"),
     "f5": (None, "proj", None), "f5o": (None, "proj", None),
@@ -55,7 +56,7 @@ KEY_LAYOUT: dict[str, tuple[str | None, ...]] = {
     "nonstd": (None, "machine", "sess", None, None), "cli_drift": (None, "machine", None, "cmd"),
 }
 # Prefixes whose last segment is a timestamp (it has ':' of its own).
-TIMESTAMP_TAIL = frozenset({"f1", "f6", "f5", "f5o", "rate_cap", "escalate_cap", "escalate_unresponsive"})
+TIMESTAMP_TAIL = frozenset({"f1", "f6", "f12", "f5", "f5o", "rate_cap", "escalate_cap", "escalate_unresponsive"})
 CMD_WORDS = frozenset({"ao", "gh", "session", "get", "ls", "review", "project", "status", "pr", "list", "send"})
 
 # -- neutrality ------------------------------------------------------------------------
@@ -76,7 +77,7 @@ ENUM_VALUES = frozenset({
     "sent", "pending_send", "david", "F1_worker_idle", "F2_pr_approved", "F2_ci_done",
     "F3_review_cancelled", "F3_review_stalled", "F4_orch_terminated", "F5_stalled_2h",
     "F6_worker_hung", "F7_turn_cut", "F8_worker_report", "F9_worker_new", "Q_quota_back",
-    "F10_worker_dead", "F11_project_closed", "closed", "reopened",
+    "F10_worker_dead", "F11_project_closed", "F12_worker_no_push", "closed", "reopened",
     "cli_contract_error", "escalated_cap", "escalated_unresponsive", "quota_wait",
     "rate_limited", "waiting_input_activity", "unknown_activity", "retry",
     "quota_with_time", "balance", "UTC+8", "sin hora", "manual", "orch_unresponsive_2_alerts",
@@ -207,7 +208,7 @@ class Redactor:
             parts = key.split(":", 3)
         elif prefix in TIMESTAMP_TAIL:
             head, tail = key.split(":", 2)[:2], key.split(":", 2)[2]
-            if prefix in ("f1", "f6"):
+            if prefix in ("f1", "f6", "f12"):
                 sess, stamp = tail.split(":", 1)
                 parts = [*head, sess, stamp]
             else:

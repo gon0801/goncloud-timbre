@@ -79,6 +79,7 @@ EXPECTED: dict[str, tuple] = {
     "F9_worker_new": (ORCH, "baseline_sessions", True, False, NONE),
     "F10_worker_dead": (ORCH, "level", True, False, NONE),
     "F11_project_closed": (frozenset({"david"}), "level", True, False, NONE),
+    "F12_worker_no_push": (ORCH, "level", True, False, NONE),
     "Q_quota_back": (ORCH, "level", False, False, NONE),
 }
 
@@ -101,7 +102,7 @@ def _hecho(kind: str, key: str, *, session: str | None = "w1", pr: int | None = 
 class TestEveryRowAsMeasured(unittest.TestCase):
     def test_one_row_per_fact_kind(self) -> None:
         self.assertEqual(set(KINDS), VALID_FACT_KINDS)
-        self.assertEqual(len(KINDS), 14)
+        self.assertEqual(len(KINDS), 15)
         for kind, spec in KINDS.items():
             self.assertIsInstance(spec, KindSpec)
             self.assertEqual(spec.kind, kind)
